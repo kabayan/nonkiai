@@ -1,0 +1,13 @@
+{
+  "format": "nonkiact2-userdict-record/1",
+  "version": "v5-20261129d",
+  "userBinSha256": "ba04d4144fc9230a5492bbad416c78447a965aa274c2055356a6b5fc5d45f1dc",
+  "bytes": 437377,
+  "dictSha256": "b7bb311bd99d5a67e24ccd4c40e927f8bf4e13dc79ed786c7b67c865f6dc73ac",
+  "userdictFormat": "v4",
+  "wordsSha256": "04bb2c93dddeff87af7f19db3ea05d9ac3d05dcb41aae24ef58c8314b6ffb546",
+  "englishSha256": "3f2afb6882c9c01d795ff61e7f35b6f3ce610e1aab0705697fed4e088163af13",
+  "englishFixesSha256": "a1759d222880ce33c98a2999ab245828eba2585dd20ccfa05cd6e471c8fd5c30",
+  "createdAt": "2026-11-29T14:21:57+00:00",
+  "source": "nonkiTTS-dev の userdict/v5-20261129d/manifest.json（file user.bin の bytes・sha256、main.sha256 = 本辞書、layers の sha256）から、nonkiact2 の書き込み画面の中継サーバ（tools/model_flasher_server.py の local_userdict）が読む形に写した記録。公開版 v5-20261130-01（release.json）の 2 声（man2pf・female2pf）に共通"
+}

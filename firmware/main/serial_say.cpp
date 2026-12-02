@@ -1,0 +1,131 @@
+#include "serial_say.h"
+
+#include <cstdio>
+#include <cstring>
+#include "driver/usb_serial_jtag.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "serial_say_core.h"
+#include "task_stack_sizes.h"
+#include "voice_player.h"
+#include "voice_config.h"
+#include "voice_listen.h"
+#include "ble_stream.h"
+#include "imu_sampler.h"
+#include "servo_option.h"
+#include "nk_event_core.h"
+
+namespace {
+constexpr char kTag[] = "nk-say";
+
+void reply(const char *message) { ESP_LOGI(kTag, "%s", message); }
+
+void usage() {
+    reply("使い方: say <文> で喋らせます。say -v <文> は ids の記号列と分かち書きも出します（UTF-8、漢字可、127 B まで）。"
+          "発話ごとに [SAY] の 1 行が出ます。mode toy/plush/0/1 で切替、mode / status で状態を取得。"
+          "dsp <リミッタ 0/1> <EQ 0/1> [5 kHz を削る量 0〜10 dB] で声のリミッタと EQ を入切（次の発話から効く。保存はしない）、dsp で今の設定。"
+          "vol <0〜255> で声の音量を替える（保存はしない）、vol で今の音量。"
+          "rate <70〜150> で声の話す速さを替える（5 刻み。100 = 1.0 倍。次の発話から効く。保存はしない）、rate で今の速さ。");
+}
+
+void handle(char *line) {
+    const nk::SayCmd cmd = nk::parse_say_line(line);
+    switch (cmd.kind) {
+    case nk::kSayEmpty: return;
+    case nk::kSayHelp: usage(); return;
+    case nk::kSayUnknown: ESP_LOGW(kTag, "知らないコマンドです: %s", line); usage(); return;
+    case nk::kSayTooLong: ESP_LOGW(kTag, "文が長すぎます（%u B まで）", (unsigned)nk::kSayTextMax); return;
+    case nk::kSayInvalidMode: ESP_LOGW(kTag, "不正なモード: %s", line); return;
+    case nk::kSayMode: nk_voice_config_change_listen_mode(cmd.mode); return;
+    case nk::kSayStatus:
+        nk::Event("status").number("mode", nk_voice_config_get_listen_mode())
+            .number("ir_pin", nk_voice_config_get_ir_pin())
+            .number("servo", nk_voice_config_get_servo_enabled()).boolean("servo_active", nk_servo_active())  // DLS-250: 設定とハード（PWM を出しているか）
+            .text("state", nk_voice_listen_state()).text("reason", nk_voice_listen_block_reason())
+            .boolean("speaking", voice_player_is_playing()).boolean("standby_wanted", nk_imu_standby_wanted()).emit();
+        return;
+    case nk::kSayInvalidVol: ESP_LOGW(kTag, "不正な vol: %s（vol <0〜255>）", line); return;
+    case nk::kSayVol:
+        // 開発用。BLE の CTRL 0x14 と同じく RAM の音量を替える（保存は BLE の保存）。
+        if (cmd.vol_set) {
+            const uint8_t volume = static_cast<uint8_t>(cmd.vol_value);
+            voice_player_set_volume(volume);
+            nk_voice_config_set_volume(volume);
+            nk_ble_notify_voice_volume(volume);
+        }
+        {
+            const int pending = voice_player_pending_volume();
+            if (pending >= 0)
+                ESP_LOGI(kTag, "[VOL] 声の音量=%u（保存していない）。要求した %d は REG32 を書き直す次の発話の頭から（下げるのはすぐ）", (unsigned)voice_player_get_volume(), pending);
+            else
+                ESP_LOGI(kTag, "[VOL] 声の音量=%u（保存していない）", (unsigned)voice_player_get_volume());
+        }
+        return;
+    case nk::kSayInvalidDsp: ESP_LOGW(kTag, "不正な dsp: %s（dsp <リミッタ 0/1> <EQ 0/1> [削る量 0〜10]）", line); return;
+    case nk::kSayDsp: {
+        // DLS-221: 声のリミッタ・5 kHz の EQ。BLE の CTRL 0x27 と同じ設定（RAM。保存は BLE の保存）を替えて、声に反映する。
+        if (cmd.dsp_set) {
+            const nk_voice_dsp_config_t now = nk_voice_config_get_dsp();
+            const uint8_t cut = cmd.dsp_cut >= 0 ? static_cast<uint8_t>(cmd.dsp_cut) : now.eq_cut_db;
+            if (!nk_voice_config_set_dsp(static_cast<uint8_t>(cmd.dsp_limiter), static_cast<uint8_t>(cmd.dsp_eq), cut)) return;
+            voice_player_apply_dsp_config();
+            nk_ble_notify_voice_dsp();
+        }
+        const nk_voice_dsp_config_t d = nk_voice_config_get_dsp();
+        ESP_LOGI(kTag, "[DSP] リミッタ=%s EQ=%s（5 kHz を -%u dB）音量=%u（次の発話から効く。保存していない）",
+                 d.limiter ? "入" : "切", d.eq ? "入" : "切", (unsigned)d.eq_cut_db, (unsigned)voice_player_get_volume());
+        return;
+    }
+    case nk::kSayInvalidRate: ESP_LOGW(kTag, "不正な rate: %s（rate <70〜150 の 5 刻み。100 = 1.0 倍>）", line); return;
+    case nk::kSayRate: {
+        // DLS-223: 声の話す速さ。BLE の CTRL 0x28 と同じ設定（RAM。保存は BLE の保存）を替えて、声へ反映する。
+        if (cmd.rate_set) {
+            if (!nk_voice_config_set_rate_x100(static_cast<uint8_t>(cmd.rate_value))) return;
+            voice_player_apply_rate_config();
+            nk_ble_notify_voice_rate();
+        }
+        const unsigned rate = nk_voice_config_get_rate_x100();
+        ESP_LOGI(kTag, "[RATE] 話す速さ=%u.%02u 倍（x100 で %u。次の発話から効く。保存していない）", rate / 100, rate % 100, rate);
+        return;
+    }
+    case nk::kSaySay: break;
+    }
+    const nk_say_result_t r = voice_player_say_diag(cmd.text, cmd.verbose);
+    if (r == NK_SAY_OK) ESP_LOGI(kTag, "[SAY] 受け付けました%s: 「%s」", cmd.verbose ? "（-v）" : "", cmd.text);
+    else ESP_LOGW(kTag, "[SAY] 断りました: %s", voice_player_say_result_text(r));
+}
+
+void task(void *) {
+    char line[nk::kSayLineMax + 1];
+    size_t n = 0;
+    bool overflow = false;
+    for (;;) {
+        uint8_t buffer[64];
+        const int got = usb_serial_jtag_read_bytes(buffer, sizeof(buffer), pdMS_TO_TICKS(200));
+        for (int i = 0; i < got; ++i) {
+            const char c = (char)buffer[i];
+            if (c == '\n' || c == '\r') {
+                if (overflow) { ESP_LOGW(kTag, "行が長すぎるため捨てました（%u B まで）", (unsigned)nk::kSayLineMax); }
+                else if (n > 0) { line[n] = '\0'; handle(line); }
+                n = 0; overflow = false;
+            } else if (n < nk::kSayLineMax) {
+                line[n++] = c;
+            } else {
+                overflow = true;
+            }
+        }
+    }
+}
+} // namespace
+
+esp_err_t nk_serial_say_init(void) {
+    usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    // 既定の 256 B では長い行（漢字 127 B = 約 380 B）が欠ける。
+    config.rx_buffer_size = 1024;
+    esp_err_t err = usb_serial_jtag_driver_install(&config);
+    if (err != ESP_OK) { ESP_LOGE(kTag, "usb_serial_jtag_driver_install: %s", esp_err_to_name(err)); return err; }
+    if (xTaskCreate(task, "nk_serial", nk::kSerialSayStackBytes, nullptr, 1, nullptr) != pdPASS) return ESP_ERR_NO_MEM;
+    ESP_LOGI(kTag, "シリアル入力を開始: say <文> / say -v <文> / help");
+    return ESP_OK;
+}

@@ -1,0 +1,1032 @@
+#!/usr/bin/env python3
+"""書き込み画面（USB / Bluetooth）の配信と、model-builder・手元の v5 の重み・ビルド済みの一式（firmware/prebuilt）・起動語の重み
+（firmware/data/stt32/wake/catalog.json の一覧）の読み取り専用中継。
+model-builder の bundle にユーザー辞書（userdict.bin）があれば、一覧の run に記録（userdict）を載せ、SUD1 のヘッダを付けた領域イメージを
+/api/runs/<run>/userdict.bin で配る（声のモデルと組で書くため。DLS-236）。
+手元の v5 の声（bundle が無い。DLS-247 から pf の声 female2pf・man2pf）にも、組のユーザー辞書（firmware/data/sanotts/v5/userdict_v5_20261129d.bin。共通の語表 + 英単語の v4 形式）を同じ形で載せて配る（DLS-237）。
+固定の 5 語の領域イメージ（/api/userdict.bin）は、区画表の移行の一式だけが使う。
+一覧は /api/runs.json でも同じ応答を返す（/api/runs と同じ。画面は .json の名前で取る。静的なファイルにするとき、/api/runs/<run>/… の
+ディレクトリと同じ名前のファイルを置けないため）。
+make_handler(static=True) は、GitHub Pages のように静的なファイルだけを配る場所に書き出す応答（tools/export_static.py。DLS-249）を返す:
+model-builder は使わず（?builder=・?refresh= は受けない）、/api/config.json に "static": true を載せる。それ以外の応答のバイト列は同じ。
+標準ライブラリのみ。"""
+
+import argparse
+import hashlib
+import http.client
+import io
+import json
+import math
+import os
+import tempfile
+import re
+import struct
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import build_userdict_region
+import local_bundles
+
+DEFAULT_BUILDER = ""
+ROOT = Path(__file__).resolve().parents[1]
+# 手元の v5 の重み（pf の声）・組のユーザー辞書（userdict_v5_20261129d.bin / .json）・固定の 5 語（userdict_region.bin）の置き場。model-builder が無くても、ここにある声は一覧に出る。
+LOCAL_WEIGHTS_DIR = ROOT / "firmware/data/sanotts/v5"
+USERDICT_FILE = "userdict_region.bin"   # 固定の 5 語の領域イメージ（64 KB）。区画表の移行の一式（/api/userdict.bin）だけが使う
+USERDICT_NAME = "userdict.bin"   # model-builder の bundle の中のユーザー辞書（SUD1 のヘッダの無い K1D1 の blob）
+LOCAL_USERDICT_BLOB = "userdict_v5_20261129d.bin"    # 手元の v5 の声（pf）に組で付けるユーザー辞書（nonkiTTS 公開版 v5-20261130-01 のもの。SUD1 のヘッダの無い K1D1 の blob。DLS-237・DLS-247）
+LOCAL_USERDICT_INFO = "userdict_v5_20261129d.json"   # その記録。userBinSha256・bytes は blob のもの、dictSha256 は blob が組にしている本辞書の SHA-256
+MAX_BLOB_BYTES = 16 * 1024 * 1024
+MODEL_KEYS = ("SAAN_DEC_HEAD", "SAAN_G_EXCITE", "SAAN_PHRASE_RULE_SBV2", "SAAN_TAIL_PAUSE", "SAAN_INT8_ACT")
+RENAMED_PREFIX = "NONKI_"   # nonkiTTS-dev の model-builder の bundle は同じフラグを NONKI_ の名前で書く（値は同じ）
+
+
+def saan_names(model):
+    """bundle の model フラグを、このファームの名前（SAAN_）にそろえる。nonkiTTS-dev の bundle の NONKI_X は SAAN_X と読む（両方あれば SAAN_ を採る）。
+    nonkiTTS-dev は SBV2 を切り離して PHRASE_RULE_SBV2 を書かなくなったので、NONKI_ の bundle にそれが無ければ v5 の値 0 とみなす
+    （v5 の ids は句の規則なしで作る。firmware/cmake/check_voice_flags.py の語彙 58 行以上 = 0）。それ以外はそのまま返す。"""
+    if not isinstance(model, dict) or not any(isinstance(k, str) and k.startswith(RENAMED_PREFIX) for k in model):
+        return model
+    out = {"SAAN_" + k[len(RENAMED_PREFIX):]: v for k, v in model.items() if isinstance(k, str) and k.startswith(RENAMED_PREFIX)}
+    out.update({k: v for k, v in model.items() if not (isinstance(k, str) and k.startswith(RENAMED_PREFIX))})
+    out.setdefault("SAAN_PHRASE_RULE_SBV2", "0")
+    return out
+RUN_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,159}\Z")
+SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
+
+
+class BuilderError(Exception):
+    """画面に表示できる中継エラー。"""
+
+
+NUMBER = re.compile(r"[+-]?\d+(\.\d+)?([eE][+-]?\d+)?\Z")
+
+
+def number(value):
+    """数値または数値の文字列（loHz / hiHz は文字列で来る）を float にする。それ以外は None。"""
+    if type(value) in (int, float):
+        return float(value)
+    if isinstance(value, str) and NUMBER.fullmatch(value.strip()):
+        return float(value)
+    return None
+
+
+def read_voice(flags):
+    """声ごとの値（f0Shape と voice.vnoise）を画面に通す。判定（励起つきで vnoise 無しの拒否など）は画面側で行う。"""
+    out = {}
+    shape = flags.get("f0Shape")
+    if shape is not None:
+        if not isinstance(shape, dict):
+            raise BuilderError("bundle の f0Shape が不正です")
+        values = {key: number(shape.get(key)) for key in ("k", "centerHz", "loHz", "hiHz")}
+        values["tauMs"] = 75.0 if shape.get("tauMs") is None else number(shape.get("tauMs"))
+        if any(value is None or value != value for value in values.values()):
+            raise BuilderError("bundle の f0Shape の数値が不正です")
+        out["f0Shape"] = values
+    voice = flags.get("voice")
+    if isinstance(voice, dict) and voice.get("vnoise") is not None:
+        vnoise = number(voice["vnoise"])
+        if vnoise is None or not 0 < vnoise <= 1:
+            raise BuilderError("bundle の voice.vnoise が不正です")
+        out["vnoise"] = vnoise   # 一覧の run では "voice" は声の名前なので、build-flags の voice.vnoise は vnoise で通す
+    return out
+
+
+MEMO_MAX = 2000
+
+
+def read_memo(flags):
+    """build-flags.json の memo（model-builder のモデルのコメント。DLS-397）。{"text", "updatedAt", "model"} か None（無い・形が違う）。
+    メモは読むだけの付記なので、形が違っても重みの一覧は落とさない（メモなしとして扱う）。"""
+    memo = flags.get("memo")
+    if not isinstance(memo, dict) or not isinstance(memo.get("text"), str) or not memo["text"].strip():
+        return None
+    updated = number(memo.get("updatedAt"))
+    return {"text": memo["text"].strip()[:MEMO_MAX], "updatedAt": updated if updated is not None and math.isfinite(updated) else None,
+            "model": memo["model"] if isinstance(memo.get("model"), str) else None}
+
+
+def userdict_record(value):
+    """build-flags.json の userdict 項（と、一覧の写しの userdict）から {sha256, bytes, dictSha256} を読む。形が不正なら None。
+    sha256・bytes は bundle の userdict.bin（ヘッダの無い blob）のもの、dictSha256 はその blob が組にしている本辞書の SHA-256。"""
+    if not isinstance(value, dict):
+        return None
+    sha, size, dictionary = value.get("sha256"), value.get("bytes"), value.get("dictSha256")
+    if (not isinstance(sha, str) or not SHA256.fullmatch(sha) or type(size) is not int or not 0 < size <= MAX_BLOB_BYTES
+            or not isinstance(dictionary, str) or not SHA256.fullmatch(dictionary)):
+        return None
+    return {"sha256": sha.lower(), "bytes": size, "dictSha256": dictionary.lower()}
+
+
+def read_userdict(flags, archive, names):
+    """build-flags.json の userdict 項と、bundle の userdict.bin の組を読む。項も userdict.bin も無い bundle（v2 系など）は None（モデルだけ）。
+    片方だけ・同名が複数・項の形が不正・大きさ違いは BuilderError で、重みや声の値の不正と同じく、その run を一覧から外して理由を warnings に出す
+    （黙ってユーザー辞書なしにすると、利用者が組のつもりでモデルだけを書いてしまう）。中身の SHA-256 は、配るとき（ModelBuilder.userdict）に照らす。"""
+    entry, count = flags.get("userdict"), names.count(USERDICT_NAME)
+    if entry is None:
+        if count:
+            raise BuilderError("bundle に userdict.bin がありますが、build-flags.json に userdict の項がありません")
+        return None
+    if count != 1:
+        raise BuilderError("build-flags.json に userdict の項がありますが、bundle に userdict.bin が１つありません" if count == 0
+                           else "bundle に userdict.bin が複数あります")
+    record = userdict_record(entry)
+    if record is None:
+        raise BuilderError("bundle の build-flags.json の userdict（sha256・bytes・dictSha256）が不正です")
+    if archive.getinfo(USERDICT_NAME).file_size != record["bytes"]:
+        raise BuilderError("bundle の userdict.bin の大きさと build-flags.json の userdict.bytes が一致しません")
+    return record
+
+
+def userdict_matches(blob, record):
+    return len(blob) == record["bytes"] and hashlib.sha256(blob).hexdigest() == record["sha256"]
+
+
+def userdict_blob(bundle, record):
+    """bundle（zip）の userdict.bin を取り出し、build-flags.json の userdict（一覧に載せた記録）の大きさ・SHA-256 と照らす。合わなければ配らない。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            if archive.namelist().count(USERDICT_NAME) != 1:
+                raise BuilderError("bundle に userdict.bin が１つありません。一覧を更新してください")
+            if archive.getinfo(USERDICT_NAME).file_size != record["bytes"]:   # 展開する前に大きさを見る
+                raise BuilderError("bundle の userdict.bin の大きさが build-flags.json の userdict.bytes と違います。一覧を更新してください")
+            blob = archive.read(USERDICT_NAME)
+    except (ValueError, KeyError, TypeError, AttributeError, EOFError, zlib.error,
+            zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
+        raise BuilderError("bundle の userdict.bin を読めません") from error
+    if not userdict_matches(blob, record):
+        raise BuilderError("取得したユーザー辞書が build-flags.json の userdict の大きさ・SHA-256 と一致しません。一覧を更新してください")
+    return blob
+
+
+def read_flags(bundle):
+    """巨大な展開や同名ファイルを拒否し、一覧に必要なメタデータだけを読む。
+    userdict は、bundle にユーザー辞書があれば {sha256, bytes, dictSha256}、無ければ None（鍵は必ず持つ。userdict を読む前に作られた旧い写しの flags と見分けるため）。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            names = archive.namelist()
+            if names.count("build-flags.json") != 1 or names.count("model-int8.bin") != 1:
+                raise BuilderError("bundle に重みと build-flags.json が１つずつ必要です")
+            info = archive.getinfo("build-flags.json")
+            if info.file_size > 65536:
+                raise BuilderError("build-flags.json が大きすぎます")
+            flags = json.loads(archive.read(info))
+            size = flags.get("blobBytes")
+            sha = flags.get("blobSha256")
+            model = saan_names(flags.get("model"))
+            if type(size) is not int or not 0 < size <= MAX_BLOB_BYTES:
+                raise BuilderError("bundle の blobBytes が不正です")
+            if not isinstance(sha, str) or not SHA256.fullmatch(sha):
+                raise BuilderError("bundle の blobSha256 が不正です")
+            if not isinstance(model, dict) or any(
+                not re.fullmatch(r"\d+", str(model.get(key, ""))) for key in MODEL_KEYS
+            ):
+                raise BuilderError("bundle の model フラグが不足または不正です")
+            if archive.getinfo("model-int8.bin").file_size != size:
+                raise BuilderError("bundle の重みの大きさと blobBytes が一致しません")
+            userdict = read_userdict(flags, archive, names)
+            memo = read_memo(flags)
+            return {"blobBytes": size, "blobSha256": sha.lower(),
+                    "model": {key: str(int(model[key])) for key in MODEL_KEYS}, "userdict": userdict,
+                    **read_voice(flags), **({"memo": memo} if memo else {})}
+    except (ValueError, KeyError, TypeError, AttributeError, EOFError, zlib.error,
+            zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
+        raise BuilderError("bundle の build-flags.json を読めません") from error
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class ModelBuilder:
+    def __init__(self, base_url=DEFAULT_BUILDER, timeout=15, cache_dir=None):
+        parsed = urllib.parse.urlsplit(base_url)
+        if base_url and (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.query or parsed.fragment):
+            raise ValueError("model-builder の場所は http または https の URL にしてください")
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.cache_dir = Path(cache_dir).expanduser() if cache_dir is not None else None
+        self.cache = {}
+        self.lock = threading.Lock()
+
+    def cache_read(self, path):
+        if self.cache_dir is not None:
+            try:
+                return (self.cache_dir / path).read_bytes()
+            except OSError:
+                pass
+        return None
+
+    def cache_write(self, path, data):
+        if self.cache_dir is None:
+            return
+        temporary = None
+        try:
+            target = self.cache_dir / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                temporary = stream.name
+                stream.write(data)
+            os.replace(temporary, target)
+        except OSError:
+            pass
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+
+    def cached_flags(self, path):
+        data = self.cache_read(path)
+        if data is None:
+            return None
+        try:
+            flags = json.loads(data)
+            if (not isinstance(flags, dict) or type(flags.get("blobBytes")) is not int
+                    or not 0 < flags["blobBytes"] <= MAX_BLOB_BYTES
+                    or not isinstance(flags.get("blobSha256"), str)
+                    or not SHA256.fullmatch(flags["blobSha256"])
+                    or not isinstance(flags.get("model"), dict)
+                    or any(not re.fullmatch(r"\d+", str(flags["model"].get(key, ""))) for key in MODEL_KEYS)
+                    # userdict の鍵が無い写し = ユーザー辞書を読む前に作った flags（キーは run・updatedAt・大きさなので、bundle にユーザー辞書が
+                    # あっても気づけない）。形の崩れた userdict と同じく、使わずに bundle から取り直す。
+                    or "userdict" not in flags
+                    or (flags["userdict"] is not None and userdict_record(flags["userdict"]) != flags["userdict"])):
+                return None
+            return flags
+        except (ValueError, UnicodeError):
+            return None
+
+    def fetch(self, path, limit):
+        if not self.base_url:
+            raise BuilderError("model-builder の URL が未設定です（--builder で指定）")
+        request = urllib.request.Request(self.base_url + "/" + path, headers={"Accept": "*/*"}, method="GET")
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=self.timeout) as response:
+                data = response.read(limit + 1)
+        except urllib.error.HTTPError as error:
+            if 300 <= error.code < 400:
+                raise BuilderError("model-builder がリダイレクトを返しました") from error
+            raise BuilderError("model-builder に届きません。起動状態と接続先を確認してください（" + self.base_url + "）") from error
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as error:
+            raise BuilderError("model-builder に届きません。起動状態と接続先を確認してください（" + self.base_url + "）") from error
+        if len(data) > limit:
+            raise BuilderError("model-builder の応答が大きすぎます")
+        return data
+
+    def runs(self, refresh=False):
+        """一覧に出す run と、その flags（bundle の build-flags.json から読んだもの）。
+        refresh=True のときは、メモリの写しもディスクの写し（flags/）も使わず、bundle を取り直して読み、ディスクの写しを上書きする
+        （read_voice が voice.vnoise を読むようになる前に作られた旧い flags は、キー〔run・updatedAt・大きさ〕が変わらないので、
+        これでしか作り直せない）。重みの写し（weights/）は読むたびに大きさと SHA-256 を確かめているので、ここでは触らない。"""
+        try:
+            catalog = json.loads(self.fetch("api/models", 4 * 1024 * 1024))
+            models = {str(model["id"]): model for model in catalog.get("models", [])}
+            source_runs = catalog["v2Runs"]
+            if not isinstance(source_runs, list):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise BuilderError("model-builder の一覧を読めません") from error
+        runs, warnings = [], []
+        for run in source_runs:
+            if not isinstance(run, dict) or not run.get("complete") or run.get("failed"):
+                continue
+            identifier = run.get("run", "")
+            blob = run.get("model")
+            if not isinstance(identifier, str) or not RUN_ID.fullmatch(identifier):
+                continue
+            if not isinstance(blob, dict) or not isinstance(blob.get("bytes"), (int, float)) or blob["bytes"] <= 0:
+                continue
+            key = (self.base_url, identifier, run.get("updatedAt", ""), blob["bytes"])
+            # メモ（モデルのコメント）は run の updatedAt に出ない。一覧の models の note の本文の SHA-256 と noteRev（変えるたびに +1。消したときも増える）を
+            # 鍵に足し、メモを変えたら取り直す。本文だけだと A → B → A で最初の A の写し（古い memo.updatedAt）に戻り、秒単位の時刻だと同じ秒の 2 回の変更を区別できない。
+            # メモが無く noteRev も無い（0・無し）旧いモデルの鍵は従来のまま（ディスクの写しを捨てない）。
+            owner = models.get(str(run.get("modelId")), {})
+            note, rev = owner.get("note"), owner.get("noteRev")
+            note = note.strip() if isinstance(note, str) else ""
+            rev = rev if type(rev) is int and rev > 0 else 0
+            if note or rev:
+                key += (hashlib.sha256(note.encode()).hexdigest()[:16] if note else "", rev)
+            flags_path = "flags/" + hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest() + ".json"
+            with self.lock:
+                flags = None if refresh else self.cache.get(key)
+            try:
+                if flags is None and not refresh:
+                    flags = self.cached_flags(flags_path)
+                fetched = flags is None
+                if fetched:
+                    flags = read_flags(self.fetch("api/models/runs/" + identifier + "/model-bundle.zip", MAX_BLOB_BYTES + 1024 * 1024))
+                # 大きさが一覧と合うことを確かめてから写しを更新する（取り直しで合わない bundle が来ても、前の良い写しを残す）。
+                if flags["blobBytes"] != blob["bytes"]:
+                    raise BuilderError("一覧と bundle の重みの大きさが一致しません")
+                if fetched:
+                    self.cache_write(flags_path, json.dumps(flags).encode())
+                with self.lock:
+                    # 同じ run の更新前のキャッシュを残さない。
+                    self.cache = {k: v for k, v in self.cache.items() if k[1] != identifier}
+                    self.cache[key] = flags
+            except BuilderError as error:
+                warnings.append(identifier + "：" + str(error))
+                continue
+            model = models.get(str(run.get("modelId")), {})
+            entry = {"run": identifier, "voice": model.get("label") or model.get("name") or run.get("modelId") or "名前なし",
+                     "label": run.get("label") or identifier, "updatedAt": run.get("updatedAt"), **flags,
+                     "downloadUrl": "/api/runs/" + identifier + "/model-int8.bin"}
+            # bundle にユーザー辞書があれば、声のモデルと組で書けるように記録（sha256・bytes・dictSha256）と配る URL を載せる。無い run には鍵を付けない
+            # （写しの flags は userdict: None を持つ）。
+            if flags.get("userdict"):
+                entry["userdict"] = {**flags["userdict"], "url": "/api/runs/" + identifier + "/userdict.bin"}
+            else:
+                entry.pop("userdict", None)
+            runs.append(entry)
+        # updatedAt は Unix 秒。文字列比較では 9 と 10 の順序が逆になる。
+        def timestamp(run):
+            value = number(run.get("updatedAt"))
+            return value if value is not None and math.isfinite(value) else float("-inf")
+        runs.sort(key=timestamp, reverse=True)
+        return {"runs": runs, "warnings": warnings}
+
+    def model(self, identifier):
+        if not RUN_ID.fullmatch(identifier):
+            raise BuilderError("run の名前が不正です")
+        selected = next((run for run in self.runs()["runs"] if run["run"] == identifier), None)
+        if selected is None:
+            raise BuilderError("この run には書き込める重みがありません。一覧を更新してください")
+        weights_path = "weights/" + selected["blobSha256"] + ".bin"
+        data = self.cache_read(weights_path)
+        if data is not None:
+            if len(data) == selected["blobBytes"] and hashlib.sha256(data).hexdigest() == selected["blobSha256"]:
+                return data
+            try:
+                (self.cache_dir / weights_path).unlink()
+            except OSError:
+                pass
+        data = self.fetch("api/models/runs/" + identifier + "/model-int8.bin", MAX_BLOB_BYTES)
+        if len(data) != selected["blobBytes"] or hashlib.sha256(data).hexdigest() != selected["blobSha256"]:
+            raise BuilderError("取得した重みが bundle の大きさ・SHA-256 と一致しません。一覧を更新してください")
+        self.cache_write(weights_path, data)
+        return data
+
+    def userdict(self, identifier):
+        """run の bundle のユーザー辞書を、書き込み画面が受ける領域イメージ（SUD1 のヘッダ 64 B + K1D1 の blob。0xFF の詰めなし）にして返す。
+        ヘッダは tools/build_userdict_region.py の region_image で付ける（実装を 1 本にする）。重みと同じく、取った blob を build-flags.json の
+        大きさ・SHA-256 と照らし、合わなければ配らない。model-builder には userdict.bin だけの取り口が無いので bundle（zip）を取る。
+        blob の写し（userdict/<SHA-256>.bin。ヘッダは付けない）は、読むたびに大きさと SHA-256 を確かめる。"""
+        if not RUN_ID.fullmatch(identifier):
+            raise BuilderError("run の名前が不正です")
+        selected = next((run for run in self.runs()["runs"] if run["run"] == identifier), None)
+        if selected is None:
+            raise BuilderError("この run には書き込める重みがありません。一覧を更新してください")
+        record = selected.get("userdict")
+        if not record:
+            raise BuilderError("この run の bundle にはユーザー辞書がありません")
+        path = "userdict/" + record["sha256"] + ".bin"
+        blob = self.cache_read(path)
+        if blob is not None and not userdict_matches(blob, record):
+            try:
+                (self.cache_dir / path).unlink()
+            except OSError:
+                pass
+            blob = None
+        if blob is None:
+            blob = userdict_blob(self.fetch("api/models/runs/" + identifier + "/model-bundle.zip", MAX_BLOB_BYTES + 1024 * 1024), record)
+            self.cache_write(path, blob)
+        try:
+            return build_userdict_region.region_image(blob)
+        except ValueError as error:
+            raise BuilderError("bundle の userdict.bin をユーザー辞書の領域イメージにできません：" + str(error)) from error
+
+
+STATIC_FILES = {
+    "/settings.html": ("settings.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/record.html": ("record.html", "text/html; charset=utf-8"),
+    "/blue-plush-bear.png": ("blue-plush-bear.png", "image/png"),
+    "/bunny.svg": ("bunny.svg", "image/svg+xml"),
+    "/monitor": ("serial-monitor.html", "text/html; charset=utf-8"),
+    "/serial-monitor.js": ("serial-monitor.js", "text/javascript; charset=utf-8"),
+    "/": ("model-flasher.html", "text/html; charset=utf-8"),
+    "/model-flasher.html": ("model-flasher.html", "text/html; charset=utf-8"),
+    "/model-flasher.css": ("model-flasher.css", "text/css; charset=utf-8"),
+    "/model-flasher.js": ("model-flasher.js", "text/javascript; charset=utf-8"),
+    "/model-flasher-mode.js": ("model-flasher-mode.js", "text/javascript; charset=utf-8"),
+    "/model-flasher-core.js": ("model-flasher-core.js", "text/javascript; charset=utf-8"),
+    "/model-flasher-serial.js": ("model-flasher-serial.js", "text/javascript; charset=utf-8"),
+    "/model-flasher-usb.js": ("model-flasher-usb.js", "text/javascript; charset=utf-8"),
+}
+
+
+class FullPathError(ValueError):
+    """一式の公開範囲外。"""
+
+
+def full_image():
+    build = (ROOT / "firmware/build").resolve()
+    if not (build / "flasher_args.json").is_file():
+        build = (ROOT / "firmware/prebuilt").resolve()
+    config = json.loads((build / "flasher_args.json").read_text())
+    settings = config["flash_settings"]
+    names = {int(config[name]["offset"], 0): name for name in
+             ("bootloader", "app", "partition-table", "model", "dict", "stt32w", "model_record")
+             if name in config}
+    files, paths = [], {}
+    for offset, filename in config["flash_files"].items():
+        address = int(offset, 0)
+        name = names.get(address, offset)
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError("不正なファイル名")
+        # flash_files の ../data は IDF の正規出力。firmware の外は公開しない。
+        path = (build / filename).resolve()
+        if not path.is_relative_to(build.parent):
+            raise FullPathError("不正なファイルパス")
+        paths[name] = path
+        files.append({"name": name, "address": address, "path": path})
+    return settings, files, paths
+
+
+class PrebuiltError(BuilderError):
+    """firmware/prebuilt の一式が使えない（無い・build-info.json と実ファイルが合わない）。"""
+
+
+def local_userdict(reasons=None):
+    """手元の v5 の声に組で付けるユーザー辞書（LOCAL_WEIGHTS_DIR の userdict_v5_20261129d.bin と userdict_v5_20261129d.json）。
+    {"record": {sha256, bytes, dictSha256}, "image": 領域イメージ} を返す。record は model-builder の bundle の userdict と同じ形（sha256・bytes は blob の、
+    dictSha256 は blob が組にしている本辞書の SHA-256）で、一覧の run に url を足して載せる。image は tools/build_userdict_region.py の region_image(blob)
+    （SUD1 のヘッダ 64 B + blob。0xFF の詰めなし。ヘッダを付ける実装は 1 本だけ）。
+    どちらのファイルも無いのは普通（公開物に無い場合など）なので、None を返して理由は出さない。片方だけ・読めない・json と blob の SHA-256 や大きさが合わない・
+    dictSha256 の形が不正・blob が K1D1 でないときは、None を返し、付けられない理由を reasons に足す（呼び出し側が警告・エラーにする）。"""
+    blob_path, info_path = LOCAL_WEIGHTS_DIR / LOCAL_USERDICT_BLOB, LOCAL_WEIGHTS_DIR / LOCAL_USERDICT_INFO
+    if not blob_path.exists() and not info_path.exists():
+        return None
+
+    def refuse(reason):
+        if reasons is not None:
+            reasons.append(reason)
+        return None
+
+    try:
+        blob = blob_path.read_bytes()
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return refuse(f"{LOCAL_USERDICT_BLOB}・{LOCAL_USERDICT_INFO} を読めません（{error}）")
+    if not isinstance(info, dict):
+        return refuse(f"{LOCAL_USERDICT_INFO} の形が不正です")
+    digest, listed, pair = hashlib.sha256(blob).hexdigest(), info.get("userBinSha256"), info.get("dictSha256")
+    if not isinstance(listed, str) or not SHA256.fullmatch(listed) or listed.lower() != digest:
+        return refuse(f"{LOCAL_USERDICT_INFO} の userBinSha256 が {LOCAL_USERDICT_BLOB} の SHA-256 と違います")
+    if type(info.get("bytes")) is not int or info["bytes"] != len(blob):
+        return refuse(f"{LOCAL_USERDICT_INFO} の bytes が {LOCAL_USERDICT_BLOB} の大きさ（{len(blob):,} B）と違います")
+    if not isinstance(pair, str) or not SHA256.fullmatch(pair):
+        return refuse(f"{LOCAL_USERDICT_INFO} の dictSha256（組の本辞書の SHA-256）が不正です")
+    if not 0 < len(blob) <= MAX_BLOB_BYTES:
+        return refuse(f"{LOCAL_USERDICT_BLOB} の大きさ（{len(blob):,} B）が不正です")
+    try:
+        image = build_userdict_region.region_image(blob)
+    except ValueError as error:
+        return refuse(f"{LOCAL_USERDICT_BLOB}：{error}")
+    return {"record": {"sha256": digest, "bytes": len(blob), "dictSha256": pair.lower()}, "image": image}
+
+
+def local_runs():
+    """手元の v5 の重みを /api/runs の run の形にする（model-builder の run と同じキー）。
+    build-flags.json は tools/local_bundles.py が作るものと同じ（bundle_zip の中身と一致することを試験が確かめる）。
+    手元の声には bundle が無いので、組のユーザー辞書（local_userdict）を、model-builder の bundle のユーザー辞書と同じ形（userdict = {sha256, bytes, dictSha256, url}）で載せる
+    （画面は model-builder の run と同じ道で、声と組で選ぶ。付けられないときは付けずに理由を warnings に出す）。"""
+    warnings = []
+    runs = []
+    voices = local_bundles.voices(LOCAL_WEIGHTS_DIR, warnings)
+    reasons = []
+    userdict = local_userdict(reasons) if voices else None            # 声が 1 つも無いときは、付ける先が無いので、ユーザー辞書の理由は出さない
+    warnings.extend(reason + "。手元の声にユーザー辞書を付けません" for reason in reasons)
+    for item in voices:
+        flags = item["flags"]
+        run = {"run": item["id"], "voice": item["voice"], "label": "sanoTTS-jp v5（手元の重み）",
+               "updatedAt": item["updatedAt"], "blobBytes": flags["blobBytes"], "blobSha256": flags["blobSha256"],
+               "model": dict(flags["model"]), "vnoise": flags["voice"]["vnoise"], "source": "local",
+               "downloadUrl": "/api/runs/" + item["id"] + "/model-int8.bin"}
+        if userdict:
+            run["userdict"] = {**userdict["record"], "url": "/api/runs/" + item["id"] + "/userdict.bin"}
+        runs.append(run)
+    return {"runs": runs, "warnings": warnings}
+
+
+def local_model(identifier):
+    """手元の声の重みを返す。無ければ None。読み直して SHA-256 を確かめる（一覧を作った後に差し替わった重みは配らない）。"""
+    item = local_bundles.find(LOCAL_WEIGHTS_DIR, identifier) if identifier.startswith(local_bundles.RUN_PREFIX) else None
+    if item is None:
+        return None
+    data = item["path"].read_bytes()
+    if len(data) != item["flags"]["blobBytes"] or hashlib.sha256(data).hexdigest() != item["flags"]["blobSha256"]:
+        raise BuilderError("手元の重みが読み込み中に変わりました。一覧を更新してください")
+    return data
+
+
+def local_userdict_region(identifier):
+    """手元の声に組で付けるユーザー辞書を、画面が受ける領域イメージ（SUD1 のヘッダ 64 B + blob）で返す。手元の声でなければ None（model-builder の run として扱う）。
+    手元の声なのに組のユーザー辞書が無い・合わないときは BuilderError（一覧に載せなかったユーザー辞書は配らない）。読み直して照合するので、一覧を作った後に
+    差し替わったものは、画面が一覧の記録（sha256・bytes）と違うと見て断る。"""
+    if not identifier.startswith(local_bundles.RUN_PREFIX) or local_bundles.find(LOCAL_WEIGHTS_DIR, identifier) is None:
+        return None
+    reasons = []
+    userdict = local_userdict(reasons)
+    if userdict is None:
+        raise BuilderError("この声に組のユーザー辞書がありません" + ("（" + "。".join(reasons) + "）" if reasons else ""))
+    return userdict["image"]
+
+
+def prebuilt_migration():
+    """旧い区画表の端末を新しい区画表へ移すための、区画表とアプリ（firmware/prebuilt のもの）を build-info.json と突き合わせて返す。
+    build-info.json の大きさ・SHA-256 とファイルが合わなければ配らない（make_prebuilt.py で作り直す前の古い一式を書かせない）。"""
+    prebuilt = (ROOT / "firmware/prebuilt").resolve()
+    try:
+        config = json.loads((prebuilt / "flasher_args.json").read_text(encoding="utf-8"))
+        info = json.loads((prebuilt / "build-info.json").read_text(encoding="utf-8"))
+        records = {entry["name"]: entry for entry in info["files"]}
+        files = {}
+        for key, name in (("partition-table", "table"), ("app", "app")):
+            offset = int(config[key]["offset"], 0)
+            path = (prebuilt / config[key]["file"]).resolve()
+            if not path.is_relative_to(prebuilt):
+                raise PrebuiltError("prebuilt の一覧がディレクトリの外を指しています")
+            data = path.read_bytes()
+            record = records.get(config[key]["file"])
+            if (record is None or int(record["address"], 0) != offset or record["bytes"] != len(data)
+                    or record["sha256"] != hashlib.sha256(data).hexdigest()):
+                raise PrebuiltError("firmware/prebuilt の " + config[key]["file"] + " が build-info.json と合いません。"
+                                    "tools/make_prebuilt.py で作り直してください")
+            files[name] = (path, offset, data)
+    except PrebuiltError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise PrebuiltError("firmware/prebuilt の一式を読めません。ビルドして tools/make_prebuilt.py を実行してください") from error
+    return files, info
+
+
+# ---- 起動語（端末が呼びかけで聞き取りを始める語）の重み。stt32w 区画に書く WKH2 のイメージ（stt32 DLS-1106、nonkiact2 DLS-229）----
+# 一覧の正本は firmware/data/stt32/wake/catalog.json（各モデルの id・表示名・状態の文・file・大きさ・SHA-256。file は firmware/data/stt32/ からの相対パス）。
+# 配る前に、実ファイルを一覧と、アプリに焼く qlayout.h に照らす。アプリの量子化の表（layout_id）と違う重みは端末が開かず、聞き取りが始まらない。
+# 合わないものは一覧に理由つきで出し、重みの取得は断る。
+WAKE_DIR = "firmware/data/stt32"
+WAKE_CATALOG = "wake/catalog.json"
+WAKE_ID = re.compile(r"[a-z0-9][a-z0-9_]{0,15}\Z")    # 見出しの起動語 id は ASCII 16 B（NUL 詰め）に入るもの
+WAKE_HEADER = 128                                     # WKH2 の見出し長
+WAKE_NNET = 10                                        # ファームの STT32_WH_NETS（NNET がこれと違う重みは開かない）
+WAKE_NSHIFT = 39                                      # 見出し 20 B 目からのシフト（右シフト 1〜62、3 番目の SN は乗数で 1〜255）
+WAKE_SN_INDEX = 2
+WAKE_ID_AT, WAKE_ID_BYTES = 59, 16
+WAKE_NAME_BYTES = 32                                  # 見出しの表示名（UTF-8、NUL 詰め）に入る長さ
+
+
+class WakeError(BuilderError):
+    """起動語の一覧・qlayout.h を読めない（画面に理由をそのまま出す）。"""
+
+
+def wake_layout():
+    """アプリに焼く qlayout.h（firmware/data/stt32/qlayout.h）の NC・layout_id と、blob の最低の長さ
+    （ファームの wakehubert.cpp の need = OFF_N_LFC の最後 + NC * 4。stt32 の tools/wkh2.py need_from_text と同じ）。"""
+    path = ROOT / WAKE_DIR / "qlayout.h"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise WakeError("アプリに焼く qlayout.h（firmware/data/stt32/qlayout.h）を読めません") from error
+    nc = re.search(r"^#define STT32_WH_NC (\d+)", text, re.M)
+    layout_id = re.search(r"^#define STT32_WH_LAYOUT_ID 0x([0-9A-Fa-f]+)u", text, re.M)
+    last = re.search(r"\bOFF_N_LFC\[\]\s*=\s*\{([^}]*)\}", text)
+    offsets = [int(value) for value in re.findall(r"\d+", last.group(1))] if last else []
+    if not nc or not layout_id or not offsets:
+        raise WakeError("qlayout.h に STT32_WH_NC・STT32_WH_LAYOUT_ID・OFF_N_LFC のどれかがありません（旧い形式の qlayout.h かもしれません。"
+                        "stt32 の tools/regen_wakehubert_weights.py で作り直してください）")
+    return {"nc": int(nc.group(1)), "layoutId": int(layout_id.group(1), 16), "need": offsets[-1] + int(nc.group(1)) * 4}
+
+
+def wake_catalog():
+    """firmware/data/stt32/wake/catalog.json の各モデル（id・name・status・file・bytes・sha256）。形が違えば一覧ごと断る。"""
+    try:
+        catalog = json.loads((ROOT / WAKE_DIR / WAKE_CATALOG).read_text(encoding="utf-8"))
+        models = catalog["models"]
+        if not isinstance(models, list) or not models:
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as error:
+        raise WakeError("起動語の一覧（firmware/data/stt32/wake/catalog.json）を読めません") from error
+    seen = set()
+    for index, entry in enumerate(models, 1):
+        where = "起動語の一覧の " + str(index) + " 件目"
+        if not isinstance(entry, dict):
+            raise WakeError(where + "の形が違います")
+        identifier = entry.get("id")
+        if not isinstance(identifier, str) or not WAKE_ID.fullmatch(identifier) or identifier in seen:
+            raise WakeError(where + "の id が不正か重なっています（小文字の英数字と _ の 16 文字まで）")
+        seen.add(identifier)
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.encode("utf-8")) > WAKE_NAME_BYTES:
+            raise WakeError(where + "（" + identifier + "）の表示名が不正です（空でない UTF-8 で 32 B 以内）")
+        if not isinstance(entry.get("status"), str) or not entry["status"].strip():
+            raise WakeError(where + "（" + identifier + "）の状態の文がありません")
+        if not isinstance(entry.get("file"), str) or not entry["file"]:
+            raise WakeError(where + "（" + identifier + "）の file がありません")
+        if type(entry.get("bytes")) is not int or not 0 < entry["bytes"] <= MAX_BLOB_BYTES:
+            raise WakeError(where + "（" + identifier + "）の bytes が不正です")
+        if not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"]):
+            raise WakeError(where + "（" + identifier + "）の sha256 が不正です")
+    return [{**entry, "sha256": entry["sha256"].lower()} for entry in models]
+
+
+def wake_problem(data, entry, layout):
+    """重みのイメージを一覧の 1 件と qlayout.h に照らす。(理由, 見出しの layout_id)。合えば理由は None。
+    見るのは、大きさ・SHA-256（一覧）と、WKH2 の見出し（magic・見出し長・NC・NNET・layout_id・blob 長・blob の CRC32・シフトの値域・予約・起動語 id）。
+    ファームは CRC32 を見ない（書く側で確かめる）。blob は見出しの後ろにぴったり続くものだけを受ける（CRC32 で守られない中身をファイルの末尾に残さない）。"""
+    lid = struct.unpack_from("<I", data, 12)[0] if len(data) >= 16 and data[:4] == b"WKH2" else None
+    if len(data) != entry["bytes"]:
+        return "大きさが一覧と違います（ファイル %s B、一覧 %s B）" % (format(len(data), ","), format(entry["bytes"], ",")), lid
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != entry["sha256"]:
+        return "SHA-256 が一覧と違います（ファイル %s…、一覧 %s…）" % (digest[:12], entry["sha256"][:12]), lid
+    if len(data) < WAKE_HEADER:
+        return "見出し（%d B）より短いイメージです" % WAKE_HEADER, lid
+    if data[:4] == b"WKH1":
+        return "旧い形式（WKH1）のイメージです。アプリは WKH2 のイメージだけを開きます", lid
+    if data[:4] != b"WKH2":
+        return "WKH2 のイメージではありません（先頭が WKH2 ではありません）", lid
+    blob, header, nc, nnet, lid, crc = struct.unpack_from("<IHBBII", data, 4)
+    if header != WAKE_HEADER:
+        return "見出し長が %d です（%d が要ります）" % (header, WAKE_HEADER), lid
+    if nc != layout["nc"]:
+        return "NC が qlayout.h と違います（イメージ %d、qlayout.h %d）" % (nc, layout["nc"]), lid
+    if nnet != WAKE_NNET:
+        return "NNET が %d です（ファームは %d だけ受け付けます）" % (nnet, WAKE_NNET), lid
+    if lid != layout["layoutId"]:
+        return ("layout_id が qlayout.h と違います（イメージ 0x%08x、qlayout.h 0x%08x）。アプリに焼いた量子化の表と違う重みは、端末が開かず聞き取りが始まりません"
+                % (lid, layout["layoutId"])), lid
+    if WAKE_HEADER + blob != len(data):
+        return "blob 長 %s B と見出し %d B の合計が、ファイルの大きさ %s B と合いません" % (format(blob, ","), WAKE_HEADER, format(len(data), ",")), lid
+    if blob < layout["need"] or blob % 16:
+        return "blob 長 %s B が不正です（%s B 以上の 16 の倍数が要ります）" % (format(blob, ","), format(layout["need"], ",")), lid
+    actual = zlib.crc32(data[WAKE_HEADER:]) & 0xffffffff
+    if actual != crc:
+        return "blob の CRC32 が見出しと合いません（見出し 0x%08x、blob 0x%08x）。ファームは CRC32 を見ないので、ここで止めます" % (crc, actual), lid
+    for index, value in enumerate(data[20:20 + WAKE_NSHIFT]):
+        top = 255 if index == WAKE_SN_INDEX else 62
+        if not 1 <= value <= top:
+            return "シフトの %d 番目が %d で、1〜%d の外です" % (index + 1, value, top), lid
+    if any(data[107:WAKE_HEADER]):
+        return "見出しの予約領域（107〜127）が 0 ではありません", lid
+    if data[WAKE_ID_AT:WAKE_ID_AT + WAKE_ID_BYTES] != entry["id"].encode("ascii").ljust(WAKE_ID_BYTES, b"\0"):
+        found = data[WAKE_ID_AT:WAKE_ID_AT + WAKE_ID_BYTES].split(b"\0")[0].decode("ascii", "replace")
+        return "起動語 id が一覧と違います（イメージ %r、一覧 %r）" % (found, entry["id"]), lid
+    return None, lid
+
+
+def wake_check(entry, layout):
+    """一覧の 1 件の実ファイルを読んで照らす。(重み, 理由, 見出しの layout_id)。理由が None のときだけ重みを配れる。"""
+    base = (ROOT / WAKE_DIR).resolve()
+    try:
+        path = (base / entry["file"]).resolve()
+    except (OSError, ValueError):
+        return None, "ファイルの場所（" + entry["file"].encode("unicode_escape").decode("ascii") + "）が不正です", None
+    # file は firmware/data/stt32 の中だけ（../ や絶対パス、外を指すリンクは配らない）
+    if not path.is_relative_to(base):
+        return None, "ファイルの場所（" + entry["file"] + "）が firmware/data/stt32 の外です", None
+    try:
+        if path.stat().st_size > MAX_BLOB_BYTES:
+            return None, "ファイル（" + entry["file"] + "）が大きすぎます", None
+        data = path.read_bytes()
+    except OSError:
+        return None, "重みのファイル（" + entry["file"] + "）を読めません", None
+    problem, lid = wake_problem(data, entry, layout)
+    return (None if problem else data), problem, lid
+
+
+def wake_listing():
+    """/api/wake.json: 一覧の全件。配れないもの（problem あり）も理由つきで出す。layoutId はイメージの見出しの値（読めなければ null）。
+    appLayoutId は、/api/app.bin が配るアプリの目印（NKSTT32L）の値（無ければ null）、appPairs は、そのアプリと組になれるか（目印がある・値が同じ・配れる）。
+    どちらも画面への目安で、書けるかは画面が、書き込みの後に端末に載るアプリの目印で決める（ここでアプリは拒否しない）。"""
+    layout = wake_layout()
+    app_id = app_stt32_layout_id()
+    models = []
+    for entry in wake_catalog():
+        _data, problem, lid = wake_check(entry, layout)
+        models.append({"id": entry["id"], "name": entry["name"], "status": entry["status"], "bytes": entry["bytes"],
+                       "sha256": entry["sha256"], "layoutId": lid, "url": "/api/wake/" + entry["id"] + ".bin", "problem": problem,
+                       "appPairs": problem is None and app_id is not None and app_id == lid})
+    return {"layoutId": layout["layoutId"], "nc": layout["nc"], "nnet": WAKE_NNET, "headerBytes": WAKE_HEADER, "appLayoutId": app_id, "models": models}
+
+
+def wake_image(identifier):
+    """/api/wake/<id>.bin の中身。一覧に無い id は None。配る直前に読み直して照らし、合わないものは WakeError（理由つき）で断る。"""
+    entry = next((e for e in wake_catalog() if e["id"] == identifier), None)
+    if entry is None:
+        return None
+    data, problem, _lid = wake_check(entry, wake_layout())
+    if problem:
+        raise WakeError(entry["name"] + "（" + entry["id"] + "）は配れません：" + problem)
+    return data
+
+
+# アプリの先頭 4 KB にある、起動語の量子化の表の目印: NKSTT32L + 8 桁の 16 進（小文字、0x なし）+ NUL（firmware/main/app_stt32_layout.c）。
+# 値は qlayout.h の STT32_WH_LAYOUT_ID（アプリに焼いた量子化の表の版）。書き込み画面（webui/model-flasher-serial.js の readAppLayout）と同じ読み方。
+APP_SECTOR = 4096
+STT32_LAYOUT_MARK = re.compile(rb"NKSTT32L([0-9a-f]{8})\x00")
+
+
+def stt32_layout_id(app):
+    """アプリのイメージの先頭 4 KB から、起動語の量子化の表の目印の値（整数）を読む。ちょうど 1 つあるときだけ返し、無い（目印の入る前のアプリ）・2 つ以上は None。"""
+    found = STT32_LAYOUT_MARK.findall(bytes(app[:APP_SECTOR]))
+    return int(found[0], 16) if len(found) == 1 else None
+
+
+def app_file():
+    """/api/app.bin が配るアプリ: firmware/build の今のビルド、無ければ firmware/prebuilt のもの。"""
+    path = ROOT / "firmware" / "build/nonkiact2_sampler.bin"
+    return path if path.is_file() else ROOT / "firmware/prebuilt/nonkiact2_sampler.bin"
+
+
+def app_stt32_layout_id():
+    """配るアプリ（app_file）の目印の値。アプリが読めない・目印が無い・2 つ以上は None。"""
+    try:
+        with app_file().open("rb") as stream:
+            return stt32_layout_id(stream.read(APP_SECTOR))
+    except OSError:
+        return None
+
+
+def app_version(data):
+    """ESP イメージヘッダ 24 B + セグメントヘッダ 8 B の後に esp_app_desc_t がある。"""
+    if len(data) >= 80 and data[0] == 0xe9 and data[32:36] == b"\x32\x54\xcd\xab":
+        return data[48:80].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+    return None
+
+
+def default_builder_url(override=None):
+    if override is not None:
+        return override
+    path = ROOT / "tools/model_builder_url.txt"
+    if path.exists():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return lines[0].strip() if lines else ""
+    return DEFAULT_BUILDER
+
+
+# 要求の記録に出す前に制御文字を \xNN にする（端末のエスケープシーケンスを実行させない）
+LOG_CONTROL_CHARS = {c: rf"\x{c:02x}" for c in (*range(0x20), *range(0x7f, 0xa0))}
+
+
+def make_handler(builder, host="127.0.0.1", port=8095, static=False):
+    """static=True のときは、静的なファイルに書き出す応答（公開サイト用）を返す。model-builder は使わず、builder・refresh の指定も受けない。
+    違いは次の 2 つだけ: /api/config.json は {"builder": "", "static": true}（画面が model-builder の欄を出さない目印）、
+    /api/runs.json は手元の声だけ（model-builder が未設定という警告も出さない）。手元の声でない run の重みとユーザー辞書は 404。"""
+    builders = {builder.base_url: builder}
+    builders_lock = threading.Lock()
+    allowed_hosts = {"localhost", "127.0.0.1", "::1", host.strip("[]").lower()}
+    class Handler(BaseHTTPRequestHandler):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            hosts = self.headers.get_all("Host", [])
+            valid = False
+            if len(hosts) == 1:
+                authority = hosts[0]
+                try:
+                    parsed = urllib.parse.urlsplit("//" + authority)
+                    expected_port = port or self.server.server_port
+                    valid = (
+                        parsed.hostname in allowed_hosts
+                        and (parsed.port if parsed.port is not None else 80) == expected_port
+                        and parsed.username is None and parsed.password is None
+                        and not parsed.path and not parsed.query and not parsed.fragment
+                        and not any(c.isspace() for c in authority)
+                    )
+                except ValueError:
+                    pass
+            if not valid:
+                self.send_json(403, {"error": "許可されていない Host です"})
+                return False
+            return True
+
+
+        def send_data(self, code, data, content_type):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def send_json(self, code, obj):
+            self.send_data(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def from_external_page(self):
+            # Sec-Fetch-Site が same-origin / none 以外なら、利用者が開いた別のページから送られた要求。ヘッダが無い（古いブラウザ・curl）ものは外部と見なさない。
+            return self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+
+        def request_builder(self):
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+            if "builder" not in params:
+                return builder
+            if self.from_external_page():
+                raise PermissionError("外部ページからの builder 指定は受け付けません")
+            url = params["builder"][0]
+            with builders_lock:
+                if url not in builders:
+                    builders[url] = ModelBuilder(url, timeout=builder.timeout, cache_dir=builder.cache_dir)
+                return builders[url]
+
+        def request_refresh(self):
+            """`?refresh=1` のとき True（一覧の flags を、手元の写しを使わず bundle から取り直す）。
+            全 run の bundle を取り直させる重い要求なので、builder の指定と同じく外部ページからは受け付けない。"""
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+            if params.get("refresh", [""])[0] != "1":
+                return False
+            if self.from_external_page():
+                raise PermissionError("外部ページからのキャッシュの取り直しは受け付けません")
+            return True
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            try:
+                if path in STATIC_FILES:
+                    name, mime = STATIC_FILES[path]
+                    self.send_data(200, (ROOT / "webui" / name).read_bytes(), mime)
+                elif path == "/api/full.json" or path.startswith("/api/full/"):
+                    name = path[len("/api/full/"):-4] if path.endswith(".bin") else None
+                    if path != "/api/full.json" and (not name or not re.fullmatch(r"[A-Za-z0-9_-]+", name)):
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    settings, files, paths = full_image()
+                    if path == "/api/full.json":
+                        listing = []
+                        for file in files:
+                            data = file["path"].read_bytes()
+                            listing.append({"name": file["name"], "address": file["address"], "bytes": len(data),
+                                            "sha256": hashlib.sha256(data).hexdigest(),
+                                            "url": "/api/full/" + file["name"] + ".bin"})
+                        self.send_json(200, {"flashMode": settings["flash_mode"], "flashFreq": settings["flash_freq"],
+                                             "flashSize": settings["flash_size"], "files": listing})
+                    elif name in paths:
+                        self.send_data(200, paths[name].read_bytes(), "application/octet-stream")
+                    else:
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                elif path == "/api/config.json":
+                    self.send_json(200, {"builder": "", "static": True} if static else {"builder": builder.base_url})
+                elif path in ("/api/runs", "/api/runs.json"):
+                    if static:
+                        self.send_json(200, local_runs())
+                        return
+                    try:
+                        selected_builder = self.request_builder()
+                    except ValueError as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
+                    refresh = self.request_refresh()
+                    # 手元の v5 の声は model-builder に左右されずに出す。model-builder が未設定・届かないときは、
+                    # 理由を warnings に添えて手元の声だけの一覧にする（手元の声が 1 つも無いときは今までどおりエラー）。
+                    local = local_runs()
+                    try:
+                        catalog = selected_builder.runs(refresh=refresh)
+                    except BuilderError as error:
+                        if not local["runs"]:
+                            raise
+                        catalog = {"runs": [], "warnings": [str(error)]}
+                    self.send_json(200, {"runs": local["runs"] + catalog["runs"],
+                                         "warnings": local["warnings"] + catalog["warnings"]})
+                elif path == "/api/userdict.bin":
+                    filename = LOCAL_WEIGHTS_DIR / USERDICT_FILE
+                    if not filename.is_file():
+                        self.send_json(404, {"error": "ユーザー辞書（" + USERDICT_FILE + "）が見つかりません"})
+                        return
+                    self.send_data(200, filename.read_bytes(), "application/octet-stream")
+                elif path == "/api/wake.json":
+                    self.send_json(200, wake_listing())
+                elif path.startswith("/api/wake/"):
+                    # 起動語の重み。id は一覧（catalog.json）にあるものだけ（形は WAKE_ID）。一覧・qlayout.h と合わない重みは理由つきで断る（502）。
+                    name = path[len("/api/wake/"):]
+                    identifier = name[:-4] if name.endswith(".bin") else ""
+                    data = wake_image(identifier) if WAKE_ID.fullmatch(identifier) else None
+                    if data is None:
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    self.send_data(200, data, "application/octet-stream")
+                elif path == "/api/migration.json" or path.startswith("/api/migration/"):
+                    files, info = prebuilt_migration()
+                    if path == "/api/migration.json":
+                        listing = {}
+                        for name, (_path, offset, data) in files.items():
+                            listing[name] = {"address": offset, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                             "url": "/api/migration/" + name + ".bin"}
+                        listing["app"]["version"] = app_version(files["app"][2])
+                        self.send_json(200, {"sourceCommit": info.get("sourceCommit"), "sourceDirty": info.get("sourceDirty"), **listing})
+                    else:
+                        name = path[len("/api/migration/"):-4] if path.endswith(".bin") else None
+                        if name not in files:
+                            self.send_json(404, {"error": "指定されたページはありません"})
+                            return
+                        self.send_data(200, files[name][2], "application/octet-stream")
+                elif path in ("/api/app.bin", "/api/app.json", "/api/dict.bin"):
+                    filename = ROOT / "firmware/data/sanotts/k1_dict_4mb.bin" if path == "/api/dict.bin" else app_file()
+                    data = filename.read_bytes()
+                    if path == "/api/app.json":
+                        # stt32LayoutId: アプリの目印 NKSTT32L の値（整数。無い・2 つ以上は null）。起動語の重みの layout_id と同じなら、一緒に書ける目安
+                        self.send_json(200, {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": app_version(data),
+                                             "stt32LayoutId": stt32_layout_id(data)})
+                    else:
+                        self.send_data(200, data, "application/octet-stream")
+                elif path.startswith("/api/runs/") and path.endswith("/model-int8.bin"):
+                    identifier = path[len("/api/runs/"):-len("/model-int8.bin")]
+                    if not RUN_ID.fullmatch(identifier):
+                        self.send_json(400, {"error": "run の名前が不正です"})
+                        return
+                    local = local_model(identifier)
+                    if local is not None:
+                        self.send_data(200, local, "application/octet-stream")
+                        return
+                    if static:
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    try:
+                        selected_builder = self.request_builder()
+                    except ValueError as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
+                    self.send_data(200, selected_builder.model(identifier), "application/octet-stream")
+                elif path.startswith("/api/runs/") and path.endswith("/userdict.bin"):
+                    # model-builder の bundle のユーザー辞書（SUD1 のヘッダを付けた領域イメージ）。一覧の run の userdict.url が指す。
+                    # 大きさ・SHA-256 が build-flags.json と合わない・K1D1 でないときは理由つきで断る（502）。
+                    # 手元の声（local-…）は model-builder に取りに行かず、手元の組のユーザー辞書（userdict_v5_20261129d.bin）を同じ形で配る（重みと同じ）。
+                    identifier = path[len("/api/runs/"):-len("/userdict.bin")]
+                    if not RUN_ID.fullmatch(identifier):
+                        self.send_json(400, {"error": "run の名前が不正です"})
+                        return
+                    local = local_userdict_region(identifier)
+                    if local is not None:
+                        self.send_data(200, local, "application/octet-stream")
+                        return
+                    if static:
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    try:
+                        selected_builder = self.request_builder()
+                    except ValueError as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
+                    self.send_data(200, selected_builder.userdict(identifier), "application/octet-stream")
+                else:
+                    self.send_json(404, {"error": "指定されたページはありません"})
+            except PermissionError as error:
+                self.send_json(403, {"error": str(error)})
+            except FullPathError:
+                self.send_json(404, {"error": "指定されたページはありません"})
+            except BuilderError as error:
+                self.send_json(502, {"error": str(error)})
+            except (OSError, ValueError, KeyError, TypeError):
+                self.send_json(500, {"error": "画面またはモデルの読み込みに失敗しました"})
+
+        do_HEAD = do_GET
+
+        def do_POST(self):
+            self.send_json(405, {"error": "この中継は読み取り専用です"})
+
+        do_PUT = do_DELETE = do_PATCH = do_POST
+
+        def log_request(self, code="-", size="-"):
+            command = (self.command or "").translate(LOG_CONTROL_CHARS)
+            path = (getattr(self, "path", None) or "").translate(LOG_CONTROL_CHARS)
+            print("要求：" + command + " " + path + "　応答：" + str(code), flush=True)
+
+        def log_message(self, format, *args):
+            print("通信の処理中にエラーがありました", flush=True)
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="声モデルの書き込み画面を localhost で開きます")
+    parser.add_argument("--host", default="127.0.0.1", help="待ち受け先（既定：127.0.0.1）")
+    parser.add_argument("--port", type=int, default=8095, help="ポート番号（既定：8095）")
+    parser.add_argument("--builder", default=None, help="model-builder の URL（未指定なら tools/model_builder_url.txt）")
+    parser.add_argument("--cache-dir", default=str(Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "nonkiact2/model-flasher"), help="モデルのディスクキャッシュの置き場")
+    args = parser.parse_args()
+    try:
+        builder = ModelBuilder(default_builder_url(args.builder), cache_dir=args.cache_dir)
+        server = ThreadingHTTPServer((args.host, args.port), make_handler(builder, args.host, args.port))
+    except (OSError, ValueError) as error:
+        parser.exit(1, "中継サーバを起動できません。待ち受け先・ポート・接続先を確認してください：" + str(error) + "\n")
+    print(f"書き込み画面（USB / Bluetooth）：http://localhost:{server.server_port}/\n"
+          f"手元の声：{LOCAL_WEIGHTS_DIR}\nモデルの取得先：{builder.base_url or '（未設定）'}\nキャッシュの置き場：{builder.cache_dir}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n中継サーバを終了します", flush=True)
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

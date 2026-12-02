@@ -1,0 +1,42 @@
+{
+  "sourceCommit": "13b93f4f2511aff2d35f72e1607cb053eeb59ba9",
+  "sourceDirty": false,
+  "files": [
+    {
+      "name": "bootloader.bin",
+      "address": "0x0",
+      "bytes": 22368,
+      "sha256": "2bc5166652452ee7da04656b594979cc05805944fe75edeba5d3db92b54a2d46"
+    },
+    {
+      "name": "nonkiact2_sampler.bin",
+      "address": "0x10000",
+      "bytes": 1416160,
+      "sha256": "725fd65691d67e7af55fa1ea379aed972183b6b95ac1acc072f343163928f7db"
+    },
+    {
+      "name": "partition-table.bin",
+      "address": "0x8000",
+      "bytes": 3072,
+      "sha256": "ca59fb81bdbcc234969993f8b0b8d2e3284eae514cc072788c699e907bada4f9"
+    },
+    {
+      "name": "../data/sanotts/v5/female2pf-v5-int8.bin",
+      "address": "0x188000",
+      "bytes": 1671600,
+      "sha256": "0238bd927743d8fb88491840ab92914c0c7373cdeb32f9b8075b1439874214d2"
+    },
+    {
+      "name": "../data/sanotts/k1_dict_4mb.bin",
+      "address": "0x322000",
+      "bytes": 3013752,
+      "sha256": "b7bb311bd99d5a67e24ccd4c40e927f8bf4e13dc79ed786c7b67c865f6dc73ac"
+    },
+    {
+      "name": "../data/stt32/weights_partition.bin",
+      "address": "0x602000",
+      "bytes": 1649344,
+      "sha256": "d0a9ceaabbbe2387171fe0d12b1890e6e362d50a5047319c9d2c69e072374255"
+    }
+  ]
+}

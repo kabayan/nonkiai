@@ -1,0 +1,31 @@
+# AtomS3R ESP32-S3-PICO-1-N8R8: 8MB flash (DLS-156 §5)。
+# 区画表の世代（書き込み画面の webui/model-flasher-serial.js の LAYOUT と tools/flasher_test_fixtures.cjs の *_ROWS が同じ表を持つ）:
+#   旧い世代 : factory 0x1C0000 / model 0x1D0000・0x170000（v2-excite まで。v5 の重み 1,576,544 B は入らない）
+#   v5 の世代: factory 0x1A0000 / model 0x1B0000・0x190000、dict 0x340000、userdict 0x620000・64 KB、stt32w 0x630000・0x193000、
+#              littlefs 0x7C3000・0x3D000（model の終わり 0x340000 と末尾の記録セクタ 0x33F000 は旧い世代のときから動かさなかった）
+#   DLS-234 の世代: v5 の世代から次の 4 つを変え、littlefs をなくした。末尾はちょうど 0x800000。
+#     - factory 0x1A0000 -> 0x1C0000（アプリの余りを +128 KB。LittleFS を外した今のアプリ 1,439,328 B で、余り 264,608 B -> 395,680 B）
+#     - stt32w 0x193000 -> 0x1A0000（重み WKH2 1,649,344 B の余りが 1,344 B -> 54,592 B。重みが増えても書き直しだけで済ませるため）
+#     - userdict 64 KB -> 128 KB（v4 のユーザー辞書は SUD1 の 64 B のヘッダ込みで 118,929 B。64 KB には入らない）
+#     - littlefs は削除（DLS-194 から中身が空の読み取り専用の予備で、WAV の予備ももう無い）。その 52 KB は stt32w に回した
+#     並びは factory 0x10000・0x1C0000 / model 0x1D0000・0x190000 / dict 0x360000・0x2E0000 / stt32w 0x640000・0x1A0000 / userdict 0x7E0000・0x20000。
+#   この表（DLS-247）: DLS-234 の世代から、pf の声（重み 1,671,600 B。nonkiTTS 公開版 v5-20261130-01 の man2pf・female2pf）と、組のユーザー辞書
+#     v5-20261129d（SUD1 の 64 B のヘッダ込みで 437,441 B）が入るよう、5 つの区画を動かした。末尾は 0x800000 のまま、nvs・phy_init・dict の大きさは同じ。
+#     - factory 0x1C0000 -> 0x178000（-0x48000。アプリ 1,409,632 B［コアの写し直しで DLS-246 の 1,403,488 B から +6,144 B］に対して、余りは 1,540,096 - 1,409,632 = 130,464 B（8.5%）。それまでは 431,520 B）
+#     - model 0x190000 -> 0x19A000（+0xA000。末尾の記録 4,096 B を除く上限 1,634,304 B -> 1,675,264 B。pf の blob 1,671,600 B が 3,664 B の余りで入る）
+#     - stt32w 0x1A0000 -> 0x193000（-0xD000。重み WKH2 1,649,344 B の余りは 54,592 B -> 1,344 B。v5 の世代と同じ大きさ）
+#     - userdict 0x20000 -> 0x6B000（+0x4B000。437,441 B が 831 B の余りで入る）
+#     - dict は大きさそのまま（0x2E0000。本辞書 3,013,752 B は変えない）で、位置だけ 0x360000 -> 0x322000 に動く
+#     並びは factory 0x10000・0x178000 / model 0x188000・0x19A000 / dict 0x322000・0x2E0000 / stt32w 0x602000・0x193000 / userdict 0x795000・0x6B000。
+#     model・dict・stt32w・userdict の位置がすべて動くので、DLS-234 の世代以前の端末は全体を書き直す（idf.py flash、または書き込み画面の「全体を書く」）。
+#     ⚠️ model・dict・stt32w・userdict の番地は、0x10000（MMU のページ）の境に揃わない（4 KB の境のみ）。ファームは区画を esp_partition_mmap で開き
+#        （番地を 0x10000 に切り下げて貼り、返す番地を動かす）、読み書きはラベルと part->size で行うので、番地の決め打ちは無い。
+#   idf.py flash は model・dict・stt32w・アプリ・区画表を書く。userdict は書かない（ユーザー辞書は data/sanotts/v5/userdict_v5_20261129d_region.bin を 0x795000 に別に書く）。
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x5000,
+phy_init,   data, phy,     0xe000,   0x1000,
+factory,    app,  factory, 0x10000,  0x178000,
+model,      data, 0x40,    0x188000, 0x19A000,
+dict,       data, 0x41,    0x322000, 0x2E0000,
+stt32w,     data, 0x43,    0x602000, 0x193000,
+userdict,   data, 0x42,    0x795000, 0x6B000,
