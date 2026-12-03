@@ -8,6 +8,7 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## What's new
 
+- 2026-12-03 [It can sing now](#sing): call "Nonki-chan", then say "utatte" (sing), and it sings one song in its current voice. Three songs are built in, and you can add more from the settings page
 - 2026-12-02 [Moving a servo (Nakayoshi! Robokko kit)](#servo): the settings page can now try servo angles and stop the blink motion so the horn can be attached (calibration)
 - 2026-12-01 [SG90 servo option](#servo): the servo swings slowly while speaking and moves a little with each blink when idle
 - 2026-12-01 [v5 pf voices by default](#features): the default voice models are now female2pf and man2pf
@@ -29,6 +30,7 @@ This repository is a snapshot synced from the development repository. It does no
     - [Flashing over Bluetooth](#s13)
     - [Write the whole image (the same set as idf.py flash)](#s14)
 - [Opening the settings page](#s15)
+- [Singing](#sing)
 - [Moving a servo (Nakayoshi! Robokko kit)](#servo)
 - [License](#s17)
 
@@ -43,9 +45,10 @@ It is for people who want to add AI features to their toys. If you want a plush 
 ## Main features
 
 - Two ways to start listening: tap the body, or call "Nonki-chan".
-- It does not transcribe what you say; it recognizes what you want (the intent). There are 17 intents: forward, backward, right, left, name, weather, time, energy, praise, yes, no, good morning, good night, up, down, stop, start.
+- It does not transcribe what you say; it recognizes what you want (the intent). There are 18 intents: forward, backward, right, left, name, weather, time, energy, praise, yes, no, good morning, good night, up, down, stop, start, sing.
 - Two recognition modes. Plush mode is for conversation; toy mode sends forward, backward, right and left by infrared.
 - Replies are spoken by on-device speech synthesis. Two voices are included: the female voice female2pf and the male voice man2pf (the v5 pf voices; the default is female2pf). A voice model can be made from about 10 seconds of recorded voice (the training code is not in this repository). Generation speed: measured on 2026-11-13 on an ATOMS3R (the speech synthesis work area is in PSRAM) with the v5 female2 (a pre-pf voice; not re-measured with the pf voices included here), the steady-state xRT was 0.65-0.71 over 45 Japanese utterances 0.98-7.0 seconds long (the median time to generate 92.88 ms of audio divided by 92.88 ms; below 1 means it is generated faster than it is spoken). There were no playback underruns (the sound never broke up because synthesis fell behind). Audio is played back while it is being generated.
+- Say "utatte" (sing) and it sings in its current voice. Three songs are built in (Jingle Bells, Donguri Korokoro, Haru yo Koi), and up to three more can be added from the settings page ([Singing](#sing)).
 - The infrared output can be the built-in IR LED or an external IR unit on the Grove port.
 - An SG90 servo on the Grove port can swing slowly while the device is speaking ([Moving a servo](#servo)).
 - Two web pages (Chrome / Edge on a PC). The settings page (Web Bluetooth) sets the name, volume, recognition mode and IR test sends, and sends the time and the Tokyo weather to the device. The flashing page rewrites things over USB (Web Serial: the app, voice model, dictionary and user dictionary; it can also move a device with an old partition table to the new one, and write the whole image) or over Bluetooth (Web Bluetooth: the voice model and the dictionary). You choose the route with the switch at the top of the same page. Both pages open as they are, with no clone and no Python, at the public site https://kabayan.github.io/nonkiai/ (GitHub Pages; see "Using the public site" below).
@@ -265,6 +268,21 @@ On the public site, open https://kabayan.github.io/nonkiai/ in Chrome / Edge, cl
 
 1. In the repository root, run `python3 tools/model_flasher_server.py`.
 2. Open http://localhost:8095/index.html in Chrome / Edge, click 「つなぐ」 (connect) and pick the ATOMS3R (Bluetooth).
+
+<a id="sing"></a>
+
+## Singing
+
+Call "Nonki-chan", wait for the cue sound, then say "utatte" (sing). It sings one song in its current voice. No PC is needed.
+
+- **Which song**: it picks from the three built-in songs (Jingle Bells, Donguri Korokoro, Haru yo Koi) and the songs you added. Ask again and it sings a different one.
+- **Stopping**: press the screen button on the device while it is singing. It does not answer the wake word while singing.
+- **Choosing, adding and removing songs**: use the 「歌」 (songs) section of the settings page (https://kabayan.github.io/nonkiai/settings.html ).
+  - Pick a song in the list to have it sung.
+  - Paste a song text (lyrics, pitch and length written note by note), try it, then save it to the device. Up to three songs can be added, and they survive power-off.
+  - The same section shows a prompt you can copy to have a chat AI write a song text. Do not put in lyrics or melodies that are still under copyright.
+  - Songs can be removed. A built-in song is only marked as "do not sing" and can be restored later. The last singable song cannot be removed.
+- **Flashing**: "utatte" is recognized by the new recognition model (19 outputs). When updating from an earlier version, write the wake word (recognition model) together with the app. The flashing page stops and tells you when the combination does not match.
 
 <a id="servo"></a>
 
