@@ -717,7 +717,7 @@ static void nk_fillers_preload() {
         {
             char lb[24];
             snprintf(lb, sizeof lb, "FILLER %d/9", i + 1);
-            nk_boot_progress(lb, 19 + 81 * cum_ms / 5768);
+            nk_boot_progress(lb, 19 + 81 * cum_ms / (5768 + 1900));    // 1900 = 後に続く「3、2、1。」の合成の見込み（sing32 DLS-017）
         }
         if (err == ESP_OK && c.buf) {
             s_nk_fillers[i] = {c.buf, c.cap};
@@ -1008,6 +1008,7 @@ enum VoiceMsgType {
     VOICE_MSG_SAY = 0,
     VOICE_MSG_SAY_WAV_ONLY,
     VOICE_MSG_TEST_QUANT,
+    VOICE_MSG_SING,         // sing32 DLS-010: ためた曲のテキストを歌う（diag = 音を鳴らさない、quant_mode = 移調 + 64）
 };
 
 struct VoiceMessage {
@@ -1137,6 +1138,168 @@ static void do_play_test_quant(uint8_t quant_mode, const char *text) {
     s_playing.store(false);
 }
 
+// ---- 歌（sing32 DLS-010）----
+constexpr size_t kSongTextBytes = 16384;
+char *s_song_text = nullptr;          // PSRAM。最初の song で確保する
+size_t s_song_len = 0;
+
+bool sing_should_abort() { return s_abort_requested.load(); }
+std::atomic<bool> s_singing(false);      // do_sing の頭（相づち）から歌い終わりまで。画面ボタンと sing stop が見る（sing32 DLS-019）
+
+// 歌の再生（別のタスク）。合成（nk_voice のタスク）が句を足すたびに ready が進み、そこまでを、ふつうの発話と同じ受け口（音量・リミッタ・EQ の鎖）に流す。
+struct SingPlay {
+    std::atomic<const int16_t *> pcm{nullptr};
+    std::atomic<size_t> total{0}, ready{0};
+    std::atomic<int64_t> start_at{0};
+    std::atomic<bool> finished{false};      // 合成が終わった（成功でも失敗でも）。ready より先はもう増えない
+    std::atomic<bool> done{false};          // 再生のタスクが終わった
+    int64_t first_us = 0;                   // 最初の音を流した時刻
+    int64_t count_us = 0;                   // 「3、2、1。」を流し始めた時刻（言わなければ 0）
+    uint32_t wait_ms = 0;                   // 鳴らし始めた後に、合成を待って止まった時間
+    bool ok = true;
+};
+
+void sing_ready_cb(void *ctx, const int16_t *pcm, size_t total, size_t ready, int64_t start_at_us) {
+    auto *sp = static_cast<SingPlay *>(ctx);
+    sp->total.store(total); sp->start_at.store(start_at_us); sp->ready.store(ready); sp->pcm.store(pcm);
+}
+
+// 歌い出しの直前に言う「3、2、1。」（sing32 DLS-014）。起動時に 1 回だけ合成して PSRAM に持つ（sing32 DLS-017。歌うときは合成の時間が要らない）。
+// 起動時に作れなかったときは、最初に歌うときに作る。
+constexpr char kSingCountText[] = "3、2、1。";
+constexpr int64_t kSingCountGapUs = 300000;     // 数え終わりから歌い出しまでの間
+int16_t *s_sing_count = nullptr;
+size_t s_sing_count_n = 0;
+
+void sing_count_prepare(const char *when) {
+    if (s_sing_count) return;
+    PreloadCtx c{nullptr, 0, 0};
+    const int64_t t1 = esp_timer_get_time();
+    const esp_err_t cerr = nk_tts_synthesize_text_stream(kSingCountText, nk_preload_cb, &c);
+    if (cerr == ESP_OK && c.buf && c.n) { s_sing_count = c.buf; s_sing_count_n = c.n; }
+    else if (c.buf) heap_caps_free(c.buf);
+    ESP_LOGI(kTag, "[SING] 「%s」を%s合成して持った: %s / 音 %u ms / 合成 %u ms", kSingCountText, when,
+             s_sing_count ? "OK" : esp_err_to_name(cerr), (unsigned)(s_sing_count_n * 1000 / kTtsSampleRate),
+             (unsigned)((esp_timer_get_time() - t1) / 1000));
+}
+
+void sing_play_task(void *arg) {
+    auto *sp = static_cast<SingPlay *>(arg);
+    // 歌い出してよい時刻（start_at）から逆算して、数え終わりが歌い出しの kSingCountGapUs 前になる時刻に数え始める。
+    // もう過ぎていたらすぐ数え、歌い出しをその分だけ遅らせる（遅らせる向きは合成が間に合う向き）
+    const int64_t count_len_us = s_sing_count ? (int64_t)s_sing_count_n * 1000000 / kTtsSampleRate + kSingCountGapUs : 0;
+    while (!s_abort_requested.load() && !(sp->pcm.load() && esp_timer_get_time() >= sp->start_at.load() - count_len_us)) {
+        if (sp->finished.load() && !sp->pcm.load()) break;      // 1 句もできずに終わった
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (s_sing_count && sp->pcm.load() && !s_abort_requested.load()) {
+        HtsPlayStreamCtx cctx;
+        sp->count_us = esp_timer_get_time();
+        cctx.t_request = (uint32_t)(sp->count_us / 1000);
+        bool ok = true;
+        for (size_t pos = 0; ok && pos < s_sing_count_n; pos += 512)
+            ok = nk_stream_consumer_cb(s_sing_count + pos, std::min<size_t>(512, s_sing_count_n - pos), s_sing_count_n, &cctx);
+        nk_consumer_flush();
+        // 数え終わり（スピーカーの待ち行列が流し終える予定の時刻）の kSingCountGapUs 後で、かつ start_at 以後に歌い出す
+        while (ok && !s_abort_requested.load()
+               && esp_timer_get_time() < std::max(sp->start_at.load(), s_nk_play_end_us + kSingCountGapUs))
+            vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    const int16_t *pcm = sp->pcm.load();
+    if (pcm && !s_abort_requested.load()) {
+        HtsPlayStreamCtx ctx;
+        ctx.t_request = (uint32_t)(esp_timer_get_time() / 1000);
+        const size_t total = sp->total.load();
+        size_t pos = 0;
+        while (sp->ok && !s_abort_requested.load()) {
+            // 512 に満たない端数は、合成が終わった後の最後の 1 回だけ渡す。nk_stream_consumer_cb は残りの容量を見ずに写すので、
+            // 途中で端数を渡すと、たまった量が 512 の倍数からずれ、後の 512 がバッファ（8,192 / 2,048）の端を越えて書く。
+            // finished を先に読む（finished の後は ready が増えない）。
+            const bool fin = sp->finished.load();
+            const size_t ready = sp->ready.load();
+            if (pos >= ready || (!fin && ready - pos < 512)) {
+                if (fin) break;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                if (sp->first_us) sp->wait_ms += 10;
+                continue;
+            }
+            const size_t m = ready - pos < 512 ? ready - pos : 512;
+            if (!sp->first_us) sp->first_us = esp_timer_get_time();
+            sp->ok = nk_stream_consumer_cb(pcm + pos, m, total, &ctx);
+            pos += m;
+        }
+        nk_consumer_flush();
+    }
+    sp->done.store(true);
+    vTaskDelete(nullptr);
+}
+
+// 句ごとに合成しながら鳴らす（sing32 DLS-010）。歌の前に「えーっと、<曲名>を歌うね。」と言って、合成の待ちを埋める。
+void do_sing(bool dry, int key) {
+    s_singing.store(true);
+    s_playing.store(true);
+    s_abort_requested.store(false);
+    nk_imu_suspend();
+    const char *score = s_song_text ? s_song_text : "";
+    const int64_t t0 = esp_timer_get_time();
+    SingPlay sp;
+    bool playing = false;
+    if (!dry) {
+        dsp_begin_utterance();
+        char title[64], line[112];
+        // 頭に、起動時に合成してある相づち（えーっと / えっとね / うーんと のどれか）をすぐ鳴らし、その裏で前置きを合成する（sing32 DLS-016。ふつうの発話と同じ形）
+        static const struct { const char *text, *wav; } kLead[] = {
+            {"えーっと", "/filler/eetto.wav"}, {"えっとね", "/filler/ettone.wav"}, {"うーんと", "/filler/uunto.wav"}};
+        const auto &lf = kLead[esp_random() % (sizeof kLead / sizeof kLead[0])];      // 毎回どれか 1 つ
+        const TtsFiller *sf = nk_filler_find(lf.wav);
+        const bool lead = sf != nullptr && play_voice_pcm_shared(sf->pcm, sf->n);
+        if (nk_tts_sing_title(score, title, sizeof title)) std::snprintf(line, sizeof line, "%sを歌うね。", title);
+        else std::snprintf(line, sizeof line, "歌うね。");
+        HtsPlayStreamCtx fctx;
+        fctx.t_request = (uint32_t)(t0 / 1000);
+        const esp_err_t ferr = nk_tts_synthesize_text_stream(line, nk_stream_consumer_cb, &fctx);
+        nk_consumer_flush();            // 鳴り終わるのは待たない（残りはスピーカーの待ち行列が流す）。すぐ歌の合成に入る
+        ESP_LOGI(kTag, "[SING] 前置き「%s%s%s」%s（%u ms）", lead ? lf.text : "", lead ? "、" : "", line, ferr == ESP_OK ? "" : "は言えなかった", (unsigned)((esp_timer_get_time() - t0) / 1000));
+        sing_count_prepare("歌う前に");      // 起動時に作れていれば何もしない
+        playing = xTaskCreatePinnedToCore(sing_play_task, "nk_singplay", 6144, &sp, 4, nullptr, 1) == pdPASS;
+        if (!playing) ESP_LOGW(kTag, "[SING] 再生のタスクを作れない");
+    }
+    int16_t *pcm = nullptr;
+    size_t n = 0;
+    nk_sing_report_t rep{};
+    if (!dry && !playing) std::snprintf(rep.error, sizeof rep.error, "再生のタスクを作れない");
+    const esp_err_t err = (dry || playing)
+        ? nk_tts_sing_render(score, key, &pcm, &n, sing_should_abort, &rep, playing ? sing_ready_cb : nullptr, &sp)
+        : ESP_FAIL;
+    const uint32_t wall_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (err != ESP_OK) {
+        if (s_abort_requested.load()) ESP_LOGI(kTag, "[SING] 途中で止めました");
+        else ESP_LOGW(kTag, "[SING] 失敗: %s（%s）", rep.error, esp_err_to_name(err));
+        if (playing) s_abort_requested.store(true);      // 途中まで鳴らしていたら止める
+    } else {
+        ESP_LOGI(kTag, "[SING] 合成完了: 句 %d / 音 %d / 曲 %u ms / 合成 %u ms（全体 %u ms）/ 合成÷音の最大 = %u.%03u / PCM %u B / PSRAM の空き 合成前 %u B・今 %u B / 移調 %+d%s",
+                 rep.phrases, rep.units, (unsigned)rep.audio_ms, (unsigned)rep.synth_ms, (unsigned)wall_ms,
+                 (unsigned)(rep.worst_x1000 / 1000), (unsigned)(rep.worst_x1000 % 1000), (unsigned)rep.pcm_bytes,
+                 (unsigned)rep.psram_free_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), key,
+                 dry ? "（dry: 音は鳴らさない）" : "");
+    }
+    if (playing) {
+        sp.finished.store(true);
+        while (!sp.done.load()) vTaskDelay(pdMS_TO_TICKS(10));
+        const bool completed = err == ESP_OK && sp.ok && !s_abort_requested.load();
+        if (completed) flush_silence_and_wait();
+        else M5.Speaker.stop(kVoiceChannel);
+        dsp_log_utterance();
+        ESP_LOGI(kTag, "[SING] 再生終了 completed=%d / 数え始めまで %u ms / 歌い出しまで %u ms / 途中で合成を待った時間 %u ms", (int)completed,
+                 (unsigned)(sp.count_us ? (sp.count_us - t0) / 1000 : 0),
+                 (unsigned)(sp.first_us ? (sp.first_us - t0) / 1000 : 0), (unsigned)sp.wait_ms);
+    }
+    if (pcm) heap_caps_free(pcm);
+    nk_imu_resume();
+    s_playing.store(false);
+    s_singing.store(false);
+}
+
 void voice_task(void *arg) {
     VoiceMessage msg;
     while (true) {
@@ -1174,6 +1337,8 @@ void voice_task(void *arg) {
                 s_playing.store(false);
             } else if (msg.type == VOICE_MSG_TEST_QUANT) {
                 do_play_test_quant(msg.quant_mode, msg.text);
+            } else if (msg.type == VOICE_MSG_SING) {
+                do_sing(msg.diag, (int)msg.quant_mode - 64);
             }
             s_worker_busy.store(false);
         } else {
@@ -1197,6 +1362,8 @@ esp_err_t voice_player_init(void) {
         ESP_LOGW(kTag, "nk_tts_init failed (%s)。声は使えない（WAV の予備は無い）", esp_err_to_name(hts_err));
     } else {
         nk_fillers_preload();
+        sing_count_prepare("起動時に");      // 歌い出しの直前の「3、2、1。」（sing32 DLS-017）
+        nk_boot_progress("FILLER 9/9", 100);
     }
 
     if (s_voice_queue == nullptr) {
@@ -1258,6 +1425,61 @@ nk_say_result_t voice_player_say_diag(const char *text, bool verbose) {
     msg.exact = true; msg.diag = true; msg.verbose = verbose;
     msg.t_req_us = esp_timer_get_time();
     std::strcpy(msg.text, text);
+    return xQueueSend(s_voice_queue, &msg, 0) == pdTRUE ? NK_SAY_OK : NK_SAY_QUEUE_FULL;
+}
+
+// 歌の受け付けから歌い終わりまでは、曲を書き換えない（do_sing がこの領域をそのまま読む）
+static bool song_locked() { return s_worker_busy.load() || voice_player_is_playing() || (s_voice_queue && uxQueueMessagesWaiting(s_voice_queue) != 0); }
+
+bool voice_player_song_clear(void) {
+    VoiceAudioGuard guard;
+    if (song_locked()) return false;
+    s_song_len = 0; if (s_song_text) s_song_text[0] = '\0';
+    return true;
+}
+
+size_t voice_player_song_bytes(void) { return s_song_len; }
+
+bool voice_player_song_append(const char *line) {
+    VoiceAudioGuard guard;
+    if (!line) return false;
+    if (song_locked()) return false;     // 歌っている間と、歌の命令が待っている間は書き換えない
+    if (!s_song_text) {
+        s_song_text = static_cast<char *>(heap_caps_malloc(kSongTextBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_song_text) return false;
+        s_song_text[0] = '\0'; s_song_len = 0;
+    }
+    const size_t len = std::strlen(line);
+    if (s_song_len + len + 2 > kSongTextBytes) return false;
+    std::memcpy(s_song_text + s_song_len, line, len);
+    s_song_len += len;
+    s_song_text[s_song_len++] = '\n';
+    s_song_text[s_song_len] = '\0';
+    return true;
+}
+
+bool voice_player_is_singing(void) { return s_singing.load(); }
+
+bool voice_player_sing_stop(void) {
+    if (!s_singing.load()) return false;
+    voice_player_stop();
+    return true;
+}
+
+nk_say_result_t voice_player_sing(bool dry, int key) {
+    VoiceAudioGuard guard;
+    if (!s_song_text || s_song_len == 0) return NK_SAY_EMPTY;
+    if (key < -24 || key > 24) return NK_SAY_TOO_LONG;
+    if (!s_voice_queue || !nk_tts_is_ready()) return NK_SAY_NOT_READY;
+    if (s_listen_owned && !s_listen_standby) return NK_SAY_LISTENING;
+    if (s_model_write_owned) return NK_SAY_MODEL_WRITE;
+    if (s_worker_busy.load() || voice_player_is_playing() || uxQueueMessagesWaiting(s_voice_queue) != 0
+        || voice_player_tracked_status() == NK_SPEECH_PENDING) return NK_SAY_BUSY;
+    VoiceMessage &msg = s_send_message;
+    msg = VoiceMessage{};
+    msg.type = VOICE_MSG_SING;
+    msg.diag = dry;
+    msg.quant_mode = (uint8_t)(key + 64);
     return xQueueSend(s_voice_queue, &msg, 0) == pdTRUE ? NK_SAY_OK : NK_SAY_QUEUE_FULL;
 }
 

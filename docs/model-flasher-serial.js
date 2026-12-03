@@ -137,6 +137,36 @@
     throw new Error(`起動語を書けません。${why}。起動語の重みは、アプリの量子化の表（layout_id）と合わないと端末が聞き取りを始めません。` +
       (written ? '目印の入った、この起動語に合うアプリ（ビルドし直した中継サーバのアプリ）を選んでください' : alsoApp));
   }
+  // アプリだけ（起動語は書かない）を書くときの、端末に残る起動語の重みとの組（DLS-260）。wakePair が「書く起動語と、書き込みの後に載るアプリ」を照らすのに対し、
+  // こちらは「書くアプリと、端末の stt32w に残る起動語」を照らす。アプリを替えて起動語を替えないと、アプリの量子化の表（layout_id）と端末に残る重みが合わなくなり、
+  // 端末は起動語を開かず聞き取りを始めない（出力の数（NC）の違う 18 出力の重みと 19 出力のアプリなど。ファームは起動時に ESP_LOGE を出して断る）。
+  // deviceWake = 端末の stt32w の見出し（core.readWakeHeader の戻り値。区画が無ければ null）。戻り値は {note} か {warning}、起動語を持たない端末は null。決められなければ理由を投げる。
+  //  - 目印がちょうど 1 つで、端末の起動語（WKH2）の layout_id と同じ → note（合う）
+  //  - 目印がちょうど 1 つで、端末の起動語（WKH2）の layout_id と違う / 端末の起動語が旧い形式（WKH1）→ 書かない。このアプリに合う起動語も一緒に書く（投げる）
+  //  - 端末の起動語（WKH2・WKH1）に対して、目印が 2 つ以上 → 書かない（どれがこのアプリの値か決められない。投げる）
+  //  - 目印が無い（目印の入る前のアプリ）、または端末の起動語が空・読めない → warning（組を確かめられない。書いても、今の端末の状態を悪くするとは言えないので止めない）
+  function appWakePair(app, deviceWake) {
+    if (!deviceWake) return null;
+    const mark = readAppLayout(app.bytes), hex = core.hex32, head = deviceWake;
+    const have = head.format === 'WKH2' ? `${core.wakeText(head)}、layout_id ${hex(head.layoutId)}` : head.format === 'WKH1' ? '旧い形式（WKH1）' : null;
+    const alsoWake = '起動語も一緒に書いてください（「起動語」の欄でこのアプリの layout_id と同じ起動語を選び、「起動語を書く」にチェックを入れて、照合し直します）';
+    const reason = '起動語の重みは、アプリの量子化の表（layout_id）と合わないと端末が聞き取りを始めません。';
+    if (mark.count === 1 && head.format === 'WKH2') {
+      if (mark.layoutId === head.layoutId)
+        return {note:`起動語とアプリの組：書くアプリの起動語の量子化の表の目印（NKSTT32L）は layout_id ${hex(mark.layoutId)}で、端末に残る起動語（${have}）と同じなので合います`};
+      throw new Error(`アプリだけを書けません。書くアプリの起動語の量子化の表の layout_id（${hex(mark.layoutId)}）が、端末に残る起動語（${have}）と違います。${reason}${alsoWake}`);
+    }
+    if (mark.count === 1 && head.format === 'WKH1')
+      throw new Error(`アプリだけを書けません。端末に残る起動語は旧い形式（WKH1）で、書くアプリ（layout_id ${hex(mark.layoutId)}）は WKH2 の重みだけを開きます。${reason}${alsoWake}`);
+    if (mark.count > 1 && have)
+      throw new Error(`アプリだけを書けません。書くアプリに起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります（${mark.ids.map(hex).join('、')}）。` +
+        `どれがこのアプリの値か決められず、端末に残る起動語（${have}）との組を確かめられません。目印がちょうど 1 つのアプリを選ぶか、${alsoWake}`);
+    const cause = mark.count === 0 ? '書くアプリに起動語の量子化の表の目印（NKSTT32L）がありません（目印が入る前の古いビルドです）'
+      : mark.count > 1 ? `書くアプリに起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります` : null;
+    const there = have ? `端末に残る起動語（${have}）との組を確かめられません。聞き取りが始まらないときは、${alsoWake}`
+      : `端末の起動語（stt32w）が空か、読めません。組を確かめる起動語がないので、アプリに合う起動語を書くまで聞き取りは始まりません。${alsoWake}`;
+    return {warning:`起動語とアプリの組：${cause ? cause + '。' : ''}${there}`};
+  }
   // ユーザー辞書（model-builder の bundle のもの。core.prepareUserdict が item.bundle を付ける。DLS-236）と本辞書の組。ユーザー辞書の blob は本辞書の KeyCodec で作る
   // （nonki_dict.c）ので、組の本辞書でない端末では開けないか、読みが合わない。build-flags.json の userdict.dictSha256（item.bundle.dictSha256）が、
   // 書き込みの後に端末に載る本辞書の SHA-256 と同じと確かめられたときだけ書く:
@@ -284,6 +314,13 @@
       if (problem) throw new Error(problem);
       plan.notes.push(wakePair(wake, app, currentApp));
     }
+    // アプリだけ（起動語は書かない）を書くときは、端末に残る起動語（stt32w）との組も照らす（DLS-260）。device.wake は readDevice が読む（無ければ照らさない）。
+    // 旧い世代の端末は、アプリが WKH1 用で起動語（WKH2）を書けないので、この組の検査の対象にしない（アプリのフラグの検査と「全体を書く」の案内が先に止める）。
+    if (app && !wake && device.wake !== undefined && layoutOf(partitions) !== 'legacy') {
+      const pair = appWakePair(app, device.wake);
+      if (pair?.note) plan.notes.push(pair.note);
+      if (pair?.warning) plan.warnings.push(pair.warning);
+    }
     // bundle 由来のユーザー辞書は、書き込みの後に端末に載る本辞書が組の本辞書（dictSha256）と同じときだけ書く（手元のファイルや中継サーバの userdict_region.bin には、この組はない）。
     const userdict = items.find(i => i.kind === 'userdict');
     if (userdict?.bundle) plan.notes.push(await userdictPair(userdict, items.find(i => i.kind === 'dict'), device?.dictPair));
@@ -368,6 +405,7 @@
   }
   // 書く前に端末から読むもの。アプリを変えるだけのとき（モデルは書かない）は、端末の model の声の語彙も読む。
   // 端末の factory の先頭 4 KB（今のアプリ）は、モデルかアプリか起動語を書くときに読む（起動語は、アプリを書かないとき、今のアプリの目印で組を確かめる）。
+  // アプリを書いて起動語を書かないときは、端末の stt32w の見出し（今の起動語）も読む（新しいアプリの目印と組か、createPlan が照らす。DLS-260）。
   // bundle 由来のユーザー辞書を、辞書を書かずに書くときだけ、端末に載っている本辞書を確かめる材料（dictPair）も読む。
   // 同じ操作で辞書も書くなら、その辞書のイメージで照らすので要らない（中継サーバの辞書も取らない）。options.relayDict() は中継サーバの /api/dict.bin の中身を返す。
   async function readDevice(loader, items, options = {}) {
@@ -376,8 +414,10 @@
     const app = withApp ? bytes(await loader.readFlash(partitions.factory.address,SECTOR)) : new Uint8Array();
     const appOnly = items.some(i => i.kind === 'app') && !items.some(i => i.kind === 'model');
     const pairing = items.some(i => i.kind === 'userdict' && i.bundle) && !items.some(i => i.kind === 'dict');
+    const appWithoutWake = items.some(i => i.kind === 'app') && !items.some(i => i.kind === 'wake') && layoutOf(partitions) !== 'legacy';   // 旧い世代は createPlan も照らさない
     return {rows, partitions, app, modelVocab:appOnly ? await readModelVocab(loader, partitions.model) : null,
-      dictPair:pairing ? await readDictPair(loader, partitions, options) : null};
+      dictPair:pairing ? await readDictPair(loader, partitions, options) : null,
+      wake:appWithoutWake ? await readWake(loader, partitions.stt32w) : undefined};
   }
   // 辞書を書かないときの、端末に載っている本辞書の材料。中継サーバの本辞書（options.relayDict() の /api/dict.bin）の SHA-256・MD5 と、端末の dict 区画の先頭から
   // 同じ長さぶんの MD5（flashMd5sum）を並べて返す。取れない・収まらない・読めないときは problem に理由を入れて返す（createPlan が、書かずに理由を投げる）。
@@ -584,5 +624,5 @@
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
   return {validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppLayout,encodeVoiceSector,createPlan,run,runFull};
+    appProblem,readAppFlags,readAppLayout,appWakePair,encodeVoiceSector,createPlan,run,runFull};
 });

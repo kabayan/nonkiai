@@ -1,6 +1,7 @@
 #include "serial_say.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
@@ -14,6 +15,7 @@
 #include "ble_stream.h"
 #include "imu_sampler.h"
 #include "servo_option.h"
+#include "song_store.h"
 #include "nk_event_core.h"
 
 namespace {
@@ -26,10 +28,55 @@ void usage() {
           "発話ごとに [SAY] の 1 行が出ます。mode toy/plush/0/1 で切替、mode / status で状態を取得。"
           "dsp <リミッタ 0/1> <EQ 0/1> [5 kHz を削る量 0〜10 dB] で声のリミッタと EQ を入切（次の発話から効く。保存はしない）、dsp で今の設定。"
           "vol <0〜255> で声の音量を替える（保存はしない）、vol で今の音量。"
-          "rate <70〜150> で声の話す速さを替える（5 刻み。100 = 1.0 倍。次の発話から効く。保存はしない）、rate で今の速さ。");
+          "rate <70〜150> で声の話す速さを替える（5 刻み。100 = 1.0 倍。次の発話から効く。保存はしない）、rate で今の速さ。"
+          "nvs で NVS のエントリの使用量と、保存した歌の曲の数・大きさ・曲名を出す。");
+}
+
+// sing32 DLS-010: 歌。曲のテキスト（かな:音名:拍）は 1 行に入りきらないので、song の行でためてから sing で歌わせる。
+//   song clear        ためた曲を消す
+//   song <曲の 1 行>   ためる（bpm=120 / transpose=0 / こ:G3:1 な:E4:1 … / -:R:1）
+//   song              ためた大きさを出す
+//   sing stop         歌っていれば止める（画面ボタンを押すのと同じ。sing32 DLS-019）
+//   sing dry [移調]    合成して時間とメモリをログに出すだけ（音は鳴らさない）。移調は半音（省略すると 5）
+//   sing [移調]        歌う
+bool handle_song(char *line) {
+    size_t n = std::strlen(line);
+    while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (std::strncmp(p, "song", 4) == 0 && (p[4] == '\0' || p[4] == ' ')) {
+        p += 4; while (*p == ' ') ++p;
+        if (*p == '\0') { ESP_LOGI(kTag, "[SONG] ためた曲: %u B", (unsigned)voice_player_song_bytes()); return true; }
+        if (std::strcmp(p, "clear") == 0) {
+            if (voice_player_song_clear()) ESP_LOGI(kTag, "[SONG] 消しました");
+            else ESP_LOGW(kTag, "[SONG] 消せません（歌っている最中です）");
+            return true;
+        }
+        if (voice_player_song_append(p)) ESP_LOGI(kTag, "[SONG] 足しました（計 %u B）", (unsigned)voice_player_song_bytes());
+        else ESP_LOGW(kTag, "[SONG] 足せません（歌っている最中か、曲が長すぎます）");
+        return true;
+    }
+    if (std::strncmp(p, "sing", 4) == 0 && (p[4] == '\0' || p[4] == ' ')) {
+        p += 4; while (*p == ' ') ++p;
+        if (std::strcmp(p, "stop") == 0) {
+            if (voice_player_sing_stop()) ESP_LOGI(kTag, "[SING] 止めます");
+            else ESP_LOGI(kTag, "[SING] 歌っていません");
+            return true;
+        }
+        bool dry = false;
+        if (std::strncmp(p, "dry", 3) == 0 && (p[3] == '\0' || p[3] == ' ')) { dry = true; p += 3; while (*p == ' ') ++p; }
+        int key = 5;
+        if (*p) { char *e = nullptr; const long v = std::strtol(p, &e, 10); if (!e || *e) { ESP_LOGW(kTag, "[SING] 不正な移調: %s", p); return true; } key = (int)v; }
+        const nk_say_result_t r = voice_player_sing(dry, key);
+        if (r == NK_SAY_OK) ESP_LOGI(kTag, "[SING] 受け付けました（%s、移調 %+d）", dry ? "dry: 音は鳴らさない" : "歌う", key);
+        else ESP_LOGW(kTag, "[SING] 断りました: %s", r == NK_SAY_EMPTY ? "曲が空です（song でためてください）" : voice_player_say_result_text(r));
+        return true;
+    }
+    return false;
 }
 
 void handle(char *line) {
+    if (handle_song(line)) return;
     const nk::SayCmd cmd = nk::parse_say_line(line);
     switch (cmd.kind) {
     case nk::kSayEmpty: return;
@@ -77,6 +124,7 @@ void handle(char *line) {
                  d.limiter ? "入" : "切", d.eq ? "入" : "切", (unsigned)d.eq_cut_db, (unsigned)voice_player_get_volume());
         return;
     }
+    case nk::kSayNvs: nk_song_log_nvs(); return;      // DLS-258: NVS の使用量と保存した歌の曲
     case nk::kSayInvalidRate: ESP_LOGW(kTag, "不正な rate: %s（rate <70〜150 の 5 刻み。100 = 1.0 倍>）", line); return;
     case nk::kSayRate: {
         // DLS-223: 声の話す速さ。BLE の CTRL 0x28 と同じ設定（RAM。保存は BLE の保存）を替えて、声へ反映する。

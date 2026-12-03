@@ -24,6 +24,7 @@
 #include "voice_player.h"
 #include "serial_say.h"
 #include "voice_config.h"
+#include "song_store.h"
 #include "nk_event_core.h"
 #include "voice_listen.h"
 #include "nk_tts.h"
@@ -350,6 +351,9 @@ extern "C" void app_main(void)
     // 重い初期化 (M5.begin / M5GFX / IMU) を先に走らせて DRAM を断片化させると
     // GATT discovery が完走しなくなる。よって NimBLE を最初に上げる。
     nk_weather_init();
+    // DLS-258: 保存した歌の曲（NVS）を読む。BLE の一覧の要求（接続した直後に来うる）が空の置き場に当たらないよう、BLE より前に済ませる
+    // （読んだ曲を確かめる解析器の作業領域は PSRAM に取って、すぐ返す。内部 DRAM は mutex の数十 B しか使わない）。
+    if (nk_song_store_init() != ESP_OK) ESP_LOGW(kTag, "song store init failed: 歌の追加・「歌って」は使えません");
     ESP_ERROR_CHECK(nk_ble_init());
 
     // M5.begin は IMU とスピーカーの両方の前提なので board 側に一本化してある。
@@ -436,18 +440,24 @@ extern "C" void app_main(void)
     uint8_t style = nk_voice_config_get_display_style();
     bool force_redraw = true;
     uint32_t last_draw_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
+    bool sing_stop_press = false;      // 歌を止めた押し（離すまで）
     for (;;) {
         M5.update();
         const uint32_t button_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
         if (M5.BtnA.wasPressed()) {
             nk_imu_note_button(button_ms, true);
+            // sing32 DLS-019: 歌っている最中に押したら歌を止める。この押しでは、離した時の表示の切り替えと試験の発話をしない
+            if (voice_player_sing_stop()) {
+                sing_stop_press = true;
+                ESP_LOGI(kTag, "BtnA press -> 歌を止める");
+            }
         }
         // M5Unified hold sets _press=2; release clicks only when _press was 1.
-        if (M5.BtnA.wasHold()) {
+        if (M5.BtnA.wasHold() && !sing_stop_press) {
             ESP_LOGI(kTag, "BtnA hold -> trigger TTS test");
             say_button_speech();
         }
-        if (M5.BtnA.wasClicked()) {
+        if (M5.BtnA.wasClicked() && !sing_stop_press) {
             // 画面のない機種は表示スタイルを切り替えず、NVS にも書かない。発声の試験だけ行う。
             if (has_display) {
                 style = nk_display_style_next(style);
@@ -458,7 +468,7 @@ extern "C" void app_main(void)
             ESP_LOGI(kTag, "BtnA click -> style=%u, trigger TTS test", (unsigned)style);
             say_button_speech();
         }
-        if (M5.BtnA.wasReleased()) nk_imu_note_button(button_ms, false);
+        if (M5.BtnA.wasReleased()) { nk_imu_note_button(button_ms, false); sing_stop_press = false; }
         if (button_ms - last_draw_ms < 50) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;

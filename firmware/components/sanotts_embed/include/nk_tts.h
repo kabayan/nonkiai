@@ -87,6 +87,30 @@ void nk_tts_set_ready_callback(nk_tts_ready_cb_t cb);
 typedef void (*nk_tts_progress_cb_t)(const char *label, int pct);
 void nk_tts_set_progress_cb(nk_tts_progress_cb_t cb);
 
+// ---- 歌（sing32 DLS-010）-------------------------------------------------------------------------------------
+// 曲のテキスト（かな:音名:拍。nk_sing.h）を全曲ぶん合成して、PSRAM に確保した 22.05 kHz の int16 に入れて返す。
+// key は全体に足す半音（声の高さに合わせる移調）。*pcm は呼び出し側が heap_caps_free で返す。
+// should_abort が true を返したら句の境で止めて ESP_ERR_INVALID_STATE を返す（NULL 可）。
+// ふつうの発話と同じ arena を使うので、発話・聞き取りと同時には呼ばない（nk_voice のタスクから呼ぶ）。
+typedef struct {
+    int phrases, units;          // 句の数・音（モーラ）の数
+    uint32_t audio_ms;           // 曲の長さ
+    uint32_t synth_ms;           // 合成に掛かった時間（init + pull の合計）
+    uint32_t worst_x1000;        // 句ごとの（合成の時間 / その句の音の長さ）の最大 × 1000
+    uint32_t pcm_bytes;          // 全曲の PCM の大きさ
+    uint32_t psram_free_before;  // 合成の前の PSRAM の空き
+    char error[96];              // 失敗の理由（成功なら空）
+} nk_sing_report_t;
+// on_ready（NULL 可）: 句を 1 つ合成して全曲のバッファに足すたびに呼ぶ。pcm[0..ready) はもう変わらないので、鳴らしてよい。
+// start_at_us（esp_timer の時刻）は、そこから鳴らし始めれば、残りの句の合成が再生に追い越されない見込みの時刻
+// （最初の句の実測の速さに 1.25 倍の余裕を掛けて見積もる）。pcm は関数が戻った後も、呼び出し側が返すまで有効。
+typedef void (*nk_sing_ready_cb_t)(void *ctx, const int16_t *pcm, size_t total, size_t ready, int64_t start_at_us);
+esp_err_t nk_tts_sing_render(const char *score, int key, int16_t **pcm, size_t *n_samples,
+                             bool (*should_abort)(void), nk_sing_report_t *report,
+                             nk_sing_ready_cb_t on_ready, void *ready_ctx);
+// 曲のテキストの title= の行（曲名）を out に写す。無ければ false
+bool nk_tts_sing_title(const char *score, char *out, size_t out_n);
+
 #ifdef __cplusplus
 }
 #endif

@@ -35,6 +35,18 @@ typedef enum {
 nk_say_result_t voice_player_say_diag(const char *text, bool verbose);
 const char *voice_player_say_result_text(nk_say_result_t result);
 
+// ---- 歌（sing32 DLS-010）----
+// 曲のテキスト（かな:音名:拍。nk_sing.h）を行ごとにためて、歌わせる。シリアルの song / sing が使う。
+bool voice_player_song_clear(void);      // 歌っている最中は消さずに false
+bool voice_player_song_append(const char *line);      // 1 行を足す（改行は中で足す）。入りきらなければ false
+size_t voice_player_song_bytes(void);
+// dry = true なら合成して時間とメモリをログに出すだけで、音は鳴らさない。key は全体に足す半音。
+nk_say_result_t voice_player_sing(bool dry, int key);
+// 歌の命令を処理している間（相づち・前置き・数える声・歌）は true（sing32 DLS-019）
+bool voice_player_is_singing(void);
+// 歌っていれば止めて true。歌っていなければ何もせず false。画面ボタンとシリアルの sing stop が使う
+bool voice_player_sing_stop(void);
+
 // Exclusive ownership while the shared I2S port is used by the microphone.
 // Acquisition succeeds only with no queued/dequeued/playing voice or cue.
 bool voice_player_listen_acquire(void);

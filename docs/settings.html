@@ -54,6 +54,7 @@ input, select { border:1px solid var(--line); border-radius:12px; padding:9px; b
 input[type=text] { width:100%; min-width:0; } .muted, small { color:var(--muted); }
 .table-wrap { overflow-x:auto; } table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:10px 5px; border-bottom:1px solid var(--line); } th { font-size:13px; } td:first-child { width:28%; } td:nth-child(2) { min-width:180px; } small { display:block; } .error { color:var(--error); }
 input[type=range] { flex:1; min-width:0; padding:0; border:0; background:transparent; accent-color:var(--pink); } .servo-angle { display:flex; align-items:center; gap:14px; } .servo-angle output { min-width:3.5em; text-align:right; font-weight:700; } input[type=checkbox] { flex:none; width:18px; height:18px; padding:0; border:0; accent-color:var(--pink); } .check { display:flex; align-items:center; gap:10px; }
+textarea { display:block; width:100%; border:1px solid var(--line); border-radius:12px; padding:9px; background:white; color:var(--brown); font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; resize:vertical; } .song-list { list-style:none; margin:6px 0; padding:0; } .song-list li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 12px; padding:7px 0; border-bottom:1px solid var(--line); } .song-list .actions { display:flex; gap:8px; flex:none; } .song-list li.off .name { color:var(--muted); }
 @media(max-width:640px) { .topbar { align-items:flex-start; flex-direction:column; } .card { padding:16px; } }
 </style></head>
 <body><main class="page">
@@ -83,6 +84,46 @@ input[type=range] { flex:1; min-width:0; padding:0; border:0; background:transpa
 <label class="check" for="servoBlinkInput"><input type="checkbox" id="servoBlinkInput" disabled>何もしていないとき瞬きに合わせて動く</label>
 <p class="muted">外している間は、何もしていないときに顔が瞬いてもサーボは動きません（話している間の往復と、上の角度の試しは変わりません）。キャリブレーション（角度を合わせる作業）が済んだら、元に戻してください。設定は本体に保存し、再起動後も同じです。サーボが無効の間は、この設定にかかわらず何も動きません。</p>
 <p id="servoBlinkState" role="status" aria-live="polite">本体に接続してください。</p></section>
+<section class="card"><h2>歌</h2><p>のんきちゃんに歌わせる曲を、下の一覧から選んで歌わせます。一覧には、本体に最初から入っている3曲と、足した曲（曲のデータを貼り付けて保存した曲。3曲まで、1曲1536バイトまで）が並びます。曲のデータを貼り付けて、試しに歌わせ、本体に保存することもできます。「歌って」と話しかけたときは、一覧の曲（消してある曲を除く）から、前に歌った曲とは違う曲を選びます。電源を切っても残ります。</p>
+<label for="songInput">曲のデータ</label>
+<textarea id="songInput" rows="10" spellcheck="false"></textarea><small id="songCount"></small>
+<p><button class="btn soft" id="songTryButton" disabled>試しに歌う</button> <button class="btn" id="songStopButton" disabled>止める</button> <button class="btn primary" id="songSaveButton" disabled>保存</button></p>
+<p id="songState" role="status" aria-live="polite">本体に接続してください。</p>
+<p class="muted">歌っている間は、曲を送ることも、一覧の曲を歌わせることも、保存・消す・戻すこともできません（「止める」を押すか、歌い終わるのを待ちます）。# から後ろ（コメント）と空行は送らず、150バイトを超える行は音符の区切りで分けて、本体へ1行ずつ送ります。形の違う曲は保存せず、読めなかった行を示します。</p>
+<h3>曲の一覧</h3><p class="muted">「歌う」は、その曲を選んで歌わせます（上の曲のデータは変わりません）。足した曲を「消す」と、本体から消えて元に戻せません。本体の曲を「消す」と、曲そのものは本体に残ったまま、「歌って」と話しかけても歌わなくなります（一覧に「消してあります」と出て、「戻す」でいつでも戻せます）。歌える曲が1曲だけのときは、その曲を消せません。</p>
+<ul id="songRows" class="song-list"></ul><p id="songListState" class="muted" role="status" aria-live="polite">本体に接続してください。</p>
+<h3>曲のデータを AI に作ってもらう</h3><p class="muted">下の文をコピーして AI（ChatGPT・Claude など）に貼り付け、「作る曲」の欄に希望を書いて送ります。返ってきた曲のデータを、上の「曲のデータ」の欄に貼り付けてください（コードブロックの囲みは、そのままで構いません）。</p>
+<textarea id="songPrompt" rows="14" readonly spellcheck="false" aria-label="AI に渡す、曲のデータ作成用の文">あなたは、歌うぬいぐるみ「のんきちゃん」に歌わせる曲のデータを作ります。次の決まりを守って、曲のデータだけを 1 つのコードブロックで出力してください（前後の説明は要りません）。
+
+【作る曲】（ここに希望を書く。例: 秋の夕暮れをうたう、やさしいオリジナルの短い歌）
+旋律も歌詞も、著作権の保護期間が切れたもの（作者の没後 70 年がたった童謡・唱歌・民謡など）か、あなたが新しく作ったオリジナルだけにしてください。今も著作権で守られている歌詞や旋律は使わないでください。
+
+【データの書式】1 行に 1 つずつ、次の順に書きます。
+title=曲名   15 文字以内の、声に出して読める日本語。歌う前に「曲名を歌うね。」と言います
+key=5   そのまま書きます
+hold=3   そのまま書きます
+bpm=100   曲の速さ（20〜400）
+そのあとに、音符の行を並べます。音符はスペースで区切って、かな:音名:拍 と書きます。
+- かな: ひらがな 1 字（1 つの音符に 1 かな。「ん」も 1 字）。小さい「ゃ ゅ ょ ぁ ぃ ぅ ぇ ぉ ゎ」は直前のかなに付けて 1 字と数えます（きゃ、しゅ）。「っ」と「ー」は使いません。のばす音は拍を長くして表します。歌う音で書きます（助詞の「は」はわ、「へ」はえ、「を」はお）。
+- 音名: G3 A3 B3 C4 D4 E4 F4 G4 A4 の範囲に収めます（半音は F#4、Bb3 のように書きます）。key=5 を足した、鳴る高さは C4〜D5 です。この範囲の外の高さは確かめていません。
+- 拍: 音の長さ。1 は 1 拍、0.5 は半拍。0.25、1.5、2、3 のような正の数。
+- 休符: -:R:拍（例 -:R:1）。休符のない音符は 128 個までしか続けられないので、息つぎのところに休符を入れます。
+- # から行の終わりまではコメントです（行の頭か、空白の直後の # だけ。F#4 の # は音名）。
+
+【長さの上限】
+- 曲全体で 1536 バイト以内（コメントと空行は数えません。改行は 1 バイト、日本語 1 字は 3 バイト）。余裕を見て 1400 バイト以内（音符 130 個ほど）にしてください。
+- 1 行は 150 バイト以内。長いときは、音符の区切りで改行します。
+
+【例】（本体に入っているジングルベルの最初の 2 行。旋律はパブリックドメイン、歌詞はこのプロジェクトのオリジナルです）
+```
+title=ジングルベル
+key=5
+hold=3
+bpm=120
+こ:G3:1 な:E4:1 ゆ:D4:1 き:C4:1 が:G3:3 ま:G3:0.5 う:G3:0.5
+よ:G3:1 る:E4:1 の:D4:1 み:C4:1 ち:A3:3 -:R:1
+```</textarea>
+<p><button class="btn soft" id="songPromptCopy">この文をコピーする</button> <span id="songPromptState" class="muted" role="status" aria-live="polite"></span></p></section>
 </main><script>
 (() => {
 'use strict';
@@ -93,6 +134,9 @@ const CTRL_VOICE_CFG_SET=0x10, CTRL_VOICE_CFG_SAVE=0x11, CTRL_VOICE_CFG_LOAD=0x1
 const CTRL_LISTEN_MODE=0x25, STATUS_LISTEN_MODE=0x9c, STATUS_VOICE_CFG_ITEM=0x90, STATUS_NAME_RESULT=0x93, NAME_OP_CONFIG_SAVE=4;
 const CTRL_SERVO_ANGLE=0x2A, STATUS_SERVO=0xA0, SERVO_MIN=20, SERVO_MAX=65, SERVO_REST=65;
 const CTRL_SERVO_BLINK=0x2B, STATUS_SERVO_BLINK=0xA1, SERVO_REPLY_TIMEOUT_MS=4000;
+const CTRL_SONG_CLEAR=0x2C, CTRL_SONG_ADD=0x2D, CTRL_SONG_TRY=0x2E, CTRL_SONG_STOP=0x2F, CTRL_SONG_SAVE=0x30, CTRL_SONG_LIST=0x31, CTRL_SONG_DELETE=0x32, CTRL_SONG_PLAY=0x33, CTRL_SONG_RESTORE=0x34, STATUS_SONG_RESULT=0xA2, STATUS_SONG_ITEM=0xA3;
+const SONG_OP_CLEAR=1, SONG_OP_ADD=2, SONG_OP_TRY=3, SONG_OP_STOP=4, SONG_OP_SAVE=5, SONG_OP_DELETE=6, SONG_OP_PLAY=7, SONG_OP_RESTORE=8;
+const SONG_MAX_BYTES=1536, SONG_LINE_MAX=150, SONG_MAX_ADDED=3, SONG_PRESET_COUNT=3, SONG_ID_COUNT=6, SONG_ITEM_DELETED=1, SONG_ITEM_UNREADABLE=2, SONG_REPLY_TIMEOUT_MS=5000, SONG_STOP_RETRY_MS=150, SONG_START_WINDOW_MS=3000;
 const LISTEN_MODE_TEXT = [
   'ぬいぐるみ: 話しかけに返事をします。IRは送りません。',
   'おもちゃ: 前進・後退・右・左を聞き取ると、返事を話し終えたあとに本フレームを前進・後退は5回、右・左は4回送ります。',
@@ -104,6 +148,8 @@ const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDeco
 let device=null, ctrl=null, status=null, connectionEpoch=0, connecting=false, saving=false, sending=false, modeSending=false, listenMode=null;
 let ctrlChain=Promise.resolve(), totalItems=0, servoEnabled=null, servoSending=false, servoNote='';
 let servoBlink=null, servoBlinkSaving=false, servoBlinkRequested=null, servoBlinkTimer=null, servoBlinkNote='';
+let songBusy=false, songRun=null, songStopping=false, songStartedAt=null, songNote='', songItems=null, songListNote='', songSent=[], songButtons=[], songRecvTotal=0;   // songItems: null = 未読 / 一覧の曲 [{id,flags,bytes,title}]（id 0〜2 = 本体の曲、3〜5 = 足した曲。flags は SONG_ITEM_*）。songButtons = 一覧の行のボタン [{item,play,change}]。songSent = 今送っている行 [{text,src}]（本体の行番号を貼り付けた曲の行番号へ直す）
+const songRecv=new Map();
 const configs=new Map(), received=new Map(), waiters=new Map();
 const connected=()=>!!ctrl && !!device?.gatt?.connected;
 const current=epoch=>epoch===connectionEpoch && connected();
@@ -123,6 +169,73 @@ function servoBlinkText() {
   return servoBlinkNote || (servoBlink ? '有効です。何もしていないとき、顔の瞬きに合わせて少し動きます。' : '無効です。何もしていないときは動きません。角度を合わせ終えたら有効に戻してください。');
 }
 function finishServoBlinkWait() { clearTimeout(servoBlinkTimer); servoBlinkTimer=null; servoBlinkSaving=false; servoBlinkRequested=null; }
+const bytesOf=text=>enc.encode(text).length;
+function songLines(text) {   // 貼り付けた曲を、本体へ 1 行ずつ送る形にする（sing32 の send_song.py と同じ）。コメントと空行は送らず、title= は 1 行のまま、長い行は音符の区切りで 150 バイト以内に分ける。src = 貼り付けた曲の行番号
+  const out=[];
+  text.split(/\r\n|\n|\r/).forEach((raw,i)=>{
+    const comment=/(?:^|\s)#/.exec(raw), line=(comment?raw.slice(0,comment.index):raw).trim();
+    if(!line || line.startsWith('```')) return;   // AI の答えのコードブロックの囲み（```）は、そのまま貼られても読み飛ばす
+    if(line.startsWith('title=')) { out.push({text:line,src:i+1}); return; }
+    let cur='';
+    for(const token of line.split(/\s+/)) {
+      if(cur && bytesOf(`${cur} ${token}`)>SONG_LINE_MAX) { out.push({text:cur,src:i+1}); cur=token; } else cur=cur?`${cur} ${token}`:token;
+    }
+    if(cur) out.push({text:cur,src:i+1});
+  });
+  return out;
+}
+function prepareSong(text) {   // 送る行・本体にたまる大きさ（改行を含む）・送れない理由
+  const lines=songLines(text), bytes=lines.reduce((sum,line)=>sum+bytesOf(line.text)+1,0), long=lines.find(line=>bytesOf(line.text)>SONG_LINE_MAX);
+  let error='';
+  if(text.includes('\0')) error='使用できない文字（NUL）があります。';
+  else if(long) error=`貼り付けた曲の${long.src}行目に、${SONG_LINE_MAX}バイトを超える区切れない部分があります（title= も${SONG_LINE_MAX}バイトまでです）。`;
+  else if(bytes>SONG_MAX_BYTES) error=`曲が大きすぎます（本体へ送る形で${bytes}バイト。${SONG_MAX_BYTES}バイトまで。コメントと空行は数えません）。`;
+  return {lines,bytes,error};
+}
+function songCountText(prep) { return prep.error || (prep.lines.length ? `本体へ送る形: ${prep.bytes}バイト（${SONG_MAX_BYTES}バイトまで）・${prep.lines.length}行` : `${SONG_MAX_BYTES}バイトまで。1行は${SONG_LINE_MAX}バイトまで（コメントと空行は送りません）`); }
+function songText(prep) {
+  if(!connected()) return '本体に接続してください。';
+  return songBusy ? songNote : songNote || (prep.lines.length ? '「試しに歌う」で歌わせて、よければ「保存」を押してください。' : '曲のデータを貼り付けてください。');
+}
+const songSingable=item=>!(item.flags&(SONG_ITEM_DELETED|SONG_ITEM_UNREADABLE));   // 「歌って」の候補で、選んで歌わせられる曲（消してある本体の曲・読めない足した曲ではない）
+const songTitle=item=>item.title || '（曲名なし）';
+function songKind(item) {   // 一覧の曲の種類と大きさの文。本体の曲か足した曲か、消してあるか・読めないかも示す
+  const preset=item.id<SONG_PRESET_COUNT;
+  if(item.flags&SONG_ITEM_DELETED) return '本体の曲・消してあります';
+  if(item.flags&SONG_ITEM_UNREADABLE) return '足した曲・読めない曲です';
+  return `${preset?'本体の曲':'足した曲'}・${item.bytes}バイト`;
+}
+function songListText() {
+  if(!connected()) return '本体に接続してください。';
+  if(songItems===null) return songListNote || '曲の一覧を読み込み中…';
+  if(!songItems.length) return '曲の一覧を読めません（本体の曲の置き場が使えません）。';
+  const singable=songItems.filter(songSingable).length, added=songItems.filter(item=>item.id>=SONG_PRESET_COUNT).length;
+  return `「歌って」で歌う曲は${singable}曲です。足した曲は${added}曲です${added>=SONG_MAX_ADDED ? `（上限の${SONG_MAX_ADDED}曲です。新しい曲を保存するには、どれかを消してください）` : `（あと${SONG_MAX_ADDED-added}曲保存できます）`}。${singable===1 ? '歌える曲が1曲だけなので、その曲は消せません。' : ''}`;
+}
+function songFailure(result,op) {   // 本体の断り（reason）を画面の文にする。BAD_SONG は、本体が数えた行（送った行）を貼り付けた曲の行番号へ直す。一覧の曲を歌わせる命令（PLAY）の BAD_SONG は、足した曲が本体で読めないこと
+  if(result.reason===3 && op===SONG_OP_PLAY) return 'この曲は本体で読めないので、歌えません（「消す」で消せます）。';
+  const sent=result.reason===3 && result.line>0 ? songSent[result.line-1] : null;
+  if(result.reason===3) {
+    const why=result.message.replace(/^\d+ 行目: /,'') || '形が違います';
+    return sent ? `貼り付けた曲の${sent.src}行目を読めません: ${why}（${sent.text}）` : `曲を読めません: ${why}`;   // 送った行は 150 バイト以内なので、そのまま示す
+  }
+  switch(result.reason) {
+    case 1: return op===SONG_OP_TRY || op===SONG_OP_PLAY ? 'いまは歌えません（歌っている・話している・聞き取っている・モデルを書き込んでいる間）。少し待ってから、もう一度試してください。'
+      : op===SONG_OP_SAVE || op===SONG_OP_DELETE || op===SONG_OP_RESTORE ? '歌っている・話している・モデルを書き込んでいる間は、曲を保存したり、消したり、戻したりできません。止まってから、もう一度押してください。'
+      : '歌っている間は曲を足せません。「止める」を押して、止まってから、もう一度試してください。';
+    case 2: return `曲が大きすぎます（本体は${SONG_MAX_BYTES}バイトまで）。`;
+    case 4: return `保存できる曲は${SONG_MAX_ADDED}曲までです。どれかを消してから、保存してください。`;
+    case 5: return op===SONG_OP_RESTORE ? 'その曲は消してありません。一覧を読み込み直します。'
+      : op===SONG_OP_PLAY ? 'その曲は今は歌えません（本体にありません。または消してあります）。一覧を読み込み直します。'
+      : 'その曲はもうありません（本体で消してあります）。一覧を読み込み直します。';
+    case 6: return '曲が空です。';
+    case 7: return '本体の保存領域を使えませんでした。もう一度試してください。';
+    case 8: return '歌っていません。';
+    case 9: return '歌い出せませんでした（声が使えない状態です）。';
+    case 10: return '歌える曲が1曲だけなので、その曲は消せません。ほかの曲を保存するか、消してある本体の曲を戻してから、消してください。';
+    default: return `本体が受け付けませんでした（理由 ${result.reason}）。`;
+  }
+}
 function count(node,text,max) { const left=max-enc.encode(text).length; node.textContent=`残り${left}バイト${text.includes('\0')?'（使用できない文字があります）':''}`; node.className=valid(text,max)?'':'error'; }
 function updateInputs() {
   const active=connected() && !connecting && !saving;
@@ -140,10 +253,16 @@ function updateInputs() {
   const note=servoText(); if($('servoState').textContent!==note) $('servoState').textContent=note;   // 読み上げ（role=status）が、ほかの欄の入力のたびに重ならないように
   $('servoBlinkInput').checked=servoBlinkRequested!==null ? servoBlinkRequested : servoBlink===true; $('servoBlinkInput').disabled=!active || servoBlink===null || servoBlinkSaving;   // サーボが無効でも切り替えられる
   const blinkNote=servoBlinkText(); if($('servoBlinkState').textContent!==blinkNote) $('servoBlinkState').textContent=blinkNote;
+  const prep=prepareSong($('songInput').value), songReady=active && !songBusy && !songStopping && !prep.error && prep.lines.length>0;
+  $('songTryButton').disabled=!songReady; $('songSaveButton').disabled=!songReady; $('songStopButton').disabled=!active;   // 止めるは、曲を送っている間も押せる
+  for(const {item,play,change} of songButtons) { const idle=active && !songBusy && !songStopping; play.disabled=!idle || !songSingable(item); change.disabled=!idle; }   // 歌わせる・消す・戻すは、曲を送っている間も、止めている間も押せない（歌っている間は本体が断る。画面は曲の終わりを知らない）
+  $('songCount').textContent=songCountText(prep); $('songCount').className=prep.error?'error':'';
+  const songNoteText=songText(prep); if($('songState').textContent!==songNoteText) $('songState').textContent=songNoteText;
+  const songListNoteText=songListText(); if($('songListState').textContent!==songListNoteText) $('songListState').textContent=songListNoteText;
 }
-function writeCtrl(bytes,epoch=connectionEpoch) {
+function writeCtrl(bytes,epoch=connectionEpoch,acknowledged=false) {   // acknowledged: 本体が受け取って処理を終えた返事（ATT の応答）を待つ（歌の 1 行ずつの送信）。ほかは応答を待たない
   const characteristic=ctrl;
-  const result=ctrlChain.then(()=>{ if(!current(epoch) || ctrl!==characteristic) throw Error('本体に接続してください'); return characteristic.writeValueWithoutResponse(bytes); });
+  const result=ctrlChain.then(()=>{ if(!current(epoch) || ctrl!==characteristic) throw Error('本体に接続してください'); return acknowledged ? characteristic.writeValueWithResponse(bytes) : characteristic.writeValueWithoutResponse(bytes); });
   ctrlChain=result.catch(()=>{}); return result;
 }
 function waitForResult(operation,timeoutMs=5000) {
@@ -158,6 +277,7 @@ function resetState() {
   ++connectionEpoch; cancelWaiters(); ctrl=null; status=null; device=null; connecting=false; saving=false; sending=false; modeSending=false; listenMode=null;
   ctrlChain=Promise.resolve(); configs.clear(); received.clear(); totalItems=0; servoEnabled=null; servoSending=false; servoNote='';
   servoBlink=null; finishServoBlinkWait(); servoBlinkNote='';
+  songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
   $('motionRows').replaceChildren(); $('toyRows').replaceChildren(); $('listenModeInput').value='';
   $('listenModeState').textContent='本体に接続してください。'; $('configState').textContent='本体に接続してください。';
   $('sayInput').value=''; $('sayState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); $('connectionState').textContent='未接続'; updateInputs();
@@ -198,6 +318,31 @@ function onStatus(event) {
     if(requested===null && blink!==servoBlink) servoBlinkNote=''; servoBlink=blink; finishServoBlinkWait();
     if(requested!==null) servoBlinkNote=requested===blink ? `本体に保存しました。${blink?'有効です。顔の瞬きに合わせて動きます。':'無効です。瞬きがあっても動きません。'}` : '本体が受け付けませんでした。もう一度試してください。';
     updateInputs();
+  } else if(op===STATUS_SONG_RESULT && view.byteLength>=9) {
+    const operation=view.getUint8(1), reason=view.getUint8(3), tail=new Uint8Array(view.buffer,view.byteOffset+8,view.byteLength-8), end=tail.indexOf(0), key=`song:${operation}`, waiter=waiters.get(key);
+    if(waiter && view.getUint8(2)===(reason===0?1:0)) { waiters.delete(key); waiter.resolve({reason,line:view.getUint16(4,true),bytes:view.getUint16(6,true),message:dec.decode(end<0?tail:tail.subarray(0,end))}); }
+  } else if(op===STATUS_SONG_ITEM && view.byteLength>=3) onSongItem(view);
+}
+function onSongItem(view) {   // [0xA3][idx][total][id:u8 0..5][flags:u8][bytes:u16 LE][title NUL 終端]。曲の置き場が使えないときは [0xA3][0][0]
+  const idx=view.getUint8(1), total=view.getUint8(2);
+  if(total===0) { if(view.byteLength!==3) return; songRecv.clear(); songRecvTotal=0; songItems=[]; renderSongs(); updateInputs(); return; }
+  if(view.byteLength<8 || total>SONG_ID_COUNT || idx>=total) return;
+  const id=view.getUint8(3), flags=view.getUint8(4), tail=new Uint8Array(view.buffer,view.byteOffset+7,view.byteLength-7), end=tail.indexOf(0);
+  if(id>=SONG_ID_COUNT || (flags & ~(SONG_ITEM_DELETED|SONG_ITEM_UNREADABLE)) || end<0) return;
+  if(idx===0) { songRecv.clear(); songRecvTotal=total; } else if(songRecvTotal!==total) return;   // 一覧は 0 番から順に届く。途中からの続きは読まない
+  songRecv.set(idx,{id,flags,bytes:view.getUint16(5,true),title:dec.decode(tail.subarray(0,end))});
+  if(songRecv.size===total) { songItems=[...songRecv.keys()].sort((a,b)=>a-b).map(key=>songRecv.get(key)); songRecv.clear(); songRecvTotal=0; renderSongs(); updateInputs(); }
+}
+function renderSongs() {   // 一覧の行: 曲名（種類・大きさ）と、[歌う][消す / 戻す]
+  $('songRows').replaceChildren(); songButtons=[];
+  for(const item of songItems || []) {
+    const row=document.createElement('li'), name=document.createElement('span'), actions=document.createElement('span'), play=document.createElement('button'), change=document.createElement('button');
+    const title=songTitle(item), deleted=!!(item.flags&SONG_ITEM_DELETED);
+    row.className=deleted?'off':''; name.className='name'; name.textContent=`${title}（${songKind(item)}）`; actions.className='actions';
+    play.textContent='歌う'; play.className='btn small soft'; play.setAttribute('aria-label',`${title}を歌う`); play.addEventListener('click',()=>playSong(item.id));
+    change.textContent=deleted?'戻す':'消す'; change.className='btn small'; change.setAttribute('aria-label',`${title}を${deleted?'戻す':'消す'}`);
+    change.addEventListener('click',()=>deleted ? restoreSong(item.id) : deleteSong(item.id));
+    actions.append(play,change); row.append(name,actions); $('songRows').append(row); songButtons.push({item,play,change});
   }
 }
 async function connect() {
@@ -224,6 +369,7 @@ async function connect() {
     await writeCtrl(new Uint8Array([CTRL_VOICE_CFG_LOAD]),epoch); if(!current(epoch)) return;
     connecting=false; $('connectionState').textContent='接続済み';
     if(!totalItems) $('configState').textContent='設定を読み込み中…'; updateInputs();
+    await requestSongList(epoch);
   } catch(error) { if(epoch===connectionEpoch) { disconnect(); $('connectionState').textContent=`接続できませんでした: ${error.message}`; } }
 }
 async function saveConfigs() {
@@ -265,6 +411,120 @@ async function setServoBlink(enabled) {
   if(epoch!==connectionEpoch || !servoBlinkSaving) return;   // 返事（STATUS 0xA1）が先に届いて片付いた、または切断・つなぎ直し
   servoBlinkTimer=setTimeout(()=>{ if(!servoBlinkSaving || epoch!==connectionEpoch) return; finishServoBlinkWait(); servoBlinkNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
 }
+async function requestSongList(epoch=connectionEpoch) {   // 曲の一覧（本体の曲と足した曲。STATUS 0xA3）を頼む。読めなくても接続は続ける（古いファームは歌に対応していない）
+  try { await writeCtrl(new Uint8Array([CTRL_SONG_LIST]),epoch); }
+  catch(error) { if(current(epoch)) { songListNote=`曲の一覧を読み込めませんでした: ${error.message}`; updateInputs(); } }
+}
+async function songCall(op,bytes,epoch) {   // 命令 1 つを確かめ書きで送り、本体の結果（STATUS 0xA2）を待つ。本体が断った結果もそのまま返す。送れない・返事が無いときは例外
+  const key=`song:${op}`, waiter=waitForResult(key,SONG_REPLY_TIMEOUT_MS);
+  try { await writeCtrl(Uint8Array.from(bytes),epoch,true); }
+  catch(error) { const pending=waiters.get(key); waiters.delete(key); pending?.resolve({timeout:true}); throw Error(`送信できませんでした: ${error.message}`); }
+  const result=await waiter;
+  if(!current(epoch)) throw Error('接続が切れました。');
+  if(result.timeout) throw Error('本体から返事がありません。もう一度試してください。');
+  return result;
+}
+async function runSong(kind) {   // kind = 'try'（歌わせる）か 'save'（保存）。本体の曲を空にして 1 行ずつ足し（そのつど、本体にたまった大きさが送った分と合うのを確かめる）、最後に試す・保存する
+  const prep=prepareSong($('songInput').value);
+  if(!connected() || connecting || saving || songBusy || songStopping || prep.error || !prep.lines.length || !['try','save'].includes(kind)) { updateInputs(); return; }
+  const epoch=connectionEpoch, op=kind==='save'?SONG_OP_SAVE:SONG_OP_TRY, code=kind==='save'?CTRL_SONG_SAVE:CTRL_SONG_TRY;
+  const run=songRun={kind,stop:false,issued:false};   // stop = 送っている間に「止める」が押された / issued = 最後の命令（試す・保存）を出した
+  const stopped=()=>{ if(run.stop && !run.issued) throw Error('送るのをやめました。'); };   // 結果を読む前に見る。足す・試す・保存は、止められたら出さない（出した後は取り消せない）
+  songBusy=true; songSent=prep.lines; songNote='曲を送っています…'; updateInputs();
+  try {
+    let result=await songCall(SONG_OP_CLEAR,[CTRL_SONG_CLEAR],epoch), sent=0;
+    stopped();
+    if(result.reason) throw Error(songFailure(result,SONG_OP_CLEAR));
+    for(const [i,line] of prep.lines.entries()) {
+      songNote=`曲を送っています…（${i+1}/${prep.lines.length}行）`; updateInputs();
+      result=await songCall(SONG_OP_ADD,[CTRL_SONG_ADD,...enc.encode(line.text)],epoch);
+      stopped();
+      if(result.reason) throw Error(songFailure(result,SONG_OP_ADD));
+      sent+=bytesOf(line.text)+1;
+      if(result.bytes!==sent) throw Error(`本体にたまった大きさが送った分と合いません（送った${sent}バイト、本体${result.bytes}バイト）。もう一度試してください。`);
+    }
+    run.issued=true;
+    result=await songCall(op,[code],epoch);
+    if(result.reason) throw Error(songFailure(result,op));
+    if(kind==='save') songNote=`保存しました（${prep.bytes}バイト）。`;
+    else {
+      songStartedAt=performance.now();
+      if(run.stop) {   // 試す命令を出した後に「止める」が押された（歌の命令が受け付けられた）。止める命令を送る
+        songNote='止めています…'; updateInputs();
+        const stop=await stopSinging(epoch);
+        if(current(epoch)) songNote=stop.reason===0 ? '止めました。' : songFailure(stop,SONG_OP_STOP);
+      } else songNote=`歌い始めました（${prep.bytes}バイト・${prep.lines.length}行を送りました）。止めるときは「止める」を押してください。`;
+    }
+  } catch(error) { if(current(epoch)) songNote=error.message; }
+  finally { if(epoch===connectionEpoch) { songBusy=false; songRun=null; updateInputs(); } }
+}
+async function stopSinging(epoch) {   // 止める命令を送る。試す命令を受け付けてから歌い出すまで（歌の命令が待ち行列にある間。実機で 50〜75 ms、聞き取りの推論の途中なら最大 1.5 秒）は NOT_SINGING が返って、その歌は止まらない。受け付けから SONG_START_WINDOW_MS の間は、歌い出して OK が返るまで送り直す
+  for(;;) {
+    const result=await songCall(SONG_OP_STOP,[CTRL_SONG_STOP],epoch);
+    if(result.reason===0) songStartedAt=null;
+    if(result.reason!==8 || songStartedAt===null || performance.now()-songStartedAt>=SONG_START_WINDOW_MS) return result;
+    songNote='止めています…'; updateInputs();
+    await new Promise(resolve=>setTimeout(resolve,SONG_STOP_RETRY_MS));
+  }
+}
+async function stopSong() {
+  if(!connected() || connecting || saving || songStopping) return;
+  const epoch=connectionEpoch, run=songRun;
+  if(run) {   // 曲を送っている最中: 送るのをやめる。本体へ止める命令は送らない（まだ歌っていない）。試す命令を出した後なら、その結果が受け付けのとき runSong が止める命令を送る。保存を出した後は止められない（結果が出るのを待つ）
+    if(run.kind==='save' && run.issued) return;
+    run.stop=true; songNote=run.issued ? '止めています…' : '送るのをやめています…'; updateInputs();
+    return;
+  }
+  songStopping=true;
+  try { const result=await stopSinging(epoch); if(current(epoch)) songNote=result.reason===0 ? '止めました。' : songFailure(result,SONG_OP_STOP); }
+  catch(error) { if(current(epoch)) songNote=error.message; }
+  finally { if(epoch===connectionEpoch) { songStopping=false; updateInputs(); } }
+}
+async function playSong(id) {   // 一覧の曲を選んで歌わせる（[0x33][id]）。曲のデータ欄・本体のためた曲は変えない。歌い出した後の「止める」は、試しに歌うと同じ（歌い出すまでの止める命令の送り直しも）
+  const item=songItems?.find(song=>song.id===id);
+  if(!connected() || connecting || saving || songBusy || songStopping || !item || !songSingable(item)) { updateInputs(); return; }
+  const epoch=connectionEpoch, title=songTitle(item), run=songRun={kind:'play',stop:false,issued:true};   // 命令は 1 つだけなので、押した時点で出したことになる
+  songBusy=true; songNote=`「${title}」を歌わせています…`; updateInputs();
+  try {
+    const result=await songCall(SONG_OP_PLAY,[CTRL_SONG_PLAY,id],epoch);
+    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_PLAY)); }
+    songStartedAt=performance.now();
+    if(run.stop) {   // 命令を出した後に「止める」が押された（歌の命令が受け付けられた）。止める命令を送る
+      songNote='止めています…'; updateInputs();
+      const stop=await stopSinging(epoch);
+      if(current(epoch)) songNote=stop.reason===0 ? '止めました。' : songFailure(stop,SONG_OP_STOP);
+    } else songNote=`歌い始めました（${title}）。止めるときは「止める」を押してください。`;
+  } catch(error) { if(current(epoch)) songNote=error.message; }
+  finally { if(epoch===connectionEpoch) { songBusy=false; songRun=null; updateInputs(); } }
+}
+async function deleteSong(id) {   // 消す（[0x32][id]）。足した曲（id 3〜5）は本体から消え、本体の曲（id 0〜2）は「歌って」で歌わない印が付く。確かめてから送る
+  const item=songItems?.find(song=>song.id===id);
+  if(!connected() || connecting || saving || songBusy || songStopping || !item || (item.flags&SONG_ITEM_DELETED)) return;
+  const title=songTitle(item), preset=id<SONG_PRESET_COUNT;
+  if(!confirm(preset ? `「${title}」は本体に入っている曲です。曲そのものは消えませんが、「歌って」と話しかけても歌わなくなります（あとで「戻す」で戻せます）。消してよいですか？` : `「${title}」を本体から消しますか？（消すと元に戻せません）`)) return;
+  const epoch=connectionEpoch; songBusy=true; songNote='消しています…'; updateInputs();
+  try {
+    const result=await songCall(SONG_OP_DELETE,[CTRL_SONG_DELETE,id],epoch);
+    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_DELETE)); }
+    songNote=preset ? `消しました（${title}）。「歌って」では歌いません。「戻す」で戻せます。` : `消しました（${title}）。`;
+  } catch(error) { if(current(epoch)) songNote=error.message; }
+  finally { if(epoch===connectionEpoch) { songBusy=false; updateInputs(); } }
+}
+async function restoreSong(id) {   // 消してある本体の曲を戻す（[0x34][id]）。確かめない（いつでも消せるので）
+  const item=songItems?.find(song=>song.id===id);
+  if(!connected() || connecting || saving || songBusy || songStopping || !item || !(item.flags&SONG_ITEM_DELETED)) return;
+  const epoch=connectionEpoch, title=songTitle(item); songBusy=true; songNote='戻しています…'; updateInputs();
+  try {
+    const result=await songCall(SONG_OP_RESTORE,[CTRL_SONG_RESTORE,id],epoch);
+    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_RESTORE)); }
+    songNote=`戻しました（${title}）。「歌って」でも歌います。`;
+  } catch(error) { if(current(epoch)) songNote=error.message; }
+  finally { if(epoch===connectionEpoch) { songBusy=false; updateInputs(); } }
+}
+async function copyPrompt() {
+  try { await navigator.clipboard.writeText($('songPrompt').value); $('songPromptState').textContent='コピーしました。AI のチャットに貼り付けてください。'; }
+  catch(error) { $('songPrompt').select?.(); $('songPromptState').textContent='コピーできませんでした。枠の中を選んで、コピーしてください。'; }
+}
 async function setListenMode(mode) {
   if(!connected() || connecting || saving || modeSending || ![0,1].includes(mode)) return;
   const epoch=connectionEpoch; modeSending=true; updateInputs(); $('listenModeState').textContent='保存中…';
@@ -279,6 +539,9 @@ $('sayButton').addEventListener('click',()=>sayText());
 $('servoAngleInput').addEventListener('input',updateInputs); $('servoMoveButton').addEventListener('click',()=>moveServo());
 $('servoRestButton').addEventListener('click',()=>{$('servoAngleInput').value=String(SERVO_REST); updateInputs(); moveServo(SERVO_REST);});
 $('servoBlinkInput').addEventListener('change',e=>setServoBlink(e.target.checked));
+$('songInput').addEventListener('input',()=>{ if(!songBusy) songNote=''; updateInputs(); });
+$('songTryButton').addEventListener('click',()=>runSong('try')); $('songSaveButton').addEventListener('click',()=>runSong('save')); $('songStopButton').addEventListener('click',stopSong);
+$('songPromptCopy').addEventListener('click',copyPrompt);
 $('resetToyButton').addEventListener('click',()=>{TOY_KEYS.forEach((key,i)=>{const c=configs.get(key);if(c)c.input.value=TOY_DEFAULTS[i];});updateInputs();});
 resetState();
 })();

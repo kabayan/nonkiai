@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ユーザー辞書の blob（K1D1。userdict_v5_20261129d.bin・userdict_v4_en.bin など）から、userdict 区画の領域イメージを作る。標準ライブラリのみ。
+"""ユーザー辞書の blob（K1D1。userdict_v5_20261129d.bin など）から、userdict 区画の領域イメージを作る。標準ライブラリのみ。
 
 領域イメージの形（リトルエンディアン。firmware/third_party/sanoTTS-jp/esp32/main/nonki_dict.c の nonki_userdict_open が開く形）:
     +0   "SUD1"（4 B）
@@ -17,7 +17,7 @@ model-builder の bundle の userdict.bin（ヘッダの無い blob）に、こ�
 
 使い方（リポジトリのルートで）:
     python3 tools/build_userdict_region.py firmware/data/sanotts/v5/userdict_v5_20261129d.bin firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin
-    python3 tools/build_userdict_region.py --size 0x20000 firmware/data/sanotts/v5/userdict_v4_en.bin firmware/data/sanotts/v5/userdict_v4_en_region.bin   # DLS-234 の世代の 128 KB の区画の形
+    python3 tools/build_userdict_region.py --size 0x20000 BLOB REGION                                                                           # DLS-234 の世代の 128 KB の区画の形（v4 のユーザー辞書の blob 用）
     python3 tools/build_userdict_region.py --size 0x10000 firmware/data/sanotts/v5/userdict_5words.bin /tmp/userdict_region.bin   # 旧い 64 KB の区画の形
     python3 tools/build_userdict_region.py --check BLOB REGION                                                                   # REGION が BLOB から作ったものと同じか
 

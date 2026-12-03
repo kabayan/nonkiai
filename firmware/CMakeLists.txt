@@ -10,11 +10,28 @@ set(IDF_TARGET "esp32s3" CACHE STRING "IDF target" FORCE)
 set(SANOTTS_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/sanoTTS-jp" CACHE PATH "sanoTTS-jp sources")
 list(APPEND EXTRA_COMPONENT_DIRS "${SANOTTS_DIR}/esp32/components/nonkitts_core")
 
-# stt32 a259132 (weights 30d878c): components are copied with tools/sync_stt32.py.
+# stt32 af5feda: components are copied with tools/sync_stt32.py.
 set(STT32_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/stt32/firmware/components")
 list(APPEND EXTRA_COMPONENT_DIRS "${STT32_DIR}/stt32" "${STT32_DIR}/stt32_wakehubert")
 set(STT32_WAKEHUBERT_EMBED_WEIGHTS OFF CACHE BOOL "Read stt32 weights from stt32w" FORCE)
+# 起動語モデルの出力の数。既定は 19 出力（ON。DLS-256 の dormant「新モデルを既定にする」を採った。利用者が 2026-12-03 に決めた）で、起動語の「歌って」が出る。
+# モデルの置き場は data/stt32/sing/（qlayout.h と weights_partition.bin の組。起動語は「のんきちゃん」だけ）。
+# OFF にすると 18 出力（data/stt32/ の直下の組。前の既定。「歌って」は出ない）。data/stt32/wake/ の「ずんだもん」「つくよみちゃん」の重みは 18 出力なので、OFF のアプリとだけ組む
+# （ON のアプリは出力の数が違う重みを起動時に断る。書き込み画面の一覧もこの 2 つを理由つきで選べなくする。tools/model_flasher_server.py の WAKE_LAYOUT）。
+# 公開版（nonkiai）には、この 2 つの重み（data/stt32/wake/）を入れない（利用者が 2026-12-03 に決めた。DLS-260）。公開版の起動語は「のんきちゃん」だけ。
+# ⚠️ option() は、既存の build ディレクトリのキャッシュに残った値を、この既定で上書きしない。前の既定（OFF）で作った build ディレクトリは OFF のままで、
+# 下で configure のたびに警告する。19 出力にするには -D NK_STT32_SING=ON を付けるか、build ディレクトリを作り直す。
+# 端末の stt32w の重みと出力の数がそろうようにアプリを書く（違うと、起動時に stt32 が重みを断り、聞き取りが始まらない）。
+option(NK_STT32_SING "Use the 19-output stt32 model with the sing intent (default; OFF = the 18-output model without it)" ON)
 set(STT32_WAKEHUBERT_GENERATED_DIR "${CMAKE_CURRENT_LIST_DIR}/data/stt32")
+if(NK_STT32_SING)
+    string(APPEND STT32_WAKEHUBERT_GENERATED_DIR "/sing")
+else()
+    message(WARNING
+        "  NK_STT32_SING=OFF: 起動語モデルは 18 出力（data/stt32/ の直下）で作る。「歌って」は出ない。既定は ON（19 出力）。\n"
+        "  前の既定（OFF）が build ディレクトリのキャッシュに残っているだけなら、-D NK_STT32_SING=ON を付けて configure し直す（または build ディレクトリを作り直す）。\n"
+        "  アプリは、端末の stt32w の起動語モデルと同じ出力の数のものを書く。違うと、端末は起動時に重みを断り、聞き取りが始まらない。")
+endif()
 # IDF otherwise builds every local component, even without a REQUIRES edge.
 list(APPEND EXCLUDE_COMPONENTS word23)
 # voice-hts（HTS Engine の旧い声）。今は誰も REQUIRES していない（ディレクトリは残す）。REQUIRES されていなくても components/ に
@@ -126,7 +143,8 @@ if(NK_MODEL_BIN AND EXISTS "${NK_MODEL_BIN}")
     endif()
 endif()
 set(NK_DICT_BIN "${CMAKE_CURRENT_LIST_DIR}/data/sanotts/k1_dict_4mb.bin" CACHE FILEPATH "dict パーティションに書く辞書 blob")
-set(STT32_WEIGHTS_BIN "${CMAKE_CURRENT_LIST_DIR}/data/stt32/weights_partition.bin" CACHE FILEPATH "stt32w partition image")
+# NK_STT32_SING=OFF（18 出力）のときだけ使う。ON（既定）のときは、下で data/stt32/sing/ の組に置き換える（キャッシュに残った旧い値より優先する）。
+set(STT32_WEIGHTS_BIN "${CMAKE_CURRENT_LIST_DIR}/data/stt32/weights_partition.bin" CACHE FILEPATH "stt32w partition image (NK_STT32_SING=OFF only)")
 
 function(nonki_flash_data_image partition image)
     if(NOT EXISTS "${image}")
@@ -154,6 +172,11 @@ foreach(_part model dict)
         message(WARNING "NK_${_up}_BIN が未指定。idf.py flash は ${_part} パーティションを書かない（書き込み済みの板だけで動く）")
     endif()
 endforeach()
+if(NK_STT32_SING)
+    # Flash the image that matches the selected layout, including in an existing build tree.
+    set(STT32_WEIGHTS_BIN "${STT32_WAKEHUBERT_GENERATED_DIR}/weights_partition.bin")
+endif()
+message(STATUS "stt32w image (NK_STT32_SING=${NK_STT32_SING}): ${STT32_WEIGHTS_BIN}")
 nonki_flash_data_image(stt32w "${STT32_WEIGHTS_BIN}")
 
 if(NK_MODEL_BIN AND NK_MODEL_RECORD_BIN AND EXISTS "${NK_MODEL_RECORD_BIN}")

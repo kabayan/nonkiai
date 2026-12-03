@@ -35,6 +35,7 @@ V5_DIR = ROOT / "firmware/data/sanotts/v5"
 # (声の名前, 重みのファイル名)。一覧にはこの順で出す。DLS-247 から pf の声（nonkiTTS 公開版 v5-20261130-01 の female2pf・man2pf）。
 # pf 前の female2-v5-int8.bin・man2-v5-int8.bin は同じディレクトリに残るが、組のユーザー辞書が v4（pf の声は v5-20261129d）で、声と辞書の組が
 # 変わる（学習時の ids が違う）ので、書き込み画面の一覧には出さない（idf.py の -DNK_MODEL_BIN では今までどおり選べる）。
+# 公開版（nonkiai）には、pf 前の重みと v4 のユーザー辞書を入れない（tools/public_manifest.txt。DLS-260）。
 VOICES = (("female2pf", "female2pf-v5-int8.bin"), ("man2pf", "man2pf-v5-int8.bin"))
 RUN_PREFIX = "local-"          # 中継サーバの run の名前（model-builder の run と重ならない）
 DEFAULT_VNOISE = 0.03          # voice_params.h の NK_VP_DEFAULT_VNOISE、コアの NONKI_EXC_VNOISE（改名前は SAAN_EXC_VNOISE）と同じ

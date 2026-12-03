@@ -4,12 +4,13 @@
 #include "listen_mode.h"
 #include "stt32_intents.h"
 
-// Product/BLE numbers: retain the original nine and append the new eight.
+// Product/BLE numbers: retain the original nine and append new intents.
 enum NkListenIntent : uint8_t {
     NK_LISTEN_FORWARD = 0, NK_LISTEN_BACKWARD, NK_LISTEN_RIGHT, NK_LISTEN_LEFT,
     NK_LISTEN_NAME, NK_LISTEN_WEATHER, NK_LISTEN_TIME, NK_LISTEN_ENERGY, NK_LISTEN_PRAISE,
     NK_LISTEN_YES, NK_LISTEN_NO, NK_LISTEN_MORNING, NK_LISTEN_NIGHT,
     NK_LISTEN_UP, NK_LISTEN_DOWN, NK_LISTEN_STOP, NK_LISTEN_START,
+    NK_LISTEN_SING,
     NK_LISTEN_COUNT,
     NK_LISTEN_NONE = 255,
 };
@@ -17,7 +18,7 @@ enum NkListenIntent : uint8_t {
 // Product names follow the stable vocabulary in stt32_intents.h.
 inline constexpr const char *kListenIntentNames[] = {
     "前進", "後退", "右", "左", "名前", "天気", "なんじ", "元気", "ほめる",
-    "はい", "いいえ", "おはよう", "おやすみ", "上", "下", "停止", "開始"
+    "はい", "いいえ", "おはよう", "おやすみ", "上", "下", "停止", "開始", "歌って"
 };
 inline const char *nk_listen_intent_name(unsigned intent) {
     return intent < NK_LISTEN_COUNT ? kListenIntentNames[intent] : "不明";
@@ -42,6 +43,7 @@ inline constexpr NkListenIntentMap kListenIntentMap[] = {
     {STT32_INTENT_HIDARI, NK_LISTEN_LEFT},
     {STT32_INTENT_KOUTAI, NK_LISTEN_BACKWARD},
     {STT32_INTENT_KAISHI, NK_LISTEN_START},
+    {STT32_INTENT_SING, NK_LISTEN_SING},
 };
 
 inline constexpr NkListenIntent nk_listen_intent_from_semantic(uint16_t semantic)
@@ -56,7 +58,7 @@ inline constexpr NkListenIntent nk_listen_intent_from_semantic(uint16_t semantic
 inline constexpr uint32_t nk_listen_intent_bit(stt32_intent_t semantic) { return uint32_t{1} << semantic; }
 // stt32_listen_options_t.intent_mask（bit i = stt32_intent_t i）。
 // おもちゃ: 前進・後退・右・左・開始・停止（stt32 側は全体の 1 位が集合内なら受け付ける）。
-// ぬいぐるみ: いいえ・おはよう・おやすみ・なんじ・はい・ほめる・元気・名前・天気・上・下（集合内の最大の確率が下の下限以上）。
+// ぬいぐるみ: いいえ・おはよう・おやすみ・なんじ・はい・ほめる・元気・名前・天気・上・下・歌って（集合内の最大の確率が下の下限以上）。
 inline constexpr uint32_t kListenToyMask =
     nk_listen_intent_bit(STT32_INTENT_ZENSHIN) | nk_listen_intent_bit(STT32_INTENT_KOUTAI)
     | nk_listen_intent_bit(STT32_INTENT_MIGI) | nk_listen_intent_bit(STT32_INTENT_HIDARI)
@@ -67,7 +69,8 @@ inline constexpr uint32_t kListenPlushMask =
     | nk_listen_intent_bit(STT32_INTENT_HAI) | nk_listen_intent_bit(STT32_INTENT_HOMERU)
     | nk_listen_intent_bit(STT32_INTENT_GENKI) | nk_listen_intent_bit(STT32_INTENT_NAMAE)
     | nk_listen_intent_bit(STT32_INTENT_TENKI)
-    | nk_listen_intent_bit(STT32_INTENT_UE) | nk_listen_intent_bit(STT32_INTENT_SHITA);
+    | nk_listen_intent_bit(STT32_INTENT_UE) | nk_listen_intent_bit(STT32_INTENT_SHITA)
+    | nk_listen_intent_bit(STT32_INTENT_SING);
 inline constexpr float kListenPlushMinScore = 0.1f;
 
 inline constexpr uint32_t nk_listen_mode_mask(uint8_t mode)
@@ -77,8 +80,10 @@ inline constexpr uint32_t nk_listen_mode_mask(uint8_t mode)
 
 static_assert(NK_LISTEN_FORWARD == 0 && NK_LISTEN_BACKWARD == 1
               && NK_LISTEN_RIGHT == 2 && NK_LISTEN_LEFT == 3, "intent == IR direction");
-// 起動語（NONKICHAN = 17）は製品の意図に写さない。写像は 0..16 の 17 件。
-static_assert(sizeof(kListenIntentMap) / sizeof(kListenIntentMap[0]) == STT32_INTENT_NONKICHAN
-              && STT32_INTENT_NONKICHAN + 1 == STT32_INTENT_COUNT);
-static_assert((kListenToyMask & kListenPlushMask) == 0 && !(kListenToyMask >> STT32_INTENT_NONKICHAN)
-              && !(kListenPlushMask >> STT32_INTENT_NONKICHAN), "mode sets are disjoint and exclude the wake word");
+static_assert(sizeof(kListenIntentMap) / sizeof(kListenIntentMap[0]) == STT32_INTENT_COUNT - 1);
+static_assert(sizeof(kListenIntentNames) / sizeof(kListenIntentNames[0]) == NK_LISTEN_COUNT);
+static_assert(nk_listen_intent_from_semantic(STT32_INTENT_NONKICHAN) == NK_LISTEN_NONE);
+static_assert((kListenToyMask & kListenPlushMask) == 0
+              && (kListenToyMask | kListenPlushMask) ==
+                 (((uint32_t{1} << STT32_INTENT_COUNT) - 1) & ~nk_listen_intent_bit(STT32_INTENT_NONKICHAN)),
+              "mode sets partition the commands");

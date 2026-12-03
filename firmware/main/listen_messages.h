@@ -214,7 +214,8 @@ inline bool nk_listen_build_reply(uint8_t intent, int64_t local_ms,
         written = snprintf(out, size, "%s", kListenGreetingReplies[intent - NK_LISTEN_MORNING][greeting_index]);
     } else if (intent >= NK_LISTEN_YES && intent < NK_LISTEN_COUNT) {
         constexpr const char *replies[] = {"うん、わかったよ", "そっか、わかったよ", "", "",
-                                          "上だね", "下だね", "とまるよ", "はじめよう！"};
+                                          "上だね", "下だね", "とまるよ", "はじめよう！", ""};
+        static_assert(sizeof(replies) / sizeof(replies[0]) == NK_LISTEN_COUNT - NK_LISTEN_YES);
         written = snprintf(out, size, "%s", replies[intent - NK_LISTEN_YES]);
     } else {
         written = snprintf(out, size, "%s", kListenRetry);

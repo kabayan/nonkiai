@@ -9,7 +9,7 @@
 namespace nk {
 
 enum SayCmdKind { kSayEmpty, kSaySay, kSayHelp, kSayUnknown, kSayTooLong, kSayMode, kSayStatus, kSayInvalidMode,
-                  kSayDsp, kSayInvalidDsp, kSayVol, kSayInvalidVol, kSayRate, kSayInvalidRate };
+                  kSayDsp, kSayInvalidDsp, kSayVol, kSayInvalidVol, kSayRate, kSayInvalidRate, kSayNvs };
 struct SayCmd {
     SayCmdKind kind = kSayEmpty;
     int mode = -1;
@@ -38,6 +38,7 @@ inline bool say_space(char c) { return c == ' ' || c == '\t'; }
 //   dsp <リミッタ> <EQ> [削る量]   リミッタ・EQ を 0/1（off/on）で入切、EQ で削る量 0〜10 dB（省略で今のまま）。次の発話から効く
 //   vol / vol <0〜255>           声の音量の今の値を出す / 替える（保存はしない。リミッタは 163 以上の音量で効く）
 //   rate / rate <70〜150>        声の話す速さの今の値を出す / 替える（×100 の倍率。5 刻み、100 = 1.0 倍。次の発話から効く。保存はしない。DLS-223）
+//   nvs             NVS のエントリの使用量（使用・空き・全体）と、本体の曲の「歌わない」印・保存した歌の曲の数・大きさ・曲名を出す（DLS-258）
 //   help / ?        使い方
 inline SayCmd parse_say_line(char *line) {
     SayCmd cmd;
@@ -54,6 +55,7 @@ inline SayCmd parse_say_line(char *line) {
         else if (std::strcmp(p, "plush") == 0 || std::strcmp(p, "0") == 0) cmd.mode = 0;
         cmd.kind = cmd.mode < 0 ? kSayInvalidMode : kSayMode; return cmd;
     }
+    if (std::strcmp(p, "nvs") == 0) { cmd.kind = kSayNvs; return cmd; }
     if (std::strncmp(p, "dsp", 3) == 0 && (p[3] == '\0' || say_space(p[3]))) {
         p += 3; while (say_space(*p)) ++p;
         if (*p == '\0') { cmd.kind = kSayDsp; return cmd; }

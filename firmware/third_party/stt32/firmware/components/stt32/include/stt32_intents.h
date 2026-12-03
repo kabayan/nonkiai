@@ -1,9 +1,8 @@
 #pragma once
 
 /*
- * Stable semantic ids of the intent vocabulary (DLS-240; 17 intents, plus the wake word as the 18th class,
- * DLS-1082). These values are the ABI; a model update must keep the same id for the same intent. A model with
- * 17 classes has no NONKICHAN.
+ * Stable semantic IDs (DLS-240). Model outputs are the matching prefix of these IDs.
+ * The legacy 17-output model ends at KAISHI, and the 18-output model adds NONKICHAN.
  */
 
 typedef enum {
@@ -25,5 +24,6 @@ typedef enum {
     STT32_INTENT_KOUTAI = 15,  /* 後退 */
     STT32_INTENT_KAISHI = 16,  /* 開始 */
     STT32_INTENT_NONKICHAN = 17, /* のんきちゃん (wake word, DLS-251 / DLS-1082) */
-    STT32_INTENT_COUNT = 18,
+    STT32_INTENT_SING = 18,     /* 歌って */
+    STT32_INTENT_COUNT = 19,
 } stt32_intent_t;

@@ -3,6 +3,7 @@
 静的なファイルしか配れない場所で画面を動かすため（DLS-249）。標準ライブラリのみ。
 
     python3 tools/export_static.py OUT_DIR          # OUT_DIR は、無いか空のディレクトリ
+    python3 tools/export_static.py --strict OUT_DIR # 公開の同期（tools/sync_public.py）が付ける。下の「書かない」項や、配るアプリと組にならない起動語があれば、何も書かずに止まる
 
 OUT_DIR に書くもの:
   - 画面のファイル: 中継サーバが配る webui/ の画面・JS・CSS・画像を、ファイル名のまま。index.html が設定の画面、model-flasher.html が書き込みの画面
@@ -124,12 +125,35 @@ def collect():
     return files, skipped
 
 
-def export(out):
-    """out（無いか空のディレクトリ）に書く。{相対パス: 大きさ} と、書かなかったものを返す。"""
+def hex32(value):
+    return "なし" if value is None else "0x%08x" % value
+
+
+def strict_problems(files):
+    """公開サイト用の検査（--strict）。起動語の一覧（api/wake.json）に、選べない項（配れない理由 problem がある）か、配るアプリ（api/app.bin。firmware/prebuilt）と
+    組にならない項（appPairs が真でない。目印 NKSTT32L が無い・値が違う）があれば、その理由の並びを返す。公開サイトは、選べない項を出さず、
+    配るアプリと一緒に書ける起動語だけを出す（本体の中継サーバのように、理由つきで選べない項を並べない。DLS-260）。"""
+    wake = json.loads(files["api/wake.json"])
+    problems = []
+    for model in wake["models"]:
+        label = f"起動語 {model['id']}（{model['name']}）"
+        if model["problem"]:
+            problems.append(f"{label}は選べません：{model['problem']}")
+        elif not model["appPairs"] or wake["appLayoutId"] is None or wake["appLayoutId"] != model["layoutId"]:      # 中継サーバの appPairs だけを信じず、layout_id も照らす
+            problems.append(f"{label}の layout_id {hex32(model['layoutId'])} が、配るアプリ（firmware/prebuilt）の目印 NKSTT32L {hex32(wake['appLayoutId'])} と合いません。"
+                            "一緒に書けません。既定のビルドで firmware/prebuilt を作り直してください（tools/make_prebuilt.py）")
+    return problems
+
+
+def export(out, strict=False):
+    """out（無いか空のディレクトリ）に書く。{相対パス: 大きさ} と、書かなかったものを返す。
+    strict なら、起動語の一覧に選べない項・配るアプリと組にならない項があるときは、何も書かずに止まる（strict_problems）。"""
     out = Path(out)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ExportError(f"{out} は空のディレクトリではありません")
     files, skipped = collect()
+    if strict and (problems := strict_problems(files)):
+        raise ExportError("公開サイトの起動語に、選べない項か、配るアプリと組にならない項があります（--strict）：" + "。".join(problems))
     files[".nojekyll"] = b""
     for name, data in sorted(files.items()):
         target = out / name
@@ -141,9 +165,11 @@ def export(out):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path, help="書き出し先（無いか空のディレクトリ）")
+    parser.add_argument("--strict", action="store_true",
+                        help="起動語の一覧に、選べない項・配るアプリと組にならない項が 1 つでもあれば、何も書かずに止まる（公開の同期用。tools/sync_public.py が付ける）")
     args = parser.parse_args(argv)
     try:
-        written, skipped = export(args.out)
+        written, skipped = export(args.out, strict=args.strict)
     except ExportError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

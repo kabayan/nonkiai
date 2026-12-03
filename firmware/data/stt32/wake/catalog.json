@@ -4,25 +4,9 @@
       "id": "nonkichan",
       "name": "のんきちゃん",
       "status": "使用中",
-      "file": "weights_partition.bin",
-      "bytes": 1649344,
-      "sha256": "d0a9ceaabbbe2387171fe0d12b1890e6e362d50a5047319c9d2c69e072374255"
-    },
-    {
-      "id": "zundamon",
-      "name": "ずんだもん",
-      "status": "実機の採点前",
-      "file": "wake/zundamon/weights_partition.bin",
-      "bytes": 1649344,
-      "sha256": "b5a4e3004c61234fe2be5e23681a9171f7f5e06bb946d8a2988dd4758b5a358f"
-    },
-    {
-      "id": "tsukuyomi",
-      "name": "つくよみちゃん",
-      "status": "実機で合格",
-      "file": "wake/tsukuyomi/weights_partition.bin",
-      "bytes": 1649344,
-      "sha256": "ac63ac6cf11a65a81d898327960ba3b57507c933ac3c576c7e8f40735f49b3a7"
+      "file": "sing/weights_partition.bin",
+      "bytes": 1650624,
+      "sha256": "439d14d44bba33abd933274eba82cc92332e7aceb51a7f11957fe2d0664aa9f6"
     }
   ]
 }

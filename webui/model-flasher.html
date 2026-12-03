@@ -53,9 +53,10 @@
 <div><button id="btnDict">中継サーバの共通辞書を取得</button></div>
 <label for="dictFile">手元の共通辞書（.bin）を選択</label>
 <input id="dictFile" type="file" accept=".bin"><p id="dictState">未選択</p></fieldset>
-<fieldset id="wakeTarget"><legend>起動語（のんきちゃん・ずんだもん・つくよみちゃん）</legend>
+<fieldset id="wakeTarget"><legend>起動語</legend>
 <p class="note">端末が呼びかけで聞き取りを始める語の重みです（stt32w 区画、約 1.6 MB。<code>firmware/data/stt32/wake/catalog.json</code> の一覧）。アプリは 1 本のままで、重みだけを替えます。
-アプリの量子化の表（layout_id）と合わない重みは、端末が開かず聞き取りが始まりません。アプリは自分の layout_id を目印（NKSTT32L）として持つので、<strong>書き込みの後に端末に載るアプリ</strong>（同じ操作でアプリも書くときはそのアプリ、書かないときは端末の今のアプリ）の目印が、書く起動語の layout_id と同じときだけ書けます（照合で確かめます）。目印の無い古いアプリのときは、目印の入った中継サーバのアプリを選んで一緒に書いてください。旧い区画表の端末と Bluetooth では書けません。</p>
+アプリの量子化の表（layout_id）と合わない重みは、端末が開かず聞き取りが始まりません。アプリは自分の layout_id を目印（NKSTT32L）として持つので、<strong>書き込みの後に端末に載るアプリ</strong>（同じ操作でアプリも書くときはそのアプリ、書かないときは端末の今のアプリ）の目印が、書く起動語の layout_id と同じときだけ書けます（照合で確かめます）。目印の無い古いアプリのときは、目印の入った中継サーバのアプリを選んで一緒に書いてください。旧い区画表の端末と Bluetooth では書けません。
+<strong>アプリだけを書くとき</strong>（起動語は書かないとき）も、端末に残る起動語の layout_id が、書くアプリの目印と同じかを照合で確かめます。違うときや、端末の起動語が旧い形式（WKH1）のときは書かずに、そのアプリに合う起動語も一緒に書くよう案内します（端末の起動語が空・読めないとき、書くアプリに目印が無いときは、組を確かめられないという警告だけです）。</p>
 <p id="wakeDevice">端末の今の起動語：未接続</p>
 <label><input id="usewake" type="checkbox">起動語を書く</label>
 <div><button id="btnRefreshWake">起動語の一覧を取得</button></div>

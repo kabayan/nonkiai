@@ -1,25 +1,28 @@
 /*
- * stt32_backend_t over the wakehubert core. Model output index i is the
- * sorted-intent index of training (INT = sorted(intent names)); it equals the
- * stt32_intent_t value, which is the stable semantic id (DLS-240).
+ * stt32_backend_t over the wakehubert core. The exported output order
+ * matches the stable stt32_intent_t semantic IDs (DLS-240, DLS-1109).
  */
 #include "stt32_intents.h"
 #include "stt32_backend.h"
 #include "stt32_wakehubert.h"
 
-static const stt32_semantic_id_t kSemanticIds[STT32_WH_CLASSES] = {
+static const stt32_semantic_id_t kSemanticIds[] = {
     STT32_INTENT_IIE,   STT32_INTENT_OHAYOU, STT32_INTENT_OYASUMI, STT32_INTENT_NANJI,
     STT32_INTENT_HAI,   STT32_INTENT_HOMERU, STT32_INTENT_UE,      STT32_INTENT_SHITA,
     STT32_INTENT_TEISHI, STT32_INTENT_GENKI, STT32_INTENT_ZENSHIN, STT32_INTENT_MIGI,
     STT32_INTENT_NAMAE, STT32_INTENT_TENKI,  STT32_INTENT_HIDARI,  STT32_INTENT_KOUTAI,
     STT32_INTENT_KAISHI,
-#if STT32_WH_CLASSES == 18   /* a number, not STT32_INTENT_COUNT: an enum constant is 0 in #if (checked by the static_asserts below) */
-    STT32_INTENT_NONKICHAN,                    /* 18th class (のんきちゃん, wake word; DLS-251 / DLS-1082) */
+#if STT32_WH_CLASSES >= 18
+    STT32_INTENT_NONKICHAN,
+#endif
+#if STT32_WH_CLASSES >= 19
+    STT32_INTENT_SING,
 #endif
 };
-static_assert(STT32_INTENT_COUNT == 18 && STT32_INTENT_NONKICHAN == 17, "the #if above hard-codes 18 classes with NONKICHAN as the 18th");
-static_assert(STT32_WH_CLASSES == 17 || STT32_WH_CLASSES == 18,
-              "model classes must be the 17 intents, or the 17 plus the wake word (18)");
+static_assert(STT32_INTENT_NONKICHAN == 17 && STT32_INTENT_SING == 18 && STT32_INTENT_COUNT == 19,
+              "wake and sing IDs must match the exported output order");
+static_assert(sizeof(kSemanticIds) / sizeof(kSemanticIds[0]) == STT32_WH_CLASSES,
+              "the semantic ID table requires a 17-, 18-, or 19-output model");
 
 static size_t wh_class_count(void) { return STT32_WH_CLASSES; }
 static const stt32_semantic_id_t *wh_semantic_ids(void) { return kSemanticIds; }

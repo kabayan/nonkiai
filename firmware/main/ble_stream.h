@@ -60,6 +60,11 @@ void nk_ble_notify_time_result(int32_t err);
 void nk_ble_notify_weather_result(int32_t err, const nk_weather_forecast_t *forecast);
 void nk_ble_notify_weather_state(void);
 
+// DLS-258: 歌の命令（CTRL 0x2C〜0x34）の結果を STATUS [0xA2] で通知する。op は NK_SONG_OP_*。形は wire_format.h。
+void nk_ble_notify_song_result(uint8_t op, uint8_t reason, uint16_t line, uint16_t bytes, const char *message);
+// DLS-258: 曲の一覧（本体の 3 曲と足した曲）を STATUS [0xA3] で 1 件ずつ通知する（曲の置き場が使えないときは [0xA3][0][0] を 1 件）。
+void nk_ble_notify_song_list(void);
+
 #ifdef __cplusplus
 }
 #endif

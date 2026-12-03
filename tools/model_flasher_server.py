@@ -575,6 +575,12 @@ def prebuilt_migration():
 # 合わないものは一覧に理由つきで出し、重みの取得は断る。
 WAKE_DIR = "firmware/data/stt32"
 WAKE_CATALOG = "wake/catalog.json"
+# アプリに焼く qlayout.h（WAKE_DIR からの相対パス）。既定のビルド（firmware/CMakeLists.txt の NK_STT32_SING=ON）が使う 19 出力の組で、一覧ののんきちゃんの重みもこの組（sing/）。
+# OFF（18 出力。前の既定）の組は WAKE_DIR の直下（qlayout.h と weights_partition.bin）で、ずんだもん・つくよみちゃん（wake/）の重みもこちらの世代なので、
+# 今のアプリ（19 出力）とは出力の数（NC）が違い、一覧に理由つきで出る（選べない。19 出力のモデルを作ったら、一覧の file・bytes・sha256 を替えれば選べる）。
+# 公開版（nonkiai）には、この 2 つの重み（wake/zundamon/・wake/tsukuyomi/）を入れず、一覧ものんきちゃんの 1 件にする（公開の同期が一覧から外す。DLS-260）。
+# CMakeLists.txt の既定を替えたら、ここも同時に替える（tools/test_stt32_integration.py が、CMakeLists.txt の既定・ここ・一覧ののんきちゃんの重みが同じ組を指すことを確かめる）。
+WAKE_LAYOUT = "sing/qlayout.h"
 WAKE_ID = re.compile(r"[a-z0-9][a-z0-9_]{0,15}\Z")    # 見出しの起動語 id は ASCII 16 B（NUL 詰め）に入るもの
 WAKE_HEADER = 128                                     # WKH2 の見出し長
 WAKE_NNET = 10                                        # ファームの STT32_WH_NETS（NNET がこれと違う重みは開かない）
@@ -589,20 +595,20 @@ class WakeError(BuilderError):
 
 
 def wake_layout():
-    """アプリに焼く qlayout.h（firmware/data/stt32/qlayout.h）の NC・layout_id と、blob の最低の長さ
+    """アプリに焼く qlayout.h（WAKE_DIR / WAKE_LAYOUT。今は firmware/data/stt32/sing/qlayout.h）の NC・layout_id と、blob の最低の長さ
     （ファームの wakehubert.cpp の need = OFF_N_LFC の最後 + NC * 4。stt32 の tools/wkh2.py need_from_text と同じ）。"""
-    path = ROOT / WAKE_DIR / "qlayout.h"
+    path = ROOT / WAKE_DIR / WAKE_LAYOUT
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
-        raise WakeError("アプリに焼く qlayout.h（firmware/data/stt32/qlayout.h）を読めません") from error
+        raise WakeError("アプリに焼く qlayout.h（%s/%s）を読めません" % (WAKE_DIR, WAKE_LAYOUT)) from error
     nc = re.search(r"^#define STT32_WH_NC (\d+)", text, re.M)
     layout_id = re.search(r"^#define STT32_WH_LAYOUT_ID 0x([0-9A-Fa-f]+)u", text, re.M)
     last = re.search(r"\bOFF_N_LFC\[\]\s*=\s*\{([^}]*)\}", text)
     offsets = [int(value) for value in re.findall(r"\d+", last.group(1))] if last else []
     if not nc or not layout_id or not offsets:
-        raise WakeError("qlayout.h に STT32_WH_NC・STT32_WH_LAYOUT_ID・OFF_N_LFC のどれかがありません（旧い形式の qlayout.h かもしれません。"
-                        "stt32 の tools/regen_wakehubert_weights.py で作り直してください）")
+        raise WakeError("qlayout.h（%s/%s）に STT32_WH_NC・STT32_WH_LAYOUT_ID・OFF_N_LFC のどれかがありません（旧い形式の qlayout.h かもしれません。"
+                        "stt32 の tools/regen_wakehubert_weights.py で作り直してください）" % (WAKE_DIR, WAKE_LAYOUT))
     return {"nc": int(nc.group(1)), "layoutId": int(layout_id.group(1), 16), "need": offsets[-1] + int(nc.group(1)) * 4}
 
 
@@ -658,7 +664,8 @@ def wake_problem(data, entry, layout):
     if header != WAKE_HEADER:
         return "見出し長が %d です（%d が要ります）" % (header, WAKE_HEADER), lid
     if nc != layout["nc"]:
-        return "NC が qlayout.h と違います（イメージ %d、qlayout.h %d）" % (nc, layout["nc"]), lid
+        return ("NC が qlayout.h と違います（イメージ %d、qlayout.h %d）。アプリが開くのは出力の数（NC）が %d のモデルだけです。この起動語は、出力の数が %d のモデルに作り直すまで書けません"
+                % (nc, layout["nc"], layout["nc"], layout["nc"])), lid
     if nnet != WAKE_NNET:
         return "NNET が %d です（ファームは %d だけ受け付けます）" % (nnet, WAKE_NNET), lid
     if lid != layout["layoutId"]:

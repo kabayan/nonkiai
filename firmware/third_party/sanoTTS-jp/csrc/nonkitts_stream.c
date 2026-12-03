@@ -38,6 +38,14 @@
 #define NONKI_EXC_TAB
 #endif
 #include "exc_sin_table.h"
+
+/* sing32 の試作: 歌わせるための測定用の入口（patch_core.py） */
+const int32_t *nonki_sing_d = NULL;
+const float *nonki_sing_f0 = NULL; int32_t nonki_sing_f0_n = 0;
+const unsigned char *nonki_sing_voiced = NULL;
+int32_t nonki_sing_pos_hold = 0, nonki_sing_pos_lo = 0;
+void (*nonki_sing_plan_cb)(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d_hat) = NULL; void *nonki_sing_plan_ctx = NULL;
+float *nonki_sing_f0_dump = NULL; unsigned char *nonki_sing_v_dump = NULL; int32_t nonki_sing_dump_n = 0;
 #endif
 
 #include <math.h>
@@ -1164,6 +1172,9 @@ static void exc_f0_chunk(struct nonki_exc *x, const float *h, int32_t t, int32_t
             x->lfr[p & (EXC_NF - 1)] = o0 + EXC_LOGREF;
         }
         x->vr[p & (EXC_NF - 1)] = (unsigned char)(o1 > 0.0f);
+        if (nonki_sing_f0_dump && p < nonki_sing_dump_n) { nonki_sing_f0_dump[p] = x->lfr[p & (EXC_NF - 1)]; nonki_sing_v_dump[p] = (unsigned char)(o1 > 0.0f); }
+        if (nonki_sing_f0 && p < nonki_sing_f0_n && nonki_sing_f0[p] > 0.0f) x->lfr[p & (EXC_NF - 1)] = logf(nonki_sing_f0[p]);
+        if (nonki_sing_voiced && nonki_sing_f0 && p < nonki_sing_f0_n && nonki_sing_voiced[p]) x->vr[p & (EXC_NF - 1)] = 1;
         x->known = p;
         x->n_f0 += 1; x->n_voiced += (o1 > 0.0f);
     }
@@ -1378,6 +1389,8 @@ static nonki_status stream_init_body(nonki_stream *st, const nonki_weights *w,
         st->d_hat[i] = (int32_t)v;
         T += st->d_hat[i];
     }
+    if (nonki_sing_plan_cb) { nonki_sing_plan_cb(nonki_sing_plan_ctx, ids, n_ids, st->d_hat); T = 0; for (int i = 0; i < n_ids; ++i) { if (st->d_hat[i] < 1) st->d_hat[i] = 1; T += st->d_hat[i]; } }
+    if (nonki_sing_d) { T = 0; for (int i = 0; i < n_ids; ++i) { st->d_hat[i] = nonki_sing_d[i] < 1 ? 1 : nonki_sing_d[i]; T += st->d_hat[i]; } }
     st->n_frames = T;
 
     int mc_n = 0;
@@ -1691,8 +1704,16 @@ static nonki_status make_hf_body(nonki_stream *st, int32_t f0, float *out) {
         const int32_t u = tok_of[k] + tok_halo;       /* ≥ 0。群 u / K、列 u mod K */
         const float *slot = im->tok_ring + (size_t)((u / TOK_K) % TOK_G) * AC_W * TOK_K;
         const int col = (int)(u % TOK_K);
-        const int pi = within_of[k] < NONKI_POS_MAX ? (int)within_of[k]
+        int pi = within_of[k] < NONKI_POS_MAX ? (int)within_of[k]
                                                    : NONKI_POS_MAX - 1;
+        if (nonki_sing_pos_hold > 0 && within_of[k] > nonki_sing_pos_hold) {
+            pi = nonki_sing_pos_hold;
+            if (nonki_sing_pos_lo > 0 && nonki_sing_pos_lo < nonki_sing_pos_hold) {
+                const int span = nonki_sing_pos_hold - nonki_sing_pos_lo;
+                const int t = ((int)within_of[k] - nonki_sing_pos_hold) % (2 * span);
+                pi = t < span ? nonki_sing_pos_hold - t : nonki_sing_pos_lo + (t - span);
+            }
+        }
         for (int c = 0; c < AC_W; ++c)
             out[(size_t)c * CH + k] =
                 slot[(size_t)c * TOK_K + col] + pos[(size_t)pi * AC_W + c];

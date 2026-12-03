@@ -490,7 +490,7 @@
   const STATUS_MOTION_SPEECH = 0x89;
   const STATUS_INTENT = 0x8A;
   const INTENT_LABELS = ['前進', '後退', '右', '左', '名前', '天気', 'なんじ', '元気', 'ほめる',
-    'はい', 'いいえ', 'おはよう', 'おやすみ', '上', '下', '停止', '開始'];
+    'はい', 'いいえ', 'おはよう', 'おやすみ', '上', '下', '停止', '開始', '歌って'];
   const STATUS_VOICE_VOL = 0x91;
   const STATUS_NAME = 0x92;
   const STATUS_NAME_RESULT = 0x93;
@@ -1152,7 +1152,7 @@
     if (eventId !== 1 || eventId !== speechMotion.eventId || seq !== speechMotion.seq ||
         reason > 3 || score1 > 1000 || score2 > 1000 ||
         ((reason !== 0 || intent < INTENT_LABELS.length) &&
-          ((raw1 > 16 && raw1 !== 255) || (raw2 > 16 && raw2 !== 255))) ||
+          ((raw1 >= INTENT_LABELS.length && raw1 !== 255) || (raw2 >= INTENT_LABELS.length && raw2 !== 255))) ||
         (reason === 0 ? intent === 255 : intent !== 255)) return;
     if (reason !== 0) {
       $('listenResult').textContent = '聞き取れなかった（' +

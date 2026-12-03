@@ -45,7 +45,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）とボイス
 - 聞きとりの始め方は 2 つです。本体をたたくか、「のんきちゃん」と呼びます。
 - 言われた言葉を文字にせず、「何をしてほしいか」（意図）として聞きとります。意図は 17 種類です（前進・後退・右・左・名前・天気・なんじ・元気・ほめる・はい・いいえ・おはよう・おやすみ・上・下・停止・開始）。
 - 認識モードは 2 つです。ぬいぐるみモードはおしゃべり、おもちゃモードは前進・後退・右・左を赤外線で送ります。
-- 返事は端末の中の音声合成で話します。声のモデルは female2 と man2 の 2 つです（既定は v5 の pf の声 female2pf・man2pf）。声のモデルは 10 秒ほどの声の録音から作れます（学習のコードはこのリポジトリにはありません）。生成速度は、2026-11-13 に ATOMS3R（音声合成の作業領域は PSRAM）で v5 の female2 を測った定常 xRT が 0.65〜0.71 でした（日本語の 45 発話、音声の長さ 0.98〜7.0 秒。音声 92.88 ms 分を作る時間の中央値を 92.88 ms で割った値で、1 より小さければ話す時間より短い時間で作れます）。再生のアンダーラン（合成が間に合わずに音が途切れた回数）は 0 でした。作りながら順に再生します。
+- 返事は端末の中の音声合成で話します。声のモデルは女声の female2pf と男声の man2pf の 2 つです（v5 の pf の声。既定は female2pf）。声のモデルは 10 秒ほどの声の録音から作れます（学習のコードはこのリポジトリにはありません）。生成速度は、2026-11-13 に ATOMS3R（音声合成の作業領域は PSRAM）で v5 の female2（pf 前の声。同梱の pf の声で測り直した値ではありません）を測った定常 xRT が 0.65〜0.71 でした（日本語の 45 発話、音声の長さ 0.98〜7.0 秒。音声 92.88 ms 分を作る時間の中央値を 92.88 ms で割った値で、1 より小さければ話す時間より短い時間で作れます）。再生のアンダーラン（合成が間に合わずに音が途切れた回数）は 0 でした。作りながら順に再生します。
 - 赤外線の送り先は、内蔵の IR LED か、Grove につないだ外付けの IR ユニットから選べます。
 - Grove につないだ SG90 サーボを、話している間だけゆっくり左右に動かせます（[サーボで動かす](#servo)）。
 - 画面は 2 つです（PC の Chrome / Edge）。設定の画面（Web Bluetooth）は名前・音量・認識モード・IR のテスト送信と、時刻と東京の天気を端末へ送ります。書き込みの画面は、USB（Web Serial）ならアプリ・声のモデル・辞書・ユーザー辞書の書き換えと、旧い区画表の端末を新しい表にする移行、全体の書き込みをし、Bluetooth（Web Bluetooth）なら声のモデルと辞書を書き換えます（同じページの上の切り替えで選びます）。どちらも、公開ページ https://kabayan.github.io/nonkiai/ （GitHub Pages）で、clone も Python も無しに開けます（下の「公開ページで使う」）。
@@ -86,7 +86,7 @@ PC の Chrome / Edge があれば、clone も Python も要らずに、公開ペ
 | 設定の画面 | https://kabayan.github.io/nonkiai/ | Bluetooth（Web Bluetooth） |
 | 書き込みの画面 | https://kabayan.github.io/nonkiai/model-flasher.html | USB（Web Serial）または Bluetooth（ページの上の切り替え） |
 
-- 書き込みの画面で書けるのは、このリポジトリに同梱のものです（pf の声 female2pf・man2pf、共通辞書、ユーザー辞書、ビルド済みのアプリ、起動語の重み、全体の一式）。手元の中継サーバ（下の「ブラウザから書き込む」）が返すものと同じバイト列を、静的なファイルにして置いてあります。ボタンや文にある「中継サーバ」は、公開ページでは、ページと一緒に配られている同梱のファイルのことです。
+- 書き込みの画面で書けるのは、このリポジトリに同梱のものです（pf の声 female2pf・man2pf、共通辞書、ユーザー辞書、ビルド済みのアプリ、起動語の重み（「のんきちゃん」の 1 つ）、全体の一式）。手元の中継サーバ（下の「ブラウザから書き込む」）が返すものと同じバイト列を、静的なファイルにして置いてあります。ボタンや文にある「中継サーバ」は、公開ページでは、ページと一緒に配られている同梱のファイルのことです。
 - 公開ページの中身は、同期したときのコミットのものです（アプリは `firmware/prebuilt/` のビルド済みのもので、`build-info.json` に元のコミットが書いてあります）。`docs/` は同期のたびに作り直されるので、直接は直しません。
 - 書き込みの手順（USB・Bluetooth・全体を書く）と、書くと元に戻せないことは、下の「実機への書き込み」「ブラウザから書き込む」と同じです。
 
@@ -156,10 +156,10 @@ esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args
 | `firmware/data/sanotts/v5/female2pf-v5-int8.bin` | 声のモデル female2pf（v5 の pf の女声。既定。声の値の記録は無い） | `idf.py flash`・ビルドせずに書く・ブラウザ（声の一覧に出る） |
 | `firmware/data/sanotts/v5/man2pf-v5-int8.bin` | 声のモデル man2pf（v5 の pf の男声） | `idf.py flash`（`-DNK_MODEL_BIN` で指定）・ブラウザ（声の一覧に出る） |
 | `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` | ユーザー辞書（v5-20261129d。pf の声と組。英単語入り）の領域イメージ（438,272 B） | 別に書く（0x795000。`idf.py flash` もビルド済みの一式も書かない）・ブラウザ（USB。「手元のユーザー辞書の領域イメージ」） |
-| `firmware/data/sanotts/v5/female2-v5-int8.bin`・`man2-v5-int8.bin`・`userdict_v4_en_region.bin` | pf 前の v5 の声（1,576,544 B）と、その組の v4 のユーザー辞書の領域イメージ（128 KB） | `idf.py flash`（`-DNK_MODEL_BIN` で指定）・別に書く（v4 は 0x795000 でも開ける）。ブラウザの声の一覧には出ません |
 | `firmware/data/sanotts/v5/userdict_region.bin` | 旧い 5 語のユーザー辞書の領域イメージ（64 KB。英単語は読めない） | ブラウザ（USB。「手元のユーザー辞書の領域イメージ」で選ぶ予備。中継サーバは区画表の移行の一式にだけ配る）。今の区画表にも前の区画表にも入る |
 | `firmware/data/sanotts/k1_dict_4mb.bin` | 漢字の辞書 | `idf.py flash`・ブラウザ |
-| `firmware/data/stt32/weights_partition.bin` | 音声認識の重み | `idf.py flash` |
+| `firmware/data/stt32/sing/weights_partition.bin` | 音声認識の重み（19 出力。既定。「歌って」が出る） | `idf.py flash`・ブラウザ（起動語の一覧の「のんきちゃん」） |
+| `firmware/data/stt32/weights_partition.bin` | 音声認識の重み（18 出力。前の既定。「歌って」は出ない） | `idf.py flash`（`-DNK_STT32_SING=OFF` を付けたとき）。ビルド済みの一式（`firmware/prebuilt/`）が書く重みは、その `flash_args` が指すファイル |
 | `firmware/build/nonkiact2_sampler.bin` | アプリ（ビルドすると作られる） | `idf.py flash`・ブラウザ |
 | `firmware/prebuilt/` | ビルド済みのブートローダー・パーティション表・アプリと、書き込み先の一覧（`flash_args`・`flasher_args.json`） | ビルドせずに書く |
 
@@ -171,9 +171,9 @@ esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args
 idf.py -p <PORT> flash
 ```
 
-`<PORT>` は ATOMS3R のシリアルポートです（Linux なら `/dev/ttyACM0` など）。初回はアプリ・声のモデル（既定は v5 の pf の女声 female2pf。v5 には声の値の記録はありません）・辞書・音声認識の重みをまとめて書き込みます。2 回目以降でアプリだけを変えたときは、`idf.py -p <PORT> app-flash` で足ります。ただし、区画表や声が変わる更新（例: pf の声への移行）では `app-flash` では足りず、全体の書き込み（`idf.py -p <PORT> flash`）が要ります。区画表が古い端末にアプリだけを書くと、声とアプリのフラグが食い違い、起動のログに赤い行（「声とアプリのフラグが食い違っている」）が出て、声が黙って変わります（ブラウザの画面はこの書き方を止めます）。区画表が今の世代でない端末（旧い世代・前の世代・DLS-234 の世代）は、全体を書き直して今の表にします（`idf.py flash`、またはブラウザの USB の画面の「全体を書く」。書き込み済みのユーザー辞書は残らないので、書いた後に別に書きます）。
+`<PORT>` は ATOMS3R のシリアルポートです（Linux なら `/dev/ttyACM0` など）。初回はアプリ・声のモデル（既定は v5 の pf の女声 female2pf。v5 には声の値の記録はありません）・辞書・音声認識の重みをまとめて書き込みます。2 回目以降でアプリだけを変えたときは、`idf.py -p <PORT> app-flash` で足ります。ただし、区画表や声、音声認識の重み（起動語）が変わる更新（例: pf の声への移行、18 出力の「のんきちゃん」から 19 出力への移行）では `app-flash` では足りず、全体の書き込み（`idf.py -p <PORT> flash`）が要ります。音声認識の重みはアプリが焼いた量子化の表と組でないと、起動時に断られて聞き取りが始まりません（ブラウザの USB の画面は、アプリだけを書くときも、端末に残る重みとの組を照らして、組でなければ書かずに止めます）。区画表が古い端末にアプリだけを書くと、声とアプリのフラグが食い違い、起動のログに赤い行（「声とアプリのフラグが食い違っている」）が出て、声が黙って変わります（ブラウザの画面はこの書き方を止めます）。区画表が今の世代でない端末（旧い世代・前の世代・DLS-234 の世代）は、全体を書き直して今の表にします（`idf.py flash`、またはブラウザの USB の画面の「全体を書く」。書き込み済みのユーザー辞書は残らないので、書いた後に別に書きます）。
 
-旧い build ディレクトリから pf の v5 に移るときは、声のモデルとフラグを `-D` で全部明示すると確実です（モデルのパスと 3 つのフラグ）。既存の build ディレクトリは、前の configure のモデル（`NK_MODEL_BIN`）がキャッシュに残り、既定より優先されるので、`-D` 無しだと pf 前の声のまま書かれます。
+旧い build ディレクトリから pf の v5 に移るときは、声のモデルとフラグを `-D` で全部明示すると確実です（モデルのパスと 3 つのフラグ）。既存の build ディレクトリは、前の configure のモデル（`NK_MODEL_BIN`）がキャッシュに残り、既定より優先されます。pf 前の声は、このリポジトリには入っていないので、`-D` 無しだと「model image is missing: …」で configure が止まります（その場合は、`-D` で pf の声を指定するか、build ディレクトリを作り直します）。
 
 ```sh
 idf.py -DNK_MODEL_BIN="$PWD/data/sanotts/v5/female2pf-v5-int8.bin" \
@@ -183,7 +183,7 @@ idf.py -p <PORT> flash
 
 `-D` 無しで build したときも、キャッシュに旧い既定（消した v2-excite の声のパスと PHRASE=1 / TAIL=1 / S_V=1.0f）がそのまま残っているだけなら、ビルドが新しい既定（v5）に移して警告を出します（v2-excite の声は同梱をやめたので、使い続ける設定はありません）。
 
-声を man2 にするときは、ビルドのときに重みを指定します（v5 の pf の男声 man2pf）。
+声を男声（man2pf）にするときは、ビルドのときに重みを指定します（v5 の pf の男声）。
 
 ```sh
 idf.py -DNK_MODEL_BIN="$PWD/data/sanotts/v5/man2pf-v5-int8.bin" \
@@ -290,7 +290,6 @@ nonkiai は ATOMS3R に Atomic Voice Base を重ねて使います。Voice Base 
 | 自作のコード | MIT（`LICENSE`） |
 | v5 の pf の声 female2pf / man2pf（`firmware/data/sanotts/v5/*pf-v5-int8.bin`） | MIT（`firmware/data/sanotts/v5/LICENSE`。nonkiTTS 公開版 v5-20261130-01 と同じ）。帰属と利用の制限は `firmware/data/sanotts/v5/NOTICE.md` |
 | ユーザー辞書 v5-20261129d（`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`） | CEFR-J Wordlist 1.5（出典の明記が必要）・kanalizer（MIT）・CMU Pronouncing Dictionary（BSD 型）を使って作った語表。`firmware/data/sanotts/v5/NOTICE.md` |
-| pf 前の声 female2 / man2（`.bin`） | MIT（`firmware/data/sanotts/LICENSE`） |
 | 音声認識 stt32 のソースの写しと重み（`firmware/third_party/stt32`・`firmware/data/stt32`） | Apache-2.0（Copyright 2026 adlib ltd.）。第三者の表記は `firmware/third_party/stt32/firmware/components/stt32_wakehubert/NOTICE` |
 | 漢字の辞書 `k1_dict_4mb.bin` | NAIST-JDIC の派生（修正 BSD、`firmware/data/sanotts/COPYING.naist-jdic`） |
 | sanoTTS-jp のソースの写し | `firmware/third_party/sanoTTS-jp` の `LICENSE` / `NOTICE.md` |
@@ -302,5 +301,3 @@ v5 の pf の声 female2pf / man2pf は、nonkiTTS 公開版（https://github.co
 1. 学習素材の音声は、Irodori-TTS v4.1 Small（Aratako/Irodori-TTS-v4.1-Small、MIT）で作りました。実在の人の録音は使っていません。文は ROHAN4600（CC0-1.0）・ITA コーパス（パブリックドメイン / Unlicense）・AICA コーパス（CC0-1.0）・COEIROINK コーパス（パブリックドメイン / Unlicense）です。
 2. その音声だけから、sanoTTS-jp を参考に作り直した nonkiTTS v5 の構成で声のモデルを学習しました。つくよみちゃんコーパス由来の教師・ラベル・重みは使っていません。
 3. Irodori-TTS の model card の Ethical Restrictions に合わせ、この声の利用者にも、他人の声へのなりすまし（本人の明示的な同意がない場合）と、人を誤解させる・誤情報を広める目的での利用をしないよう求めます（全文は `firmware/data/sanotts/v5/NOTICE.md`）。
-
-pf 前の声 female2 / man2 は、Irodori-TTS（MIT）で作った参照音声と学習用の音声から、sanoTTS-jp-2（sanoTTS-jp を元に Style-Bert-VITS2 で学習したもの）で作りました。COEIROINK コーパスを使ったのは man2 だけです。

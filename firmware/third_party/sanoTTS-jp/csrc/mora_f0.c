@@ -113,6 +113,7 @@ int nonki_mora_f0_quant(const nonki_weights *w) {
     return p && dt != 0u;
 }
 
+const nonki_mora_f0 *nonki_sing_mora = NULL; int nonki_sing_mora_n = 0;   /* sing32 の試作（patch_core.py） */
 static float g_mora_shift = 0.0f;
 void  nonki_mora_f0_set_shift(float shift) { g_mora_shift = shift; }
 float nonki_mora_f0_get_shift(void) { return g_mora_shift; }
@@ -202,6 +203,9 @@ nonki_status nonki_mora_f0_prepare(const nonki_weights *w, nonki_arena *a, const
                   fclose(f); }
     }
 #endif
+    if (nonki_sing_mora) {   /* sing32 の試作: モーラごとの高さの入力を外から与える（patch_core.py） */
+        for (int m = 0; m < M && m < nonki_sing_mora_n; ++m) mf[m] = nonki_sing_mora[m];
+    }
     {   /* 突き合わせ用の集計（ずらしを足す前の値。端末のログとホストの値を比べる。DLS-474） */
         double s = 0.0, sa = 0.0; int nu = 0;
         for (int m = 0; m < M; ++m) { nu += mf[m].unv; for (int j = 0; j < 3; ++j) { s += mf[m].v[j]; sa += mf[m].v[j] < 0.0f ? -(double)mf[m].v[j] : (double)mf[m].v[j]; } }

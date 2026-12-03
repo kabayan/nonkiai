@@ -2,6 +2,7 @@
 #include "nk_tts.h"
 #include "nk_digits.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@
 #include "nk_vocab.h"
 #include "g2p.h"
 #include "voice_params.h"
+#include "nk_sing.h"      // sing32 DLS-010: 歌（曲のテキストの解釈・長さと高さの計画・音量の補正）
 
 static const char *TAG = "nk_tts";
 
@@ -645,5 +647,153 @@ esp_err_t nk_tts_synthesize_text_stream(const char *text, nk_tts_stream_cb_t on_
         ret = synthesize_normalized(normalized, on_samples, user_ctx);
     }
     free(normalized);
+    return ret;
+}
+
+// ---- 歌（sing32 DLS-010）-------------------------------------------------------------------------------------
+// 句（休符で区切る）ごとに、かなを記号列にし、nk_sing の計画（音符に合わせた長さ・高さ）を仕掛けて合成する。
+// 句の PCM は小さい音を持ち上げてから、全曲のバッファの、その句の頭の位置に足す。
+bool nk_tts_sing_title(const char *score, char *out, size_t out_n) { return score && nk_sing_title(score, out, out_n) != 0; }
+
+// 歌の合成の速さ（合成の時間 ÷ 音の長さ）の見込み。歌い終えるたびに、いちばん遅かった句の実測に替える（起動後の最初は 0.80）
+static float g_sing_ratio = 0.80f;
+
+// 句 p（0 始まり）まで足し終えたときに、もう変わらない標本の数。次の句は自分の頭の拍より前に子音を出すので、その分（0.75 秒）を残す
+#define NK_SING_HOLDBACK_S 0.75f
+static size_t sing_ready_after(const nk_sing_song *song, int p, size_t total) {
+    if (p + 1 >= song->n_phrases) return total;
+    const float t = song->unit[song->phrase[p + 1].first].t0 - NK_SING_HOLDBACK_S;
+    const size_t r = t > 0.0f ? (size_t)(t * (float)NONKI_SR) : 0;
+    return r < total ? r : total;
+}
+
+esp_err_t nk_tts_sing_render(const char *score, int key, int16_t **pcm_out, size_t *n_out,
+                             bool (*should_abort)(void), nk_sing_report_t *rep,
+                             nk_sing_ready_cb_t on_ready, void *ready_ctx) {
+    nk_sing_report_t local; if (!rep) rep = &local;
+    memset(rep, 0, sizeof *rep);
+    if (pcm_out) *pcm_out = NULL;
+    if (n_out) *n_out = 0;
+    if (!g_ready || !score || !pcm_out || !n_out) return ESP_ERR_INVALID_STATE;
+    rep->psram_free_before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    nk_sing_song *song = heap_caps_malloc(sizeof *song, caps);
+    nk_sing_work *w = heap_caps_malloc(sizeof *w, caps);
+    int16_t *mix = NULL, *ph = NULL;
+    nk_sing_hist *hist = NULL;
+    esp_err_t ret = ESP_ERR_NO_MEM;
+    if (!song || !w) { snprintf(rep->error, sizeof rep->error, "作業領域を PSRAM に確保できない"); goto done; }
+    if (nk_sing_parse(score, key, song, rep->error, sizeof rep->error) != 0) { ret = ESP_ERR_INVALID_ARG; goto done; }
+    rep->phrases = song->n_phrases; rep->units = song->n_units;
+    const size_t total = (size_t)(song->total_s * (float)NONKI_SR) + NONKI_SR / 2;
+    rep->audio_ms = (uint32_t)(song->total_s * 1000.0f);
+    rep->pcm_bytes = (uint32_t)(total * sizeof(int16_t));
+    mix = heap_caps_calloc(total, sizeof(int16_t), caps);
+    if (!mix) { snprintf(rep->error, sizeof rep->error, "全曲の PCM %u B を PSRAM に確保できない", (unsigned)rep->pcm_bytes); goto done; }
+    const nk_sing_voice voice = NK_SING_VOICE_FEMALE2PF;
+    const nk_tts_params_t vp = nk_tts_params();
+    hist = heap_caps_calloc(1, sizeof *hist, caps);
+    if (!hist) { snprintf(rep->error, sizeof rep->error, "作業領域を PSRAM に確保できない"); goto done; }
+    ret = ESP_OK;
+    size_t ready = 0;
+    // 鳴らし始めてよい時刻（sing32 DLS-015）。合成しながら鳴らすので、楽譜の音の長さと合成の速さの見込みから、合成を始める前に決める。
+    // 音 j の真ん中までを鳴らしてよくなるのは、次の音 j+1 の終わりまで合成できた時（音量の補正が次の音を見る）。それが、再生が前の音 j-1 の
+    // 真ん中（そこまでは鳴らしてよい）に着く時より前になるようにする。速さの見込みは、前に歌った時のいちばん遅い句の実測 × 1.15
+    int64_t start_at = esp_timer_get_time();
+    {
+        const float r = 1.15f * g_sing_ratio;
+        float tq = 0.0f, worst = 0.0f;                   // tq = 句 q の合成を始める時刻（今から、秒）
+        for (int q = 0; q < song->n_phrases; ++q) {
+            const nk_sing_unit *u = &song->unit[song->phrase[q].first];
+            const int n = song->phrase[q].count;
+            // 句の PCM は、音符の並びより約 0.45 秒長い（頭の拍より前に出る分と末尾。実測 0.42〜0.44 秒）。全部が頭にあるとして見る
+            const float ps = u[0].t0 - 0.45f;
+            float prev = u[0].t0 - NK_SING_HOLDBACK_S;           // ここまでは、この句の合成を待たずに鳴らしてよい
+            if (prev < 0.0f) prev = 0.0f;
+            const float last = u[n - 1].t0 + u[n - 1].dur;
+            for (int j = 0; j < n; ++j) {
+                const float end = j + 1 < n ? u[j + 1].t0 + u[j + 1].dur : last;
+                const float need = tq + r * (end - ps) - prev;
+                if (need > worst) worst = need;
+                prev = u[j].t0 + u[j].dur * 0.5f;
+            }
+            tq += r * (last - ps);
+        }
+        start_at += (int64_t)(worst * 1e6f);
+        ESP_LOGI(TAG, "[SING] 歌い出してよい時刻: 今から %d ms（合成÷音の見込み %d.%03d × 1.15）", (int)(worst * 1000.0f),
+                 (int)g_sing_ratio, (int)(g_sing_ratio * 1000.0f) % 1000);
+    }
+    if (on_ready) on_ready(ready_ctx, mix, total, 0, start_at);      // 数える声を、合成の裏で言い始められるように
+    for (int p = 0; p < song->n_phrases && ret == ESP_OK; ++p) {
+        if (should_abort && should_abort()) { snprintf(rep->error, sizeof rep->error, "中断"); ret = ESP_ERR_INVALID_STATE; break; }
+        const char *kana = song->text + song->phrase[p].text_off;
+        int32_t n_ids = 0;
+        const nonki_g2p_status gs = nonki_g2p(kana, strlen(kana), g_ids, NK_IDS_CAP, &n_ids, NULL);
+        if (gs != NONKI_G2P_OK) { snprintf(rep->error, sizeof rep->error, "句 %d: かなを記号にできない（%s）", p + 1, nonki_g2p_strerror(gs)); ret = ESP_FAIL; break; }
+        nonki_arena a;
+        nonki_arena_init(&a, g_arena, NONKI_ARENA_BYTES);
+        nonki_stream st;
+        g_pf_n = 0;
+        pf_arm(n_ids);                       // 文の情報の列は付けない（PC の試作と同じ。全部 0）
+        nk_sing_arm(w, song, p, &voice);
+        const int64_t t0 = esp_timer_get_time();
+        const nonki_status is = nonki_stream_init(&st, &g_w, &a, g_ids, n_ids, (float)NONKI_S_V);
+        if (is != NONKI_OK || w->status != 0) {
+            snprintf(rep->error, sizeof rep->error, "句 %d: init=%s 計画=%d（TTS のモーラ %d / 音 %d）", p + 1, nonki_strerror(is), w->status, w->n_mora, w->n);
+            ret = ESP_FAIL; nk_sing_disarm(); break;
+        }
+        const uint32_t init_us = (uint32_t)(esp_timer_get_time() - t0);
+        params_apply(&st, &vp);
+        const size_t cap = (size_t)st.n_frames * NONKI_HOP;
+        ph = heap_caps_malloc(cap * sizeof(int16_t), caps);
+        if (!ph) { snprintf(rep->error, sizeof rep->error, "句 %d: PCM %u B を確保できない", p + 1, (unsigned)(cap * 2)); ret = ESP_ERR_NO_MEM; nk_sing_disarm(); break; }
+        const long start = lroundf((w->u[0].t0 - (float)w->lead * (float)NONKI_HOP / (float)NONKI_SR) * (float)NONKI_SR);
+        const size_t floor0 = ready;         // ここより前は、前の句までで鳴らしてよいと伝えた（もう鳴らしているかもしれないので触らない）
+        const size_t lim = sing_ready_after(song, p, total);     // この句の合成だけでは、ここより先を鳴らしてよいとは言えない（次の句が重なる）
+        size_t np = 0, mixed = 0;
+        nk_sing_level_begin(w);
+        for (int fin = 0; !fin && ret == ESP_OK;) {
+            const float *chunk = NULL; int32_t n = 0;
+            const nonki_status s = nonki_stream_pull_ptr(&st, &chunk, &n);
+            if (s != NONKI_OK) { snprintf(rep->error, sizeof rep->error, "句 %d: pull=%s", p + 1, nonki_strerror(s)); ret = ESP_FAIL; break; }
+            if (n <= 0) fin = 1;
+            else for (size_t i = 0; i < (size_t)n * NONKI_HOP && np < cap; ++i) ph[np++] = nonki_f32_to_i16(chunk[i]);
+            if (fin) nk_sing_disarm();       // 外さないと、次のふつうの発話が歌の設定で走る
+            const size_t done = nk_sing_level_feed(w, hist, ph, np, fin);       // 音量の補正が済んだところまでを曲に足す
+            for (size_t i = mixed; i < done; ++i) {
+                const long j = start + (long)i;
+                if (j < (long)floor0 || (size_t)j >= total) continue;
+                const int v = (int)mix[j] + (int)ph[i];
+                mix[j] = (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
+            }
+            mixed = done;
+            long r = fin ? (long)lim : start + (long)done;
+            if (r > (long)lim) r = (long)lim;
+            if (r > (long)ready) { ready = (size_t)r; if (on_ready) on_ready(ready_ctx, mix, total, ready, start_at); }
+            if (!fin && should_abort && should_abort()) { snprintf(rep->error, sizeof rep->error, "中断"); ret = ESP_ERR_INVALID_STATE; }
+        }
+        nk_sing_disarm();
+        const uint32_t all_us = (uint32_t)(esp_timer_get_time() - t0);
+        if (ret == ESP_OK) {
+            const uint32_t audio_us = (uint32_t)((uint64_t)np * 1000000ull / NONKI_SR);
+            const uint32_t x1000 = audio_us ? (uint32_t)((uint64_t)all_us * 1000ull / audio_us) : 0;
+            if (x1000 > rep->worst_x1000) rep->worst_x1000 = x1000;
+            rep->synth_ms += all_us / 1000;
+            ESP_LOGI(TAG, "[SING] 句 %d/%d: 音 %d / ids %d / %d フレーム（%u ms）/ 合成 %u ms（init %u ms）/ 合成÷音 = %u.%03u",
+                     p + 1, song->n_phrases, w->n, (int)n_ids, (int)st.n_frames, (unsigned)(audio_us / 1000),
+                     (unsigned)(all_us / 1000), (unsigned)(init_us / 1000), (unsigned)(x1000 / 1000), (unsigned)(x1000 % 1000));
+        }
+        heap_caps_free(ph); ph = NULL;
+    }
+    if (ret == ESP_OK && rep->worst_x1000 >= 400 && rep->worst_x1000 <= 950) g_sing_ratio = (float)rep->worst_x1000 / 1000.0f;
+    nk_sing_disarm();
+    // 失敗しても、on_ready に渡した後なら返す（再生のタスクが読んでいるかもしれない。呼び出し側が再生を止めてから返す）
+    if (ret == ESP_OK || on_ready) { *pcm_out = mix; *n_out = total; mix = NULL; }
+done:
+    if (ph) heap_caps_free(ph);
+    if (hist) heap_caps_free(hist);
+    if (mix) heap_caps_free(mix);
+    if (song) heap_caps_free(song);
+    if (w) heap_caps_free(w);
     return ret;
 }

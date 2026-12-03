@@ -10,6 +10,7 @@ set(TTS_MAIN_DIR "${SANOTTS_DIR}/esp32/main")
 idf_component_register(
     SRCS
         "nk_tts.c"
+        "nk_sing.c"
         "${TTS_MAIN_DIR}/nonki_kanji.c"
         "${TTS_MAIN_DIR}/nonki_dict.c"
         "nk_model_copy.c"

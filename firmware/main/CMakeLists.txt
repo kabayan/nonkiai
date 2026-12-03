@@ -23,6 +23,7 @@ idf_component_register(
         "voice_player.cpp"
         "voice_listen.cpp"
         "voice_config.cpp"
+        "song_store.cpp"
         "app_stt32_layout.c"
     INCLUDE_DIRS "." "../third_party/Fusion"
     REQUIRES
@@ -40,6 +41,12 @@ idf_component_register(
         esp_driver_usb_serial_jtag
         mbedtls
         stt32
+    # DLS-258: 起動語の「歌って」で歌う、本体に入れる 3 曲（ID 0〜2 の順。NUL 終端のテキストとして埋め込み、song_store.cpp が
+    # _binary_<ファイル名の英数字以外を _ に替えたもの>_start で読む。出どころは firmware/data/songs/README.md）。
+    EMBED_TXTFILES
+        "../data/songs/S01_jingle_bells_ja.txt"
+        "../data/songs/S02_donguri_korokoro.txt"
+        "../data/songs/S03_haru_yo_koi.txt"
 )
 
 # Match FusionMath inline normalization in the public wrapper header.

@@ -27,8 +27,11 @@
 #include "device_weather.h"
 #include "direction_ir.h"
 #include "imu_sampler.h"
+#include "listen_intents.h"
 #include "model_writer.h"
 #include "servo_option.h"
+#include "song_core.h"
+#include "song_store.h"
 #include "wire_format.h"
 #include "voice_config.h"
 #include "nk_tts.h"
@@ -167,11 +170,13 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_UNLIKELY;
     }
 
-    uint8_t payload[128] = {0};
+    // 受け口は 160 B まで読む。歌の 1 行（[0x2D] + 150 B = 151 B）だけが 128 B を超えて通り、ほかの命令は今までどおり 128 B までで拒否する。
+    uint8_t payload[160] = {0};
     uint16_t len = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, payload, sizeof(payload), &len) != 0 || len < 1) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
+    if (len > 128 && payload[0] != NK_CTRL_SONG_ADD) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
 
     if (nk_model_writer_busy() && (payload[0] == NK_CTRL_BEEP || payload[0] == NK_CTRL_VOICE_SAY ||
         payload[0] == NK_CTRL_VOICE_TEST_QUANT || payload[0] == NK_CTRL_VOICE_SAY_WAV ||
@@ -528,6 +533,85 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             }
             ESP_LOGI(kTag, "CTRL voice k: %s", esp_err_to_name(err));
             return err == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+        }
+
+        // DLS-258: 歌（設定の画面の「歌」）。長さ違い・範囲外の番号は拒否して何も変えず、形が合うものは結果を STATUS [0xA2] で返す
+        // （成功も失敗も。reason は NK_SONG_*。BUSY は歌っている間・NVS を書けない間など）。
+        case NK_CTRL_SONG_CLEAR: {
+            if (len != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_clear(&result);
+            nk_ble_notify_song_result(NK_SONG_OP_CLEAR, result.reason, result.line, result.bytes, result.message);
+            return 0;
+        }
+
+        case NK_CTRL_SONG_ADD: {
+            // [0x2D][line 1..150 B]。行の中身（NUL・改行・上限）は nk_song_add が見る。
+            if (len < 2 || len - 1 > NK_SONG_LINE_MAX) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_add(&payload[1], len - 1, &result);
+            nk_ble_notify_song_result(NK_SONG_OP_ADD, result.reason, result.line, result.bytes, result.message);
+            return 0;
+        }
+
+        case NK_CTRL_SONG_TRY: {
+            if (len != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_try(&result);
+            nk_ble_notify_song_result(NK_SONG_OP_TRY, result.reason, result.line, result.bytes, result.message);
+            return 0;
+        }
+
+        case NK_CTRL_SONG_STOP: {
+            if (len != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_stop(&result);
+            nk_ble_notify_song_result(NK_SONG_OP_STOP, result.reason, result.line, result.bytes, result.message);
+            return 0;
+        }
+
+        case NK_CTRL_SONG_SAVE: {
+            if (len != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_save(&result);
+            nk_ble_notify_song_result(NK_SONG_OP_SAVE, result.reason, result.line, result.bytes, result.message);
+            if (result.reason == NK_SONG_OK) nk_ble_notify_song_list();      // 保存で一覧が変わる
+            return 0;
+        }
+
+        case NK_CTRL_SONG_LIST:
+            if (len != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_ble_notify_song_list();
+            return 0;
+
+        case NK_CTRL_SONG_DELETE: {
+            // [0x32][id 0..5]。範囲外の番号は拒否（空の番号・消してある本体の曲は受け付けて reason = NO_SUCH。歌える最後の 1 曲は reason = LAST_SONG）。
+            // 本体の曲（id 0..2）は「歌わない」印を保存し、足した曲（id 3..5）は NVS から消す。
+            if (len != 2 || payload[1] >= NK_SONG_ID_COUNT) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_delete(payload[1], &result);
+            nk_ble_notify_song_result(NK_SONG_OP_DELETE, result.reason, result.line, result.bytes, result.message);
+            if (result.reason == NK_SONG_OK) nk_ble_notify_song_list();      // 消して一覧が変わる
+            return 0;
+        }
+
+        case NK_CTRL_SONG_PLAY: {
+            // [0x33][id 0..5]。一覧の曲を選んで歌う（ためた曲は変えない）。範囲外の番号は拒否（空の番号・消してある本体の曲は reason = NO_SUCH）。
+            if (len != 2 || payload[1] >= NK_SONG_ID_COUNT) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_play(payload[1], &result);
+            nk_ble_notify_song_result(NK_SONG_OP_PLAY, result.reason, result.line, result.bytes, result.message);      // 一覧は変わらないので通知しない
+            return 0;
+        }
+
+        case NK_CTRL_SONG_RESTORE: {
+            // [0x34][id 0..5]。消してある本体の曲の印を外す。範囲外の番号は拒否（印の無い曲・足した曲は reason = NO_SUCH）。
+            if (len != 2 || payload[1] >= NK_SONG_ID_COUNT) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            nk_song_result_t result;
+            nk_song_restore(payload[1], &result);
+            nk_ble_notify_song_result(NK_SONG_OP_RESTORE, result.reason, result.line, result.bytes, result.message);
+            if (result.reason == NK_SONG_OK) nk_ble_notify_song_list();      // 戻して一覧が変わる
+            return 0;
         }
 
         default:
@@ -956,9 +1040,9 @@ void nk_ble_notify_listen_mode(void)
 void nk_ble_notify_intent(uint8_t event_id, uint32_t seq, uint8_t intent, uint8_t reason,
                           uint8_t raw1, uint8_t raw2, float score1, float score2)
 {
-    // 製品の意図は 0..16 のまま。stt32 の 18 番目（起動語 のんきちゃん）は製品の意図に写さないのでここに来ない（stt32 DLS-1082）。
-    if (reason > 3 || (reason == 0 ? intent > 16 : intent != 255)
-        || (raw1 > 16 && raw1 != 255) || (raw2 > 16 && raw2 != 255)) return;
+    if (reason > 3 || (reason == 0 ? intent >= NK_LISTEN_COUNT : intent != NK_LISTEN_NONE)
+        || (raw1 >= NK_LISTEN_COUNT && raw1 != NK_LISTEN_NONE)
+        || (raw2 >= NK_LISTEN_COUNT && raw2 != NK_LISTEN_NONE)) return;
     const auto per_mille = [](float score) -> uint16_t {
         if (!(score > 0.0f)) return 0; // Also handles NaN.
         if (score >= 1.0f) return 1000;
@@ -1021,6 +1105,35 @@ void nk_ble_notify_all_voice_configs(void)
         memcpy(&buf[3 + klen + 1], cfg->text, tlen + 1);
         notify_status(buf, 3 + klen + 1 + tlen + 1);
         vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// DLS-258: 歌の命令の結果。[0xA2][op][ok][reason][line:u16 LE][bytes:u16 LE][message NUL 終端]（9〜104 B。形は nk::song_encode_result）。
+void nk_ble_notify_song_result(uint8_t op, uint8_t reason, uint16_t line, uint16_t bytes, const char *message)
+{
+    uint8_t buf[9 + NK_SONG_MESSAGE_BYTES - 1];
+    const size_t n = nk::song_encode_result(buf, sizeof(buf), op, reason, line, bytes, message);
+    if (n != 0) notify_status(buf, n);
+}
+
+// DLS-258: 曲の一覧（本体の 3 曲と足した曲）。[0xA3][idx][total][id][flags][bytes:u16 LE][title NUL 終端] を 1 件ずつ（形は nk::song_encode_item。最長 55 B）。
+// 曲の置き場が使えないときは [0xA3][0][0] を 1 件。NK_STATUS_VOICE_CFG_ITEM と同じく、件の間は 10 ms あける（NimBLE の msys を使い切らない）。
+void nk_ble_notify_song_list(void)
+{
+    // 最大 6 件 ×（約 52 B）を、BLE のホストタスクのスタック（4 KB。最小の空きは数百 B）に置かず、静的な領域に置く。
+    // 呼ぶのは GATT の書き込みの処理（ctrl_access。NimBLE のホストタスクの 1 本）だけで、同時に 2 つは走らない。
+    static nk_song_info_t items[NK_SONG_ID_COUNT];
+    const size_t total = nk_song_list(items, NK_SONG_ID_COUNT);
+    uint8_t buf[8 + NK_SONG_TITLE_BYTES - 1];
+    if (total == 0) {
+        const size_t n = nk::song_encode_item(buf, sizeof(buf), 0, 0, 0, 0, 0, nullptr);
+        if (n != 0) notify_status(buf, n);
+        return;
+    }
+    for (size_t i = 0; i < total; ++i) {
+        const size_t n = nk::song_encode_item(buf, sizeof(buf), static_cast<uint8_t>(i), static_cast<uint8_t>(total), items[i].id, items[i].flags, items[i].bytes, items[i].title);
+        if (n != 0) notify_status(buf, n);
+        if (i + 1 < total) vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 

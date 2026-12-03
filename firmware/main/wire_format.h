@@ -11,6 +11,13 @@
 
 #define NK_WIRE_VERSION 1
 
+// C でも、厳密な C++（-std=c++17。ホストの試験が使う）でも使える静的な検査（歌の置き場 song_store.h が、この定数を使うために include する）。
+#ifdef __cplusplus
+#define NK_WIRE_STATIC_ASSERT(cond, message) static_assert(cond, message)
+#else
+#define NK_WIRE_STATIC_ASSERT(cond, message) _Static_assert(cond, message)
+#endif
+
 // パケット = ヘッダ 11B + サンプル 18B × n。
 // notif 実績の MTU 247 (payload 244B) で n = (244 - 11) / 18 = 12。
 #define NK_SAMPLE_BYTES 18
@@ -75,6 +82,27 @@ enum {
     // その寄せは最後まで行って止まる）、NVS `servo_blink` に保存して再起動後も使う（既定は有効 = 今までの動き）。往復・65° への寄せ・角度の試し（0x2A）は変えない。
     // サーボの有効・無効（0x29）や外付け IR（ir_pin=1）とは独立（排他は無関係。サーボが無効でも変えられ、GPIO2 には何も出さない）。長さ違い・0/1 以外は拒否して何も変えない。
     NK_CTRL_SERVO_BLINK      = 0x2B, // [0x2B][enabled:u8 0/1], exactly 2B
+    // DLS-258: 歌（設定の画面 webui/settings.html の「歌」）。曲は本体の「ためる場所」（NK_SONG_MAX_BYTES = 1,536 B まで。起動語の「歌って」が使う歌の領域とは別）に 1 行ずつ足し、
+    // 試しに歌う・本体に保存する。形が合う命令（長さ・番号が範囲内）は、成功も失敗も STATUS [0xA2] で結果を返す（op・成功・理由・読めなかった行・ためた大きさ）。
+    // 形が合わない命令（長さ違い・範囲外の番号）は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN で拒否して何も変えない（結果も出さない）。
+    // 画面は、書き込みが済んだ（応答つきの書き込み）後、同じ op の結果を待つ。
+    // 歌っている間は CLEAR / ADD / SAVE / DELETE / RESTORE / PLAY を断る（reason = BUSY）。SAVE / DELETE / RESTORE は NVS（フラッシュ）を書くので、発話中・モデル書き込み中も断る（NK_CTRL_VOICE_F0K と同じ）。
+    // 曲の番号 id（一覧 [0xA3]・DELETE・RESTORE・PLAY が同じ番号で曲を指す）: 0〜2 = 本体に入っている 3 曲（アプリの中の読み取り専用のデータ）、3〜5 = 足した曲の番号 1〜3（NVS）。足した曲を消しても番号は詰めない。
+    NK_CTRL_SONG_CLEAR       = 0x2C, // [0x2C], exactly 1B。ためた曲を空にする
+    NK_CTRL_SONG_ADD         = 0x2D, // [0x2D][line:UTF-8 1..150B], 2..151B。ためた曲に 1 行足す（改行・NUL は入れない。足すたびに行は 1 つ増え、行ごとに 1 B の改行を数える）
+    NK_CTRL_SONG_TRY         = 0x2E, // [0x2E], exactly 1B。ためた曲を端末の解析器で確かめ、読めれば今の声で歌い出す（保存しない。歌の停止は画面ボタンか [0x2F]）
+    NK_CTRL_SONG_STOP        = 0x2F, // [0x2F], exactly 1B。歌っていれば止める（reason = NOT_SINGING: 歌っていなかった）
+    NK_CTRL_SONG_SAVE        = 0x30, // [0x30], exactly 1B。ためた曲を確かめ、読めれば NVS（名前空間 nk_songs）の空いている番号（id 3〜5）へ保存する。保存したらためた曲は空になる
+    NK_CTRL_SONG_LIST        = 0x31, // [0x31], exactly 1B。曲の一覧（本体の 3 曲と足した曲）を STATUS [0xA3] で 1 件ずつ通知する（結果 [0xA2] は出さない）
+    // 消す。id 0〜2（本体の曲）は、曲そのものは消さず「歌わない」印を NVS（名前空間 nk_songs、キー preset_off）に保存する（印を付けた曲は「歌って」の候補から外れ、選んで歌わせることもできない。
+    // 前に歌った曲だったら忘れる）。id 3〜5（足した曲）は NVS から消す。歌える曲（印の無い本体の曲 ＋ 歌える足した曲）が 1 曲だけのとき、その曲は消せない（reason = LAST_SONG）。
+    // 消す対象が無いとき（足した曲の番号が空・本体の曲に印が付いている）は reason = NO_SUCH。範囲外の id（6 以上）は拒否
+    NK_CTRL_SONG_DELETE      = 0x32, // [0x32][id:u8 0..5], exactly 2B
+    // 一覧の曲を選んで歌わせる（ためた曲は変えない。歌い出した後の止め方・歌っている間の扱いは TRY と同じ）。本体の曲に印が付いている・足した曲が空のときは reason = NO_SUCH、
+    // 足した曲が読めないとき（起動時に解析器で読めなかった曲）は reason = BAD_SONG。歌い出したら、その曲を「前に歌った曲」として覚える（次の「歌って」は同じ曲を選ばない）
+    NK_CTRL_SONG_PLAY        = 0x33, // [0x33][id:u8 0..5], exactly 2B
+    // 印を外す（本体の曲だけ。「歌って」の候補に戻る）。印の無い曲・足した曲の id は reason = NO_SUCH
+    NK_CTRL_SONG_RESTORE     = 0x34, // [0x34][id:u8 0..5], exactly 2B
 };
 
 // STATUS characteristic (notify) のオペコード
@@ -96,7 +124,7 @@ enum {
     // DLS-136: 14B, fits the default ATT payload. Labels follow word23_intents.json.
     // [0x8A][event:u8][seq:u32 LE][intent:u8][reason:u8][raw1:u8][raw2:u8]
     // [score1:u16 LE per mille][score2:u16 LE per mille]
-    // intent: 0..16, 255=not accepted; reason: 0=accepted, 1=silence, 2=confidence, 3=failure.
+    // intent: 0..17, 255=not accepted; reason: 0=accepted, 1=silence, 2=confidence, 3=failure.
     // stt32: raw1=accepted product id (else 255), raw2=255 (unavailable).
     NK_STATUS_INTENT        = 0x8A,
     // P5-4: 音声設定通知
@@ -132,6 +160,49 @@ enum {
     // DLS-254: [0xA1][enabled:u8 0/1], 2B。瞬きに合わせて動く設定（CTRL 0x2B）の今の値。変更後と STATUS 購読開始時、CFG_LOAD / NAME_LOAD の後（0xA0 の次）に通知する。
     // 保存に失敗して元の値に戻したときも、その値を返す。
     NK_STATUS_SERVO_BLINK    = 0xA1,
+    // DLS-258: 歌の命令の結果。[0xA2][op:u8][ok:u8 0/1][reason:u8][line:u16 LE][bytes:u16 LE][message:UTF-8 NUL 終端]
+    //   op = NK_SONG_OP_*、reason = NK_SONG_OK（成功のとき）か NK_SONG_ERR_*。line = 読めなかった行（1 起点。ためた曲の中の行。特定できない・該当しないときは 0）、
+    //   bytes = 命令の後のためた曲の大きさ（改行を含む B）、message = 端末の解析器が返す理由（BAD_SONG のときだけ。ほかは空 = NUL だけ）。
+    //   9 B（message が空）〜 104 B（message は NUL を含めて NK_SONG_MESSAGE_BYTES = 96 B まで）。MTU - 3 を超える通知は NimBLE が黙って切り詰める
+    //   （最大 104 B は MTU 107 以上で全体が届く）。NUL の無い通知は切り詰められたもので、画面は message を捨てて先頭の 8 B（op〜bytes）だけを使う。
+    NK_STATUS_SONG_RESULT    = 0xA2,
+    // DLS-258: 曲の一覧の 1 件。[0xA3][idx:u8][total:u8][id:u8 0..5][flags:u8][bytes:u16 LE][title:UTF-8 NUL 終端]
+    //   total = 一覧の曲の数（本体の 3 曲は必ず載るので 3〜6）、idx = 0 起点の通し番号（id の昇順 = 本体の曲、足した曲の順）、id = 曲の番号（消す・戻す・歌うの命令が同じ番号で指す）、
+    //   flags = NK_SONG_ITEM_*（bit0 = 消してある本体の曲、bit1 = 読めない足した曲）、bytes = 曲の大きさ（本体の曲はアプリに入っているテキストの大きさ）、title = title= の値（無ければ空）。
+    //   1 件ずつ、NK_STATUS_VOICE_CFG_ITEM と同じ形で届く（8〜55 B。MTU - 3 を超える通知は NimBLE が黙って切り詰める）。曲の置き場が使えないときは [0xA3][0][0] の 3 B だけ。
+    NK_STATUS_SONG_ITEM      = 0xA3,
+};
+
+// DLS-258: 歌の命令の op（STATUS [0xA2] の op）と理由。追加した曲の上限は端末の NVS と画面の双方で同じ値を使う。
+#define NK_SONG_MAX_BYTES 1536       // 1 曲の大きさの上限（改行を含む B）。保存した曲と、ためる場所の上限
+#define NK_SONG_LINE_MAX 150         // CTRL [0x2D] の 1 行の上限（B。sing32 の send_song.py の LINE_MAX と同じ）
+#define NK_SONG_MAX_ADDED 3          // 保存できる曲の数（本体に入っている 3 曲とは別）
+#define NK_SONG_PRESET_COUNT 3       // 本体に入っている曲の数（id 0〜2）
+#define NK_SONG_ID_COUNT 6           // 曲の番号の数（本体の曲 + 足した曲の上限。id は 0〜5）。一覧の最大件数
+#define NK_SONG_MESSAGE_BYTES 96     // 結果の message（NUL を含む）
+#define NK_SONG_TITLE_BYTES 48       // 一覧の title（NUL を含む）
+enum {
+    NK_SONG_OP_CLEAR = 1, NK_SONG_OP_ADD = 2, NK_SONG_OP_TRY = 3,
+    NK_SONG_OP_STOP = 4, NK_SONG_OP_SAVE = 5, NK_SONG_OP_DELETE = 6,
+    NK_SONG_OP_PLAY = 7, NK_SONG_OP_RESTORE = 8,
+};
+enum {
+    NK_SONG_OK = 0,
+    NK_SONG_ERR_BUSY = 1,         // 歌っている・話している・聞き取り中・モデル書き込み中などで、今はできない
+    NK_SONG_ERR_TOO_BIG = 2,      // 1 曲 NK_SONG_MAX_BYTES を超える（足さない。ためた曲はそのまま）
+    NK_SONG_ERR_BAD_SONG = 3,     // 曲として読めない（line = 読めなかった行、message = 理由）。行に NUL・改行が入っているときも。PLAY では、足した曲が読めない（line = 0）
+    NK_SONG_ERR_FULL = 4,         // 保存した曲がもう NK_SONG_MAX_ADDED 曲ある
+    NK_SONG_ERR_NO_SUCH = 5,      // その番号の曲に、その命令を受けられる状態が無い（足した曲の番号が空・本体の曲が消してある〔PLAY・DELETE〕・消していない〔RESTORE〕）
+    NK_SONG_ERR_EMPTY = 6,        // ためた曲が空
+    NK_SONG_ERR_STORAGE = 7,      // NVS を読み書きできない（空きが足りないときも）
+    NK_SONG_ERR_NOT_SINGING = 8,  // 止めるとき歌っていなかった
+    NK_SONG_ERR_START = 9,        // 歌い出せない（声が使えない・命令の待ち行列がいっぱい）
+    NK_SONG_ERR_LAST_SONG = 10,   // 消そうとした曲が、歌える最後の 1 曲（消すと「歌って」で歌う曲が無くなる）
+};
+// 一覧 [0xA3] の flags
+enum {
+    NK_SONG_ITEM_DELETED = 0x01,     // 消してある本体の曲（「歌わない」印がある。「歌って」の候補にならない・選んで歌えない。戻せる）
+    NK_SONG_ITEM_UNREADABLE = 0x02,  // 読めない足した曲（起動時に解析器で読めなかった。「歌って」の候補にならない・選んで歌えない。消せる）
 };
 
 enum {
@@ -199,7 +270,7 @@ typedef struct __attribute__((packed)) {
     int16_t mx, my, mz;  // mag   ADC (BMM150、30Hz 更新の最新値ラッチ)
 } nk_sample_t;
 
-_Static_assert(sizeof(nk_sample_t) == NK_SAMPLE_BYTES, "nk_sample_t must be 18 bytes");
+NK_WIRE_STATIC_ASSERT(sizeof(nk_sample_t) == NK_SAMPLE_BYTES, "nk_sample_t must be 18 bytes");
 
 typedef struct __attribute__((packed)) {
     uint32_t seq_start;  // 先頭サンプルの通し番号
@@ -208,4 +279,4 @@ typedef struct __attribute__((packed)) {
     uint8_t  n;          // 本パケットのサンプル数
 } nk_pkt_header_t;
 
-_Static_assert(sizeof(nk_pkt_header_t) == NK_PKT_HEADER_BYTES, "nk_pkt_header_t must be 11 bytes");
+NK_WIRE_STATIC_ASSERT(sizeof(nk_pkt_header_t) == NK_PKT_HEADER_BYTES, "nk_pkt_header_t must be 11 bytes");

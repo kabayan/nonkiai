@@ -23,6 +23,7 @@
 #include "listen_messages.h"
 #include "direction_ir_policy.h"
 #include "voice_config.h"
+#include "song_store.h"
 #include "voice_player.h"
 #include "task_stack_sizes.h"
 
@@ -482,10 +483,20 @@ static void listen_task(void *)
     // the accepted product id as raw1 and leave raw2 unavailable.
     nk_ble_notify_intent(s_event, s_seq, intent, reason, intent, 255, result.semantic_score, 0);
     bool accepted = false;
-    const bool silent = reply_built && configured && !reply[0];
+    bool silent = reply_built && !reply[0] && (configured || intent == NK_LISTEN_SING);
     if (speaker_ok && silent) {
         voice_player_listen_release();
         accepted = true;
+        if (intent == NK_LISTEN_SING) {
+            // DLS-258: 「歌って」は、本体の 3 曲と保存した曲から前と違う 1 曲を選んで歌う。相づち・曲名・「3、2、1。」は歌う側（do_sing）が話すので、ここでは返事を話さない。
+            // 歌う命令は、聞き取りの持ち主を手放した後でないと受け付けられない。state を最後に決める（この下の store）ので、待受はその間に割り込まない。
+            // 歌い出せなかったとき（声が使えない・歌っている最中・曲を読めない）は、ほかの聞き取りの失敗と同じ「もう一回、お話して」を話す（持ち主は手放し済みなので、持ち主を取り直さない通常の返事）。
+            if (!nk_song_sing_random()) {
+                std::snprintf(reply, sizeof(reply), "%s", kListenRetry);
+                accepted = voice_player_say_tracked(reply, true);
+                silent = false;
+            }
+        }
     } else if (speaker_ok) accepted = voice_player_listen_reply(reply);
     else if (s_ready.load()) voice_player_listen_release();
     nk_ble_notify_motion_speech(s_event, s_seq, reply, accepted);

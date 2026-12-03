@@ -18,7 +18,7 @@
     "0x8000": "partition-table.bin",
     "0x188000": "../data/sanotts/v5/female2pf-v5-int8.bin",
     "0x322000": "../data/sanotts/k1_dict_4mb.bin",
-    "0x602000": "../data/stt32/weights_partition.bin"
+    "0x602000": "../data/stt32/sing/weights_partition.bin"
   },
   "bootloader": {
     "offset": "0x0",
@@ -47,7 +47,7 @@
   },
   "stt32w": {
     "offset": "0x602000",
-    "file": "../data/stt32/weights_partition.bin",
+    "file": "../data/stt32/sing/weights_partition.bin",
     "encrypted": "false"
   },
   "extra_esptool_args": {

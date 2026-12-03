@@ -1,18 +1,18 @@
 {
-  "sourceCommit": "13b93f4f2511aff2d35f72e1607cb053eeb59ba9",
+  "sourceCommit": "9b574cbe5144e4898f138b46f5a5c70612e2a789",
   "sourceDirty": false,
   "files": [
     {
       "name": "bootloader.bin",
       "address": "0x0",
       "bytes": 22368,
-      "sha256": "2bc5166652452ee7da04656b594979cc05805944fe75edeba5d3db92b54a2d46"
+      "sha256": "5102a2f0840be44a4bfbcf08689422dc67d20ec30c056a1cb73e05334aef0c1b"
     },
     {
       "name": "nonkiact2_sampler.bin",
       "address": "0x10000",
-      "bytes": 1416160,
-      "sha256": "725fd65691d67e7af55fa1ea379aed972183b6b95ac1acc072f343163928f7db"
+      "bytes": 1456640,
+      "sha256": "f50e3315d8acdb022e91ff2475296f95a40a3273d42712a90e662173691f4531"
     },
     {
       "name": "partition-table.bin",
@@ -33,10 +33,10 @@
       "sha256": "b7bb311bd99d5a67e24ccd4c40e927f8bf4e13dc79ed786c7b67c865f6dc73ac"
     },
     {
-      "name": "../data/stt32/weights_partition.bin",
+      "name": "../data/stt32/sing/weights_partition.bin",
       "address": "0x602000",
-      "bytes": 1649344,
-      "sha256": "d0a9ceaabbbe2387171fe0d12b1890e6e362d50a5047319c9d2c69e072374255"
+      "bytes": 1650624,
+      "sha256": "439d14d44bba33abd933274eba82cc92332e7aceb51a7f11957fe2d0664aa9f6"
     }
   ]
 }
