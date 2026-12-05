@@ -178,9 +178,9 @@ static void log_stack_lines(bool force)
         {"nk_serial", nk::kSerialSayStackBytes, UINT32_MAX},
         {"boot_speech", nk::kBootSpeechStackBytes, UINT32_MAX},
         {"nk_shadow", nk::kShadowStackBytes, UINT32_MAX},
-        {"stt32_pump", nk::kStt32PumpStackBytes, UINT32_MAX},
-        {"stt32_infer", nk::kStt32InferStackBytes, UINT32_MAX},
-        {"stt32_wh_w1", nk::kStt32WorkerStackBytes, UINT32_MAX},
+        {"nonkikws_pump", nk::kStt32PumpStackBytes, UINT32_MAX},
+        {"nonkikws_infer", nk::kStt32InferStackBytes, UINT32_MAX},
+        {"nonkikws_wh_w1", nk::kStt32WorkerStackBytes, UINT32_MAX},
         {"nimble_host", CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE, UINT32_MAX},
     };
     constexpr size_t kTaskCount = sizeof(tasks) / sizeof(tasks[0]);

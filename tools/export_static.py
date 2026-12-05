@@ -131,14 +131,28 @@ def hex32(value):
 
 def strict_problems(files):
     """公開サイト用の検査（--strict）。起動語の一覧（api/wake.json）に、選べない項（配れない理由 problem がある）か、配るアプリ（api/app.bin。firmware/prebuilt）と
-    組にならない項（appPairs が真でない。目印 NKSTT32L が無い・値が違う）があれば、その理由の並びを返す。公開サイトは、選べない項を出さず、
-    配るアプリと一緒に書ける起動語だけを出す（本体の中継サーバのように、理由つきで選べない項を並べない。DLS-260）。"""
+    組にならない項（appPairs が真でない。量子化の表の目印 NKSTT32L が無い・値が違う、または WKH3 を読める目印 NKSTT32WKH3 が無い）があれば、その理由の並びを返す。
+    WKH2 までしか読めない前のアプリは NKSTT32L を同じ値で持つので、NKSTT32L の値だけでは組と言えない（DLS-268）。
+    公開サイトは、選べない項を出さず、配るアプリと一緒に書ける起動語だけを出す（本体の中継サーバのように、理由つきで選べない項を並べない。DLS-260）。"""
     wake = json.loads(files["api/wake.json"])
     problems = []
+    formats = wake.get("appWakeFormats")
+    var_nc = wake.get("appWakeVarNc")
     for model in wake["models"]:
         label = f"起動語 {model['id']}（{model['name']}）"
         if model["problem"]:
             problems.append(f"{label}は選べません：{model['problem']}")
+        elif not isinstance(formats, list) or relay.WAKE_WRITE_FORMAT not in formats:      # 中継サーバの appPairs だけを信じず、アプリが WKH3 を読める目印も照らす
+            problems.append(f"{label}は、配るアプリ（firmware/prebuilt）が {relay.WAKE_WRITE_FORMAT} の重みを読める目印 NKSTT32{relay.WAKE_WRITE_FORMAT} を持たないので、一緒に書けません"
+                            f"（{'アプリを読めません' if formats is None else '目印がありません。WKH2 までしか読めない前のアプリです'}。量子化の表の目印 NKSTT32L が同じ値でも、"
+                            f"{relay.WAKE_WRITE_FORMAT} の重みは開かれず、聞き取りが始まりません）。既定のビルドで firmware/prebuilt を作り直してください（tools/make_prebuilt.py）")
+        elif isinstance(var_nc, dict):
+            model_nc = model.get("nc", wake.get("nc"))
+            expected = relay.calc_wake_layout(model_nc, var_nc.get("encoderVersion")) if isinstance(model_nc, int) else None
+            if (not model["appPairs"] or expected is None or expected["layoutId"] != model["layoutId"]
+                    or not (var_nc.get("minNc", 99) <= model_nc <= var_nc.get("maxNc", 0))):
+                problems.append(f"{label}（NC {model_nc}・layout_id {hex32(model['layoutId'])}）が、配るアプリの可変 intent 数対応の目印 NKSTT32V と合いません。"
+                                "一緒に書けません。既定のビルドで firmware/prebuilt を作り直してください（tools/make_prebuilt.py）")
         elif not model["appPairs"] or wake["appLayoutId"] is None or wake["appLayoutId"] != model["layoutId"]:      # 中継サーバの appPairs だけを信じず、layout_id も照らす
             problems.append(f"{label}の layout_id {hex32(model['layoutId'])} が、配るアプリ（firmware/prebuilt）の目印 NKSTT32L {hex32(wake['appLayoutId'])} と合いません。"
                             "一緒に書けません。既定のビルドで firmware/prebuilt を作り直してください（tools/make_prebuilt.py）")

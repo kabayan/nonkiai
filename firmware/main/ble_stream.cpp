@@ -38,7 +38,7 @@
 #include "voice_player.h"
 
 static const char *const kTag = "nk-ble";
-static const char *const kDeviceName = "nonkiact2";
+static const char *const kDeviceName = "nonkiai";
 
 // BLE_UUID128_INIT は canonical 表記の逆順 (little-endian) でバイトを取る。
 // canonical: a1b2000X-5d3f-4e8a-9c21-7f6e5d4c3b2a
@@ -1108,6 +1108,47 @@ void nk_ble_notify_all_voice_configs(void)
     }
 }
 
+// 一覧のように続けて出す通知用（notify_status は送り損ねを黙って捨てる。画面は一覧が全部そろうまで確定しないので、1 件落ちると止まる）。
+// mbuf が取れない、または NimBLE が「メモリ不足」などの一時的な理由で断ったときは、5 ms 待って送り直す（待ちの合計は 100 ms まで）。
+// 戻り値: true = 送れた / false = 送れなかった（接続・購読が無い、一時的でない理由で断られた、100 ms 待っても送れなかった）。
+// 接続・購読が無いときと、切れて ENOTCONN になったときは notify_status と同じく黙る。ほかは WARN に rc（-1 = mbuf を確保できなかった）と msys の空きを残す。
+// ble_gatts_notify_custom は om を成否にかかわらず引き取る（失敗でも NimBLE が解放する。ble_gattc.c / ble_gatt.h の「consumes the supplied mbuf regardless of the outcome」）。
+// なので失敗した om は触らず、送り直しは om を取り直して行う（二重解放にもリークにもならない）。
+// vTaskDelay で待つので、NimBLE のホストタスクの GATT 書き込みの処理から呼ばれる曲の一覧（nk_ble_notify_song_list）だけが使う。
+// 声の設定の一覧（nk_ble_notify_all_voice_configs）は使わない: 画面は発話設定を取り直す手段を持たず、途中で打ち切ると残りが全部落ちて悪化する。今までどおり notify_status で、待たずに最後まで出す。
+// ほかの notify_status の呼び出し元（タイマー・別タスク）も変えない。
+// 限界: ホストタスクの中で待つ間は、コントローラーが返す送信枠（Number of Completed Packets。NimBLE はホストタスクで処理する）も、続けて届いた書き込みも進まない。
+// なので、枠を使い切って mbuf が尽きた失敗は待っても直らない（WARN に残り、続きは送らず、画面が頼み直す）。待って直るのは、ほかのタスクが握る mbuf の一時的な不足など。
+static bool notify_status_retry(const uint8_t *data, size_t len)
+{
+    constexpr int kNoMbuf = -1;           // rc の代わりに残す印: ble_hs_mbuf_from_flat が NULL（msys 枯渇）
+    constexpr unsigned kWaitMs = 5;       // 1 回の待ち
+    constexpr unsigned kWaitMaxMs = 100;  // 待ちの合計の上限
+    unsigned waited_ms = 0;
+    int first_rc = 0;
+    for (;;) {
+        if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || s_status_handle == 0 || !s_status_subscribed) {
+            return false;
+        }
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
+        const int rc = om != NULL ? ble_gatts_notify_custom(s_conn_handle, s_status_handle, om) : kNoMbuf;
+        if (rc == 0) {
+            if (waited_ms != 0) ESP_LOGI(kTag, "通知を送り直して届けた: 最初の結果=%d、待ち %u ms", first_rc, waited_ms);
+            return true;
+        }
+        if (first_rc == 0) first_rc = rc;
+        const bool temporary = rc == kNoMbuf || rc == BLE_HS_ENOMEM || rc == BLE_HS_EAGAIN || rc == BLE_HS_EBUSY || rc == BLE_HS_ENOMEM_EVT;
+        if (!temporary || waited_ms >= kWaitMaxMs) {
+            if (rc != BLE_HS_ENOTCONN) {
+                ESP_LOGW(kTag, "通知を送れなかった: 結果=%d（-1 は mbuf を確保できなかった）、待ち %u ms、msys の空き（2 プールの合計）=%d", rc, waited_ms, os_msys_num_free());
+            }
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(kWaitMs));
+        waited_ms += kWaitMs;
+    }
+}
+
 // DLS-258: 歌の命令の結果。[0xA2][op][ok][reason][line:u16 LE][bytes:u16 LE][message NUL 終端]（9〜104 B。形は nk::song_encode_result）。
 void nk_ble_notify_song_result(uint8_t op, uint8_t reason, uint16_t line, uint16_t bytes, const char *message)
 {
@@ -1118,6 +1159,7 @@ void nk_ble_notify_song_result(uint8_t op, uint8_t reason, uint16_t line, uint16
 
 // DLS-258: 曲の一覧（本体の 3 曲と足した曲）。[0xA3][idx][total][id][flags][bytes:u16 LE][title NUL 終端] を 1 件ずつ（形は nk::song_encode_item。最長 55 B）。
 // 曲の置き場が使えないときは [0xA3][0][0] を 1 件。NK_STATUS_VOICE_CFG_ITEM と同じく、件の間は 10 ms あける（NimBLE の msys を使い切らない）。
+// 画面は全件そろうまで一覧を確定しないので、notify_status_retry で送る（送り損ねたら少し待って送り直す）。それでも送れなければ続きは送らない（画面が頼み直す）。
 void nk_ble_notify_song_list(void)
 {
     // 最大 6 件 ×（約 52 B）を、BLE のホストタスクのスタック（4 KB。最小の空きは数百 B）に置かず、静的な領域に置く。
@@ -1127,12 +1169,12 @@ void nk_ble_notify_song_list(void)
     uint8_t buf[8 + NK_SONG_TITLE_BYTES - 1];
     if (total == 0) {
         const size_t n = nk::song_encode_item(buf, sizeof(buf), 0, 0, 0, 0, 0, nullptr);
-        if (n != 0) notify_status(buf, n);
+        if (n != 0) notify_status_retry(buf, n);
         return;
     }
     for (size_t i = 0; i < total; ++i) {
         const size_t n = nk::song_encode_item(buf, sizeof(buf), static_cast<uint8_t>(i), static_cast<uint8_t>(total), items[i].id, items[i].flags, items[i].bytes, items[i].title);
-        if (n != 0) notify_status(buf, n);
+        if (n != 0 && !notify_status_retry(buf, n)) return;      // 送り直しても送れない（または接続・購読が無い）: 続きも送れないので、ここで止める
         if (i + 1 < total) vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

@@ -38,6 +38,7 @@
 #define NONKI_EXC_TAB
 #endif
 #include "exc_sin_table.h"
+#endif
 
 /* sing32 の試作: 歌わせるための測定用の入口（patch_core.py） */
 const int32_t *nonki_sing_d = NULL;
@@ -46,7 +47,6 @@ const unsigned char *nonki_sing_voiced = NULL;
 int32_t nonki_sing_pos_hold = 0, nonki_sing_pos_lo = 0;
 void (*nonki_sing_plan_cb)(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d_hat) = NULL; void *nonki_sing_plan_ctx = NULL;
 float *nonki_sing_f0_dump = NULL; unsigned char *nonki_sing_v_dump = NULL; int32_t nonki_sing_dump_n = 0;
-#endif
 
 #include <math.h>
 #include <string.h>

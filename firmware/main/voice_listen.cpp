@@ -12,7 +12,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "stt32.h"
+#include "nonkikws.h"
+#include "nonkikws_wakehubert.h"
 
 #include "audio_cue.h"
 #include "ble_stream.h"
@@ -62,7 +63,7 @@ std::atomic<uint32_t> s_wake_infers{0}, s_wake_busy_max_us{0};
 QueueHandle_t s_results = nullptr;
 int8_t s_previous_ir_request[4] = {-1, -1, -1, -1};
 int8_t s_previous_greeting[2] = {-1, -1};
-int8_t s_previous_conversation[2][4] = {{-1, -1, -1, -1}, {-1, -1, -1, -1}};
+int8_t s_previous_conversation[2][5] = {{-1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1}};
 uint8_t s_event;
 uint32_t s_seq;
 bool s_capture_dump;
@@ -189,7 +190,7 @@ static esp_err_t flush_pcm(void *)
     return ESP_OK;
 }
 
-static void on_result(void *, const stt32_result_t *result)
+static void on_result(void *, const nonkikws_result_t *result)
 {
     // Contract §8: value copy only; playback and lifecycle calls stay in nk_listen.
     if (xQueueSend(s_results, result, 0) != pdTRUE) s_result_overflow.store(true);
@@ -250,14 +251,14 @@ static void listen_task(void *)
     };
     // 認識モードは 1 回だけ読む。受け付ける集合・返事の選び方・IR の持ち越しに同じ値を使い、聞き取り中の切り替えで食い違わせない。
     const uint8_t mode = nk_voice_config_get_listen_mode();
-    stt32_result_t result{};
-    result.semantic_id = STT32_SEMANTIC_ID_INVALID;
-    result.expression_id = STT32_EXPRESSION_ID_INVALID;
+    nonkikws_result_t result{};
+    result.semantic_id = NONKIKWS_SEMANTIC_ID_INVALID;
+    result.expression_id = NONKIKWS_EXPRESSION_ID_INVALID;
     uint32_t session = 0;
     bool have_result = false, mic_touched = false, speaker_ok = true;
     const char *failure = "";
     // Every cue/reply is a voice transaction, even when ONE_UTTERANCE auto-stopped.
-    bool stopped = stt32_listen_stop(kStopTimeoutMs) == ESP_OK;
+    bool stopped = nonkikws_listen_stop(kStopTimeoutMs) == ESP_OK;
     if (!stopped) {
         failure = "stop-before-cue";
     } else if (!nk_imu_wait_idle(100)) {
@@ -293,15 +294,15 @@ static void listen_task(void *)
             mic_ready = esp_timer_get_time();
             s_sampling.store(true);
             nk_imu_resume(); // steady-state capture uses I2S only
-            stt32_listen_options_t options{};
-            options.mode = STT32_LISTEN_ONE_UTTERANCE;
+            nonkikws_listen_options_t options{};
+            options.mode = NONKIKWS_LISTEN_ONE_UTTERANCE;
             options.end_hold_ms = kListenEndHoldMs;
             options.end_margin_db = kListenEndMarginDb;
-            // 集合外は stt32 が REJECTED（OUT_OF_SET / LOW_SCORE）で返す。確率は集合の中で割り戻さない。
+            // 集合外は nonkikws が REJECTED（OUT_OF_SET / LOW_SCORE）で返す。確率は集合の中で割り戻さない。
             options.intent_mask = nk_listen_mode_mask(mode);
-            options.accept_rule = mode == NK_LISTEN_MODE_TOY ? STT32_ACCEPT_TOP1_IN_SET : STT32_ACCEPT_SET_MAX_SCORE;
+            options.accept_rule = mode == NK_LISTEN_MODE_TOY ? NONKIKWS_ACCEPT_TOP1_IN_SET : NONKIKWS_ACCEPT_SET_MAX_SCORE;
             options.set_min_score = kListenPlushMinScore;
-            if (stt32_listen_start(&options, &session) != ESP_OK) {
+            if (nonkikws_listen_start(&options, &session) != ESP_OK) {
                 failure = "listen-start";
             } else {
                 listen_start = esp_timer_get_time();
@@ -319,15 +320,15 @@ static void listen_task(void *)
                     : s_result_overflow.load() ? "result-queue" : "result-timeout";
             }
         }
-        stopped = stt32_listen_stop(kStopTimeoutMs) == ESP_OK;
+        stopped = nonkikws_listen_stop(kStopTimeoutMs) == ESP_OK;
         stop_done = esp_timer_get_time();
         if (!stopped) failure = "stop-before-reply";
     }
 
     // 集合外（OUT_OF_SET / SET_MAX_SCORE の LOW_SCORE）は弾いて何もしない: 終了音も返事も IR も出さない（stt32 DLS-1082）。他の不受理は今までどおり。
-    const bool out_of_set = have_result && result.decision == STT32_REJECTED
-                         && (result.reject_reason == STT32_REJECT_OUT_OF_SET
-                             || result.reject_reason == STT32_REJECT_LOW_SCORE);
+    const bool out_of_set = have_result && result.decision == NONKIKWS_REJECTED
+                         && (result.reject_reason == NONKIKWS_REJECT_OUT_OF_SET
+                             || result.reject_reason == NONKIKWS_REJECT_LOW_SCORE);
     s_sampling.store(false);
     nk_imu_suspend();
     // If stop fails, retain audio ownership until reboot: another producer
@@ -357,12 +358,12 @@ static void listen_task(void *)
     // Resume before handing the reply to nk_voice, which owns its own pause.
     nk_imu_resume();
 
-    const auto intent = have_result && (result.decision == STT32_SEMANTIC_ONLY
-                                       || result.decision == STT32_EXPRESSION_CONFIRMED)
+    const auto intent = have_result && (result.decision == NONKIKWS_SEMANTIC_ONLY
+                                       || result.decision == NONKIKWS_EXPRESSION_CONFIRMED)
                       ? nk_listen_intent_from_semantic(result.semantic_id) : NK_LISTEN_NONE;
     const uint8_t reason = intent != NK_LISTEN_NONE ? 0 : !have_result ? 3
-        : result.decision != STT32_REJECTED || result.reject_reason == STT32_REJECT_INFERENCE_ERROR ? 3
-        : result.reject_reason == STT32_REJECT_TOO_SHORT ? 1 : 2;
+        : result.decision != NONKIKWS_REJECTED || result.reject_reason == NONKIKWS_REJECT_INFERENCE_ERROR ? 3
+        : result.reject_reason == NONKIKWS_REJECT_TOO_SHORT ? 1 : 2;
     printf("@LISTEN {\"seq\":%lu,\"event\":%u,\"session\":%lu,\"decision\":%d,\"reject_reason\":%d,"
            "\"mode\":%u,\"semantic_id\":%u,\"score\":%.9g,\"margin\":%.9g,\"intent\":%u,\"reason\":%u,"
            "\"speech_end_us\":%lld,\"result_us\":%lld,\"speech_to_result_ms\":%.3f,"
@@ -579,19 +580,19 @@ static bool standby_enter()
         s_result_overflow.store(false);
         xQueueReset(s_results);
         nk_imu_resume(); // steady-state capture uses I2S only
-        stt32_listen_options_t options{};
-        options.mode = STT32_LISTEN_WAKE;
+        nonkikws_listen_options_t options{};
+        options.mode = NONKIKWS_LISTEN_WAKE;
         options.end_hold_ms = kStandbyEndHoldMs;
         options.end_margin_db = kListenEndMarginDb;
-        options.after_wake = STT32_AFTER_WAKE_STOP;
-        if (stt32_listen_start(&options, &s_sb.session) != ESP_OK) failure = "listen-start";
+        options.after_wake = NONKIKWS_AFTER_WAKE_STOP;
+        if (nonkikws_listen_start(&options, &s_sb.session) != ESP_OK) failure = "listen-start";
         else started = true;
     }
     if (failure) {
         s_standby_failure.store(failure);
         nk::event_state("idle", failure);
         ESP_LOGW(kTag, "[WAKE] standby enter failed: %s", failure);
-        if (started) stt32_listen_stop(kStopTimeoutMs);
+        if (started) nonkikws_listen_stop(kStopTimeoutMs);
         standby_cleanup_audio(mic_touched);
         voice_player_listen_release();
         s_state.store(ListenState::Idle);
@@ -615,7 +616,7 @@ static bool standby_enter()
 static void standby_leave(const char *reason)
 {
     const int64_t t0 = esp_timer_get_time();
-    const bool stopped = stt32_listen_stop(kStopTimeoutMs) == ESP_OK;
+    const bool stopped = nonkikws_listen_stop(kStopTimeoutMs) == ESP_OK;
     if (!stopped) {
         // 止まらないなら I2S を他へ渡せない。listen_task と同じく所有を保ったまま音声を諦める。
         ESP_LOGE(kTag, "[WAKE] stop failed; keeping the microphone until reboot");
@@ -645,9 +646,9 @@ static void standby_leave(const char *reason)
 
 static void standby_service()
 {
-    stt32_result_t r;
+    nonkikws_result_t r;
     while (xQueueReceive(s_results, &r, 0) == pdTRUE) {
-        if (r.session_id == s_sb.session && r.event == STT32_EVENT_WAKE) {
+        if (r.session_id == s_sb.session && r.event == NONKIKWS_EVENT_WAKE) {
             s_sb.wake_seen = true;
             s_sb.wake_score = r.semantic_score;
             s_wake_win_close_us = r.speech_end_us;
@@ -719,7 +720,7 @@ static void standby_task(void *)
 esp_err_t nk_voice_listen_init(void)
 {
     if (s_results) return ESP_ERR_INVALID_STATE;
-    s_results = xQueueCreate(4, sizeof(stt32_result_t));
+    s_results = xQueueCreate(4, sizeof(nonkikws_result_t));
     if (!s_results) return ESP_ERR_NO_MEM;
     s_pcm_buffers = static_cast<int16_t *>(heap_caps_malloc(2 * kPcmChunkSamples * sizeof(int16_t),
                                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -728,7 +729,7 @@ esp_err_t nk_voice_listen_init(void)
         s_results = nullptr;
         return ESP_ERR_NO_MEM;
     }
-    stt32_config_t config{};
+    nonkikws_config_t config{};
     config.read_pcm = read_pcm;
     config.flush_pcm = flush_pcm;
     config.on_result = on_result;
@@ -739,13 +740,24 @@ esp_err_t nk_voice_listen_init(void)
     config.wake_max_rank = kWakeMaxRank;
     // Zero defaults: GRU copy, PSRAM work buffers, task sizes/priorities/cores,
     // semantic_thresholds = 0 (calibration deferred).
-    const esp_err_t err = stt32_init(&config);
+    const esp_err_t err = nonkikws_init(&config);
     s_ready.store(err == ESP_OK);
     if (err != ESP_OK) {
         heap_caps_free(s_pcm_buffers);
         s_pcm_buffers = nullptr;
         vQueueDelete(s_results);
         s_results = nullptr;
+    } else {
+        const size_t model_classes = nonkikws_wakehubert_class_count();
+        ESP_LOGI(kTag, "nonkikws ready: model_classes=%u app_intents=%u",
+                 static_cast<unsigned>(model_classes), static_cast<unsigned>(NONKIKWS_INTENT_COUNT));
+        if (model_classes < NONKIKWS_INTENT_COUNT) {
+            ESP_LOGW(kTag, "model has fewer outputs (%u) than app intents (%u); missing intents will not trigger",
+                     static_cast<unsigned>(model_classes), static_cast<unsigned>(NONKIKWS_INTENT_COUNT));
+        } else if (model_classes > NONKIKWS_INTENT_COUNT) {
+            ESP_LOGW(kTag, "model has extra outputs (%u) beyond app intents (%u); unmapped outputs are ignored by intent_mask",
+                     static_cast<unsigned>(model_classes), static_cast<unsigned>(NONKIKWS_INTENT_COUNT));
+        }
     }
     return err;
 }

@@ -1,0 +1,7 @@
+    .section .rodata
+    .balign 16
+    .global nonkikws_wakehubert_weights
+nonkikws_wakehubert_weights:
+    .incbin "@WEIGHTS_IMAGE@"
+    .global nonkikws_wakehubert_weights_end
+nonkikws_wakehubert_weights_end:

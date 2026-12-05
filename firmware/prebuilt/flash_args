@@ -2,6 +2,6 @@
 0x0 bootloader.bin
 0x10000 nonkiact2_sampler.bin
 0x8000 partition-table.bin
-0x188000 ../data/sanotts/v5/female2pf-v5-int8.bin
-0x322000 ../data/sanotts/k1_dict_4mb.bin
-0x602000 ../data/stt32/sing/weights_partition.bin
+0x187000 ../data/sanotts/v5/female2pf-v5-int8.bin
+0x321000 ../data/sanotts/k1_dict_4mb.bin
+0x601000 ../data/stt32/sing/weights_partition.bin

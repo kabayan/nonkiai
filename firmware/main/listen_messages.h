@@ -68,11 +68,12 @@ inline constexpr const char *kListenGreetingReplies[2][10] = {
      "また明日ね、おやすみ", "おやすみ、そばにいるからね", "今日もありがとう、おやすみ"},
 };
 
-inline constexpr const char *kListenConversationReplies[4][10] = {
+inline constexpr const char *kListenConversationReplies[5][10] = {
     {"うん、わかったよ", "はーい、了解", "うん、そうしよう", "オッケー、まかせてね", "わかった、ありがとう", "うんうん、いいよ", "はい、ちゃんときいてるよ", "うん、いいね", "そうだね、そうしよう", "わかったよ、うれしいな"},
     {"そっか、わかったよ", "そっか、ざんねん", "わかった、またこんどね", "うん、だいじょうぶだよ", "そうなんだ、わかったよ", "いいよ、気にしないでね", "そっか、むりしないでね", "うん、ちがうんだね", "わかった、ほかのにしよう", "そっかそっか、了解だよ"},
     {"元気だよ、きみはどうかな？", "とっても元気だよ、きみと会えたからね", "元気いっぱいだよ、なにして遊ぼうか？", "うん、元気だよ。きみも元気だったかな？", "げんきげんき、今日もばっちりだよ。きみのおかげだね", "きみに会えて、すっかり元気になったよ。ありがとう", "元気だよ、聞いてくれてありがとう。うれしいな", "ちょっとねむいけど、君の声で元気になったよ", "元気だよ、きみと一緒にいっぱい遊びたいな", "今日も元気だよ、そばにいてくれてありがとう"},
     {"ありがとう、そう言ってもらえてとってもうれしいな", "えへへ、そんなにほめられたらてれちゃうな", "ほんと？うれしいな。もっとがんばっちゃおう", "ありがとう、きみのためにもっとがんばるね", "わあい、ほめられちゃった。今日はいい日だな", "きみにほめられると、いちばんうれしいな。ありがとう", "えへへ、ありがとう。もう一回言ってほしいな", "そう言ってくれて、うれしいよ。ずっとおぼえておくね", "ありがとう、きみもとってもすてきだよ", "うれしくて、からだじゅうがぽかぽかするよ"},
+    {"どういたしまして！", "どういたしまして、うれしいな", "こちらこそ、ありがとう", "えへへ、どういたしまして", "お役に立ててうれしいよ", "どういたしまして！またなんでも言ってね", "うれしいな、またいつでも呼んでね", "こちらこそ、いつもありがとう", "どういたしまして、にこにこしちゃった", "ありがとうって言ってもらえて、うれしいな"},
 };
 
 inline constexpr const char *kListenIrRequestReplies[4][5] = {
@@ -113,7 +114,7 @@ inline int nk_listen_choose_greeting_index(uint8_t intent, uint32_t random, int 
          ? nk_listen_choose_index(10, random, previous) : -1;
 }
 
-// Rows are yes, no, energy, praise; unrelated intents have no row.
+// Rows are yes, no, energy, praise, thank_you; unrelated intents have no row.
 inline int nk_listen_conversation_row(uint8_t intent)
 {
     switch (intent) {
@@ -121,6 +122,7 @@ inline int nk_listen_conversation_row(uint8_t intent)
     case NK_LISTEN_NO: return 1;
     case NK_LISTEN_ENERGY: return 2;
     case NK_LISTEN_PRAISE: return 3;
+    case NK_LISTEN_THANK_YOU: return 4;
     default: return -1;
     }
 }
@@ -214,7 +216,7 @@ inline bool nk_listen_build_reply(uint8_t intent, int64_t local_ms,
         written = snprintf(out, size, "%s", kListenGreetingReplies[intent - NK_LISTEN_MORNING][greeting_index]);
     } else if (intent >= NK_LISTEN_YES && intent < NK_LISTEN_COUNT) {
         constexpr const char *replies[] = {"うん、わかったよ", "そっか、わかったよ", "", "",
-                                          "上だね", "下だね", "とまるよ", "はじめよう！", ""};
+                                          "上だね", "下だね", "とまるよ", "はじめよう！", "", ""};
         static_assert(sizeof(replies) / sizeof(replies[0]) == NK_LISTEN_COUNT - NK_LISTEN_YES);
         written = snprintf(out, size, "%s", replies[intent - NK_LISTEN_YES]);
     } else {

@@ -1,4 +1,4 @@
-// 17-intent recognition core for stt32 (DLS-242/243). Inference part of the verified AtomS3
+// 17-intent recognition core for nonkikws (DLS-242/243). Inference part of the verified AtomS3
 // firmware (feature/word-stt-23: atoms3_wakehubert_padfix_fwtest_20261025/main/main.cpp), with the
 // USB protocol, oprintf, mode-1 injection and app_main removed. Differences from that file:
 //   - every work buffer and table is allocated once in init() (cfg->work_caps, 16-byte aligned);
@@ -28,15 +28,16 @@
 #else
 #include "esp_heap_caps.h"  // host shim
 #include "esp_log.h"        // host shim
+#include "esp_partition.h" // host shim: use a local file as the partition
 #define WH_USE_TASK 0
 #endif
 
 #ifdef ESP_PLATFORM
-#ifdef CONFIG_STT32_WAKEHUBERT_EQ
+#ifdef CONFIG_NONKIKWS_WAKEHUBERT_EQ
 #define WH_EQ 1
 #endif
-#elif defined(STT32_WH_EQ)
-#define WH_EQ 1   // host: -DSTT32_WH_EQ=1
+#elif defined(NONKIKWS_WH_EQ)
+#define WH_EQ 1   // host: -DNONKIKWS_WH_EQ=1
 #endif
 #ifndef WH_EQ
 #define WH_EQ 0
@@ -44,41 +45,32 @@
 // Where the cut (trim) is made relative to the correction. 0 = correct the whole window, then trim (DLS-1074);
 // 1 = trim the uncorrected window, correct only [seg_s, seg_e) ('same' mode, zero outside the segment), mel on that (DLS-1078/1079).
 #ifdef ESP_PLATFORM
-#ifdef CONFIG_STT32_WAKEHUBERT_EQ_TRIM_FIRST
+#ifdef CONFIG_NONKIKWS_WAKEHUBERT_EQ_TRIM_FIRST
 #define WH_EQ_SEG 1
 #endif
-#elif defined(STT32_WH_EQ_SEG)
-#define WH_EQ_SEG STT32_WH_EQ_SEG   // host: -DSTT32_WH_EQ_SEG=1
+#elif defined(NONKIKWS_WH_EQ_SEG)
+#define WH_EQ_SEG NONKIKWS_WH_EQ_SEG   // host: -DNONKIKWS_WH_EQ_SEG=1
 #endif
 #ifndef WH_EQ_SEG
 #define WH_EQ_SEG 0
 #endif
 // EQ implementation: 0 = direct float FIR, 1 = FFT overlap-save, 2 = int16 FIR (esp-dsp)
 #ifdef ESP_PLATFORM
-#if defined(CONFIG_STT32_WAKEHUBERT_EQ_IMPL_FFT)
+#if defined(CONFIG_NONKIKWS_WAKEHUBERT_EQ_IMPL_FFT)
 #define WH_EQ_IMPL 1
-#define WH_EQ_FFT_N CONFIG_STT32_WAKEHUBERT_EQ_FFT_N
-#elif defined(CONFIG_STT32_WAKEHUBERT_EQ_IMPL_S16)
+#define WH_EQ_FFT_N CONFIG_NONKIKWS_WAKEHUBERT_EQ_FFT_N
+#elif defined(CONFIG_NONKIKWS_WAKEHUBERT_EQ_IMPL_S16)
 #define WH_EQ_IMPL 2
 #endif
-#elif defined(STT32_WH_EQ_IMPL)
-#define WH_EQ_IMPL STT32_WH_EQ_IMPL   // host: -DSTT32_WH_EQ_IMPL=0|1|2 [-DWH_EQ_FFT_N=1024|2048]
+#elif defined(NONKIKWS_WH_EQ_IMPL)
+#define WH_EQ_IMPL NONKIKWS_WH_EQ_IMPL   // host: -DNONKIKWS_WH_EQ_IMPL=0|1|2 [-DWH_EQ_FFT_N=1024|2048]
 #endif
 #ifndef WH_EQ_IMPL
 #define WH_EQ_IMPL 0
 #endif
 
 #include "frontend.h"
-#include "qlayout.h"
-#ifdef STT32_WH_NC
-static_assert(STT32_WH_NC == STT32_WH_CLASSES, "generated/qlayout.h class count != STT32_WH_CLASSES (pass -DSTT32_WH_CLASSES=<n>)");
-#endif
-// WKH2 (DLS-1106): qlayout.h now carries only what the architecture fixes (STT32_WH_NC, OFF_*, STT32_WH_LAYOUT_ID, SIG/TANHT); the quantization shifts
-// come from the weights image header (tools/wkh2.py) and are read in wh_parse_image(). An old qlayout.h (with S_*, no LAYOUT_ID) stops the build here.
-#ifndef STT32_WH_LAYOUT_ID
-#error "generated/qlayout.h has no STT32_WH_LAYOUT_ID: regenerate it with tools/regen_wakehubert_weights.py (WKH2, DLS-1106)"
-#endif
-#include "stt32_wakehubert.h"
+#include "nonkikws_wakehubert.h"
 
 #if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
 #define WH_DOT_ASM 1
@@ -87,17 +79,140 @@ extern "C" int32_t word23_dot_s8_s3(const int8_t* a, const int8_t* b, uint32_t n
 #define WH_DOT_ASM 0
 #endif
 
-#ifdef STT32_WH_EMBED_WEIGHTS
-extern "C" const uint8_t stt32_wakehubert_weights[];
-extern "C" const uint8_t stt32_wakehubert_weights_end[];
+#ifdef NONKIKWS_WH_EMBED_WEIGHTS
+extern "C" const uint8_t nonkikws_wakehubert_weights[];
+extern "C" const uint8_t nonkikws_wakehubert_weights_end[];
 #endif
 
-static const char* TAG = "stt32_wh";
+static const char* TAG = "nonkikws_wh";
 
-static const int NC = STT32_WH_CLASSES, NNET = STT32_WH_NETS, W = 64, fe_WIN = 320;
+static const int NNET = NONKIKWS_WH_NETS, W = 64, fe_WIN = 320;
+static uint8_t g_nc;
+
+// Fixed encoder layout (version 1) and quantization lookup tables from the
+// WKH3 exporter. The classifiers begin after the final output multiplier.
+static constexpr size_t OFF_BN_A = 0;
+static constexpr size_t OFF_BN_B = 256;
+static constexpr size_t OFF_STEM_W = 512;
+static constexpr size_t OFF_STEM_B = 66048;
+static constexpr size_t OFF_STEM_M = 67072;
+static constexpr size_t OFF_OUT_W = 966144;
+static constexpr size_t OFF_OUT_B = 998912;
+static constexpr size_t OFF_OUT_M = 999424;
+static constexpr size_t OFF_DW_W[] = {68096,139008,209920,280832};
+static constexpr size_t OFF_DW_B[] = {69376,140288,211200,282112};
+static constexpr size_t OFF_DW_M[] = {70400,141312,212224,283136};
+static constexpr size_t OFF_PW_W[] = {71424,142336,213248,284160};
+static constexpr size_t OFF_PW_B[] = {136960,207872,278784,349696};
+static constexpr size_t OFF_PW_M[] = {137984,208896,279808,350720};
+static constexpr size_t OFF_G_WIH[2][2] = {{351744,505344},{658944,812544}};
+static constexpr size_t OFF_G_WHH[2][2] = {{450048,603648},{757248,910848}};
+static constexpr size_t OFF_G_BIH[2][2] = {{499200,652800},{806400,960000}};
+static constexpr size_t OFF_G_BHH[2][2] = {{500736,654336},{807936,961536}};
+static constexpr size_t OFF_G_MIH[2][2] = {{502272,655872},{809472,963072}};
+static constexpr size_t OFF_G_MHH[2][2] = {{503808,657408},{811008,964608}};
+static constexpr int8_t SIG[] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2,
+    2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 5, 6,
+    6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 13, 14, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 30, 31, 33,
+    34, 36, 37, 39, 41, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62,
+    64, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 86, 88, 90, 91,
+    93, 94, 96, 97, 99, 100, 101, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 113, 114, 115, 116, 116, 117, 117, 118, 118, 119, 119, 120, 120, 121,
+    121, 121, 122, 122, 122, 123, 123, 123, 123, 123, 124, 124, 124, 124, 124, 125,
+    125, 125, 125, 125, 125, 125, 125, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 126, 126, 126, 126, 126, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+};
+static constexpr int8_t TANHT[] = {
+    -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127,
+    -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -126, -126, -126,
+    -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -126, -125, -125,
+    -125, -125, -125, -125, -125, -125, -125, -124, -124, -124, -124, -124, -123, -123, -123, -123,
+    -122, -122, -122, -122, -121, -121, -120, -120, -120, -119, -119, -118, -118, -117, -116, -116,
+    -115, -114, -113, -113, -112, -111, -110, -109, -108, -107, -105, -104, -103, -101, -100, -98,
+    -97, -95, -93, -91, -89, -87, -85, -83, -81, -78, -76, -73, -70, -68, -65, -62,
+    -59, -56, -52, -49, -46, -42, -38, -35, -31, -27, -24, -20, -16, -12, -8, -4,
+    0, 4, 8, 12, 16, 20, 24, 27, 31, 35, 38, 42, 46, 49, 52, 56,
+    59, 62, 65, 68, 70, 73, 76, 78, 81, 83, 85, 87, 89, 91, 93, 95,
+    97, 98, 100, 101, 103, 104, 105, 107, 108, 109, 110, 111, 112, 113, 113, 114,
+    115, 116, 116, 117, 118, 118, 119, 119, 120, 120, 120, 121, 121, 122, 122, 122,
+    122, 123, 123, 123, 123, 124, 124, 124, 124, 124, 125, 125, 125, 125, 125, 125,
+    125, 125, 125, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126,
+    126, 126, 126, 126, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+};
+
+static constexpr size_t ENCODER_BYTES = OFF_OUT_M + 128 * sizeof(int32_t);
+static constexpr size_t align16(size_t bytes) { return (bytes + 15) & ~(size_t)15; }
+
+enum ClassifierTensor { W1, B1, M1, W2, B2, M2, FC, BFC, LFC, TENSOR_COUNT };
+
+struct ClassifierLayout {
+    size_t offsets[TENSOR_COUNT];
+    size_t stride;
+    size_t need;
+};
+static ClassifierLayout g_cls;
+
+static ClassifierLayout classifier_layout(int nc) {
+    const size_t output_bytes = (size_t)nc * sizeof(int32_t);
+    const size_t sizes[] = {W * 640, W * 4, W * 4, W * 320, W * 4, W * 4,
+                            (size_t)nc * 128, output_bytes, output_bytes};
+    ClassifierLayout layout{};
+    size_t next = 0;
+    for (int i = 0; i < TENSOR_COUNT; ++i) {
+        layout.offsets[i] = next;
+        next = align16(next + sizes[i]);
+    }
+    layout.stride = next;
+    layout.need = ENCODER_BYTES + (NNET - 1) * next + layout.offsets[LFC] + output_bytes;
+    return layout;
+}
+
+static void crc32_offset(uint32_t& crc, uint32_t offset) {
+    for (int byte = 0; byte < 4; ++byte, offset >>= 8) {
+        crc ^= offset & 0xff;
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+}
+
+template <size_t N>
+static void crc32_offsets(uint32_t& crc, const size_t (&offs)[N]) {
+    for (size_t off : offs) crc32_offset(crc, off);
+}
+
+template <size_t N>
+static void crc32_offsets(uint32_t& crc, const size_t (&offs)[N][2]) {
+    for (const auto& row : offs) crc32_offsets(crc, row);
+}
+
+// Keep the byte stream identical to qlayout.h's OFF_* declaration order.
+// Classifier offsets are grouped by tensor (all networks' W1 first, etc.).
+static uint32_t layout_id(int nc, const ClassifierLayout& cls) {
+    uint32_t crc = 0xffffffffu;
+    const size_t scalar[] = {OFF_BN_A, OFF_BN_B, OFF_STEM_W, OFF_STEM_B, OFF_STEM_M,
+                             OFF_OUT_W, OFF_OUT_B, OFF_OUT_M};
+    crc32_offset(crc, nc);
+    crc32_offsets(crc, scalar);
+    crc32_offsets(crc, OFF_DW_W); crc32_offsets(crc, OFF_DW_B); crc32_offsets(crc, OFF_DW_M);
+    crc32_offsets(crc, OFF_PW_W); crc32_offsets(crc, OFF_PW_B); crc32_offsets(crc, OFF_PW_M);
+    crc32_offsets(crc, OFF_G_WIH); crc32_offsets(crc, OFF_G_WHH); crc32_offsets(crc, OFF_G_BIH);
+    crc32_offsets(crc, OFF_G_BHH); crc32_offsets(crc, OFF_G_MIH); crc32_offsets(crc, OFF_G_MHH);
+    for (size_t off : cls.offsets)
+        for (int n = 0; n < NNET; ++n)
+            crc32_offset(crc, ENCODER_BYTES + n * cls.stride + off);
+    return ~crc;
+}
 static const int PADR = 32, GTC = 25;
 // Sizes for the largest window (48,000 samples): mel frames, encoder frames.
-static const int NMAX = STT32_WINDOW_SAMPLES;
+static const int NMAX = NONKIKWS_WINDOW_SAMPLES;
 static const int TMAX = (NMAX + 240 - 400) / 160 + 1;
 static const int FMAX = (TMAX + 2 - 4) / 2 + 1;
 static const int CCH = 256;
@@ -118,25 +233,25 @@ static inline int32_t dot(const int8_t* a, const int8_t* b, int n) {   // n: mul
 }
 #endif
 
-static const uint8_t* g_wb;   // weights base (16-byte aligned) = image + 128 (after the WKH2 header)
-// Quantization shifts of the loaded model (WKH2 header bytes 20..58, in this order). Written only by a successful wh_parse_image().
+static const uint8_t* g_wb;   // weights base (16-byte aligned) = image + header length (512, WKH3)
+// Quantization shifts of the loaded model (WKH3 header bytes 20..58, in this order). Written only by a successful wh_parse_image().
 struct Shifts {
-    int32_t stem, out, sn;
-    int32_t dw[4], pw[4], gih[2][2], ghh[2][2];
-    int32_t n1[STT32_WH_NETS], n2[STT32_WH_NETS];
+    uint8_t stem, out, sn;
+    uint8_t dw[4], pw[4], gih[2][2], ghh[2][2];
+    uint8_t n1[NONKIKWS_WH_NETS], n2[NONKIKWS_WH_NETS];
 };
 static Shifts g_sh;
-static_assert(STT32_WH_NETS == 10, "the WKH2 header holds S_N1 / S_N2 for exactly 10 classifiers");
-static const size_t WKH2_HDR = 128;            // header length; a multiple of 16, so g_wb stays 16-byte aligned
-static const int WKH2_NSHIFT = 39;
-static const int32_t WKH2_SHIFT_MIN = 1, WKH2_SHIFT_MAX = 62;   // right shifts: rq() needs 1 <= S, and acc * M must stay in int64 (S <= 62)
+static_assert(NONKIKWS_WH_NETS == 10, "the WKH3 header holds S_N1 / S_N2 for exactly 10 classifiers");
+static const size_t WKH3_HDR = 512;            // WKH3 header length (DLS-1117): 128 B of fixed fields, then the intent names at 128..511; a multiple of 16, so g_wb stays 16-byte aligned
+static const int WKH3_NSHIFT = 39;
+static const int32_t WKH3_SHIFT_MIN = 1, WKH3_SHIFT_MAX = 62;   // right shifts: rq() needs 1 <= S, and acc * M must stay in int64 (S <= 62)
 // SN is a multiplier, not a shift: num = SN * 64 * (256 * x[k] - S1) in job_out(). x is 0..127 (clampi(.., 0, 127) in job_stem/job_pw), S1 is the sum of CCH = 256 of them,
 // so |256 * x[k] - S1| <= 256 * 127 - 127 = 32385. int32: SN <= 2147483647 / (64 * 32385) = 1036; and `2 * an + sd` needs 2 * an + sd < 2^31 (sd < 2^22). The header byte is u8.
-static const int32_t WKH2_SN_MAX = 255;
-static_assert(2LL * WKH2_SN_MAX * 64 * 32385 + (1LL << 22) < 2147483647LL, "SN_MAX overflows the int32 LayerNorm numerator");
+static const int32_t WKH3_SN_MAX = 255;
+static_assert(2LL * WKH3_SN_MAX * 64 * 32385 + (1LL << 22) < 2147483647LL, "SN_MAX overflows the int32 LayerNorm numerator");
 static bool g_split_rows;      // decided once in init(): GRU rows split over both cores (job_gru2) or one direction per core (job_gru)
 static const uint8_t* g_gru;   // GRU weights, OFF_GRU_BEG .. OFF_GRU_END (flash or the work_caps copy)
-// The 16 GRU tensors are copied as one block [BEG, END). Check qlayout.h keeps them inside it and that it ends at the next tensor.
+// The GRU tensors are copied as one block [BEG, END), ending at the next tensor.
 constexpr size_t OFF_GRU_BEG = 351744, OFF_GRU_END = 966144;
 static_assert(OFF_G_WIH[0][0] == OFF_GRU_BEG, "GRU block must start at the first GRU tensor");
 static_assert(OFF_GRU_END == OFF_OUT_W, "GRU block must end where the next tensor (OFF_OUT_W) starts");
@@ -145,7 +260,7 @@ WH_GRU_IN_RANGE(OFF_G_WIH); WH_GRU_IN_RANGE(OFF_G_WHH); WH_GRU_IN_RANGE(OFF_G_BI
 WH_GRU_IN_RANGE(OFF_G_BHH); WH_GRU_IN_RANGE(OFF_G_MIH); WH_GRU_IN_RANGE(OFF_G_MHH);
 static_assert(OFF_G_MHH[1][1] + 384 * sizeof(int32_t) == OFF_GRU_END, "the last GRU tensor must end at the block end");
 static int64_t g_stage_us[10];      // per-stage time of the last infer(): trim mel stem blocks gru0 gru1 out cls eq (slot 8) (device only; read by replay)
-extern "C" int stt32_wakehubert_stage_us(int64_t* out, int n) { for (int i = 0; i < n && i < 10; i++) out[i] = g_stage_us[i]; return 10; }
+extern "C" int nonkikws_wakehubert_stage_us(int64_t* out, int n) { for (int i = 0; i < n && i < 10; i++) out[i] = g_stage_us[i]; return 10; }
 static inline const int8_t* G8(size_t off) { return (const int8_t*)(g_gru + (off - OFF_GRU_BEG)); }
 static inline const int32_t* G32(size_t off) { return (const int32_t*)(g_gru + (off - OFF_GRU_BEG)); }
 static inline const int8_t* P8(size_t off) { return (const int8_t*)(g_wb + off); }
@@ -171,10 +286,8 @@ struct AllocRec { const char* name; void* p; size_t bytes; };
 static AllocRec g_rec[24];   // 14 base + 3 for the EQ implementations
 static int g_nrec;
 static bool g_inited;
-#ifdef ESP_PLATFORM
 static bool g_mapped;
 static esp_partition_mmap_handle_t g_mh;
-#endif
 
 static void* walloc(const char* name, size_t n, uint32_t caps) {
     n = (n + 15) & ~(size_t)15;
@@ -187,11 +300,11 @@ static void* walloc(const char* name, size_t n, uint32_t caps) {
 static void free_all() {
     for (int i = 0; i < g_nrec; i++) heap_caps_free(g_rec[i].p);
     g_nrec = 0; memset(&g_m, 0, sizeof g_m);
-#ifdef ESP_PLATFORM
     if (g_mapped) { esp_partition_munmap(g_mh); g_mapped = false; }
-#endif
+    g_wb = g_gru = nullptr;
+    g_nc = 0;
 }
-extern "C" int stt32_wakehubert_alloc_info(int i, const char** name, size_t* bytes) {
+extern "C" int nonkikws_wakehubert_alloc_info(int i, const char** name, size_t* bytes) {
     if (i < 0 || i >= g_nrec) return 0;
     if (name) *name = g_rec[i].name;
     if (bytes) *bytes = g_rec[i].bytes;
@@ -221,7 +334,7 @@ struct Run {
     int nsamp, T, F, C;
     const int16_t* seg; int8_t *mel8, *A, *B, *featbuf, *c1buf[2];
     int cur_blk, cur_layer; int16_t* pre[2];
-    int32_t (*acc)[NC]; float (*lg)[NC];
+    int32_t* acc; float* lg;
 };
 
 static void job_mel(int part, void* c) {
@@ -366,18 +479,25 @@ static void job_out(int part, void* c) {   // 整数 LayerNorm -> Linear 256->12
 static void job_cls(int part, void* c) {
     Run& r = *(Run*)c; int F = r.F;
     int8_t* c1 = r.c1buf[part];
+    const int nc = g_nc;
+    const ClassifierLayout& cls = g_cls;
     for (int n = part * (NNET / 2); n < (part + 1) * (NNET / 2); n++) {
         memset(c1, 0, (size_t)(F + 4) * 64);
-        const int8_t *w1 = P8(OFF_N_W1[n]), *w2 = P8(OFF_N_W2[n]), *fc = P8(OFF_N_FC[n]);
-        const int32_t *b1 = P32(OFF_N_B1[n]), *M1 = P32(OFF_N_M1[n]), *b2 = P32(OFF_N_B2[n]), *M2 = P32(OFF_N_M2[n]), *bf = P32(OFF_N_BFC[n]);
-        const float* L = PF(OFF_N_LFC[n]); const int s1 = g_sh.n1[n], s2 = g_sh.n2[n];
+        const size_t base = ENCODER_BYTES + n * cls.stride;
+        const size_t* off = cls.offsets;
+        const int8_t *w1 = P8(base + off[W1]), *w2 = P8(base + off[W2]), *fc = P8(base + off[FC]);
+        const int32_t *b1 = P32(base + off[B1]), *m1 = P32(base + off[M1]);
+        const int32_t *b2 = P32(base + off[B2]), *m2 = P32(base + off[M2]), *bf = P32(base + off[BFC]);
+        const float* L = PF(base + off[LFC]); const int s1 = g_sh.n1[n], s2 = g_sh.n2[n];
+        int32_t* acc = r.acc + n * nc;
+        float* logits = r.lg + n * nc;
         int32_t sum[W]; int32_t mx[W]; for (int k = 0; k < W; k++) { sum[k] = 0; mx[k] = 0; }
         for (int k = 0; k < W; k++) { const int8_t* row = w1 + (size_t)k * 640;
-            for (int t = 0; t < F; t++) c1[(size_t)(2 + t) * 64 + k] = (int8_t)clampi(rq(dot(r.featbuf + (size_t)t * 128, row, 640) + b1[k], M1[k], s1), 0, 127); }
+            for (int t = 0; t < F; t++) c1[(size_t)(2 + t) * 64 + k] = (int8_t)clampi(rq(dot(r.featbuf + (size_t)t * 128, row, 640) + b1[k], m1[k], s1), 0, 127); }
         for (int k = 0; k < W; k++) { const int8_t* row = w2 + (size_t)k * 320;
-            for (int t = 0; t < F; t++) { int32_t v = clampi(rq(dot(c1 + (size_t)t * 64, row, 320) + b2[k], M2[k], s2), 0, 127); sum[k] += v; if (v > mx[k]) mx[k] = v; } }
+            for (int t = 0; t < F; t++) { int32_t v = clampi(rq(dot(c1 + (size_t)t * 64, row, 320) + b2[k], m2[k], s2), 0, 127); sum[k] += v; if (v > mx[k]) mx[k] = v; } }
         for (int k = 0; k < W; k++) { g_f2[part][k] = (int8_t)((sum[k] * 2 + F) / (2 * F)); g_f2[part][W + k] = (int8_t)mx[k]; }
-        for (int k = 0; k < NC; k++) { int32_t a = dot(g_f2[part], fc + (size_t)k * 128, 128) + bf[k]; r.acc[n][k] = a; r.lg[n][k] = (float)a * L[k]; }
+        for (int k = 0; k < nc; k++) { int32_t a = dot(g_f2[part], fc + (size_t)k * 128, 128) + bf[k]; acc[k] = a; logits[k] = (float)a * L[k]; }
     }
 }
 // ---- 無音の切り出し（extract_trim.py の bounds/trim と同じ式。int16 入力）----
@@ -589,46 +709,54 @@ static void eq_s16_apply(const int16_t* x, int16_t* y, int n) {
     }
 }
 static void eq_fir_apply(const int16_t* x, int16_t* y, int n) { eq_s16_apply(x, y, n); }
-extern "C" void stt32_wakehubert_eq_stats(long* chunks, long* fallback) { *chunks = g_eq_chunks; *fallback = g_eq_fallback_chunks; }
+extern "C" void nonkikws_wakehubert_eq_stats(long* chunks, long* fallback) { *chunks = g_eq_chunks; *fallback = g_eq_fallback_chunks; }
 #else
 static bool eq_impl_init(uint32_t) { return true; }
 static void eq_impl_deinit() {}
 static void eq_fir_apply(const int16_t* x, int16_t* y, int n) { eq_fir_apply_ref(x, y, n); }
 #endif
-extern "C" int stt32_wakehubert_set_eq(int on) { g_eq_on = on != 0; return 0; }
-extern "C" void stt32_wakehubert_eq_apply(const int16_t* in, int16_t* out, int n) { eq_fir_apply(in, out, n); }   // for tests: the selected implementation
+extern "C" int nonkikws_wakehubert_set_eq(int on) { g_eq_on = on != 0; return 0; }
+extern "C" void nonkikws_wakehubert_eq_apply(const int16_t* in, int16_t* out, int n) { eq_fir_apply(in, out, n); }   // for tests: the selected implementation
 // test hook: cut [s, e) on the uncorrected window, correct only the cut (zero outside), selected implementation or the float FIR
-extern "C" int stt32_wakehubert_eq_seg(const int16_t* in, int n, int16_t* out, int use_ref, int* s, int* e) {
+extern "C" int nonkikws_wakehubert_eq_seg(const int16_t* in, int n, int16_t* out, int use_ref, int* s, int* e) {
     if (!trim_bounds(in, n, *s, *e)) return 1;
     if (use_ref) eq_fir_apply_ref(in + *s, out, *e - *s); else eq_fir_apply(in + *s, out, *e - *s);
     return 0;
 }
-extern "C" void stt32_wakehubert_eq_apply_ref(const int16_t* in, int16_t* out, int n) { eq_fir_apply_ref(in, out, n); }   // for tests: the float FIR
+extern "C" void nonkikws_wakehubert_eq_apply_ref(const int16_t* in, int16_t* out, int n) { eq_fir_apply_ref(in, out, n); }   // for tests: the float FIR
 #else
-extern "C" int stt32_wakehubert_set_eq(int on) { return on ? -1 : 0; }   // not compiled in: only "off" is possible
+extern "C" int nonkikws_wakehubert_set_eq(int on) { return on ? -1 : 0; }   // not compiled in: only "off" is possible
 #endif
 
-// ---- weights image (WKH2) ----
-// Checks the header at b (avail = bytes the image may use: the partition size or the embedded size) and, only if everything is right, copies the shifts to g_sh.
-// Layout (little endian): 0 "WKH2", 4 u32 blob length, 8 u16 header length (128), 10 u8 NC, 11 u8 NNET, 12 u32 layout_id, 16 u32 CRC32 of the blob (not computed here),
-// 20 u8 x 39 shifts, 59 wake id (16 B), 75 display name (32 B), 107..127 zero. The blob follows at 128.
-static esp_err_t wh_parse_image(const uint8_t* b, size_t avail, size_t need, const char* what) {
-    if (avail < WKH2_HDR) { ESP_LOGE(TAG, "%s: image is %u B, shorter than the %u B header", what, (unsigned)avail, (unsigned)WKH2_HDR); return ESP_ERR_INVALID_SIZE; }
-    if (memcmp(b, "WKH2", 4) != 0) { ESP_LOGE(TAG, "%s: bad magic %02x%02x%02x%02x (need WKH2; WKH1 images are not accepted)", what, b[0], b[1], b[2], b[3]); return ESP_ERR_INVALID_VERSION; }
+// ---- weights image (WKH3) ----
+// Validates the header against the partition or embedded length before publishing the model shifts and output count.
+// Layout (little endian): 0 "WKH3", 4 u32 blob length, 8 u16 header length (512), 10 u8 NC, 11 u8 NNET, 12 u32 layout_id, 16 u32 CRC32 of the blob (not computed here),
+// 20 u8 x 39 shifts, 59 wake id (16 B), 75 display name (32 B), 107 zero, 108..111 CRC32 of the names area (not computed here), 112..127 zero.
+// 128 u8 count (must equal NC), then per name u8 length + UTF-8, up to 511. The blob follows the header.
+static esp_err_t wh_parse_image(const uint8_t* b, size_t avail, const char* what, size_t& need) {
+    if (avail < 4) { ESP_LOGE(TAG, "%s: image is %u B, shorter than a magic", what, (unsigned)avail); return ESP_ERR_INVALID_SIZE; }
+    const size_t H = WKH3_HDR;
+    if (memcmp(b, "WKH3", 4) != 0) { ESP_LOGE(TAG, "%s: bad magic %02x%02x%02x%02x (only WKH3 is accepted; WKH2 is retired, WKH1 is not accepted)", what, b[0], b[1], b[2], b[3]); return ESP_ERR_INVALID_VERSION; }
+    if (avail < H) { ESP_LOGE(TAG, "%s: image is %u B, shorter than the %u B header", what, (unsigned)avail, (unsigned)H); return ESP_ERR_INVALID_SIZE; }
     uint32_t blob; uint16_t hl; uint32_t lid;
     memcpy(&blob, b + 4, 4); memcpy(&hl, b + 8, 2); memcpy(&lid, b + 12, 4);
     const int nc = b[10], nnet = b[11];
-    if (hl != WKH2_HDR) { ESP_LOGE(TAG, "%s: header length %u, need %u", what, (unsigned)hl, (unsigned)WKH2_HDR); return ESP_ERR_INVALID_VERSION; }
-    if (nc != STT32_WH_NC) { ESP_LOGE(TAG, "%s: image NC %d, firmware NC %d", what, nc, (int)STT32_WH_NC); return ESP_ERR_INVALID_VERSION; }
-    if (nnet != STT32_WH_NETS) { ESP_LOGE(TAG, "%s: image NNET %d, firmware NNET %d", what, nnet, (int)STT32_WH_NETS); return ESP_ERR_INVALID_VERSION; }
-    if (lid != (uint32_t)STT32_WH_LAYOUT_ID) { ESP_LOGE(TAG, "%s: layout_id 0x%08x, firmware 0x%08x", what, (unsigned)lid, (unsigned)STT32_WH_LAYOUT_ID); return ESP_ERR_INVALID_VERSION; }
-    if (blob < need) { ESP_LOGE(TAG, "%s: blob %u B, need >= %u", what, (unsigned)blob, (unsigned)need); return ESP_ERR_INVALID_SIZE; }
-    if (blob > avail - WKH2_HDR) {   // avail >= WKH2_HDR was checked above; no addition, so a 32-bit size_t cannot wrap
-         ESP_LOGE(TAG, "%s: blob %u B + header %u B does not fit in %u B", what, (unsigned)blob, (unsigned)WKH2_HDR, (unsigned)avail); return ESP_ERR_INVALID_SIZE; }
+    if (hl != H) { ESP_LOGE(TAG, "%s: header length %u, need %u", what, (unsigned)hl, (unsigned)H); return ESP_ERR_INVALID_VERSION; }
+    if (nc < NONKIKWS_WH_MIN_CLASSES || nc > NONKIKWS_WH_MAX_CLASSES) {
+        ESP_LOGE(TAG, "%s: image NC %d outside %d..%d", what, nc, NONKIKWS_WH_MIN_CLASSES, NONKIKWS_WH_MAX_CLASSES);
+        return ESP_ERR_INVALID_VERSION;
+    }
+    if (nnet != NONKIKWS_WH_NETS) { ESP_LOGE(TAG, "%s: image NNET %d, firmware NNET %d", what, nnet, (int)NONKIKWS_WH_NETS); return ESP_ERR_INVALID_VERSION; }
+    const ClassifierLayout cls = classifier_layout(nc);
+    const uint32_t expected = layout_id(nc, cls);
+    if (lid != expected) { ESP_LOGE(TAG, "%s: layout_id 0x%08x, expected 0x%08x for NC %d", what, (unsigned)lid, (unsigned)expected, nc); return ESP_ERR_INVALID_VERSION; }
+    if (blob < cls.need) { ESP_LOGE(TAG, "%s: blob %u B, need >= %u", what, (unsigned)blob, (unsigned)cls.need); return ESP_ERR_INVALID_SIZE; }
+    if (blob > avail - H) {   // avail >= H was checked above; no addition, so a 32-bit size_t cannot wrap
+         ESP_LOGE(TAG, "%s: blob %u B + header %u B does not fit in %u B", what, (unsigned)blob, (unsigned)H, (unsigned)avail); return ESP_ERR_INVALID_SIZE; }
     const uint8_t* s = b + 20;
-    for (int i = 0; i < WKH2_NSHIFT; i++) {
-        const int32_t hi = i == 2 ? WKH2_SN_MAX : WKH2_SHIFT_MAX;   // index 2 = SN, the multiplier
-        if (s[i] < WKH2_SHIFT_MIN || s[i] > hi) { ESP_LOGE(TAG, "%s: shift #%d = %d outside %d..%d", what, i, (int)s[i], (int)WKH2_SHIFT_MIN, (int)hi); return ESP_ERR_INVALID_ARG; }
+    for (int i = 0; i < WKH3_NSHIFT; i++) {
+        const int32_t hi = i == 2 ? WKH3_SN_MAX : WKH3_SHIFT_MAX;   // index 2 = SN, the multiplier
+        if (s[i] < WKH3_SHIFT_MIN || s[i] > hi) { ESP_LOGE(TAG, "%s: shift #%d = %d outside %d..%d", what, i, (int)s[i], (int)WKH3_SHIFT_MIN, (int)hi); return ESP_ERR_INVALID_ARG; }
     }
     Shifts t; int k = 0;
     t.stem = s[k++]; t.out = s[k++]; t.sn = s[k++];
@@ -636,15 +764,32 @@ static esp_err_t wh_parse_image(const uint8_t* b, size_t avail, size_t need, con
     for (int i = 0; i < 4; i++) t.pw[i] = s[k++];
     for (int l = 0; l < 2; l++) for (int d = 0; d < 2; d++) t.gih[l][d] = s[k++];
     for (int l = 0; l < 2; l++) for (int d = 0; d < 2; d++) t.ghh[l][d] = s[k++];
-    for (int i = 0; i < STT32_WH_NETS; i++) t.n1[i] = s[k++];
-    for (int i = 0; i < STT32_WH_NETS; i++) t.n2[i] = s[k++];
+    for (int i = 0; i < NONKIKWS_WH_NETS; i++) t.n1[i] = s[k++];
+    for (int i = 0; i < NONKIKWS_WH_NETS; i++) t.n2[i] = s[k++];
+    if (b[128] != nc) { ESP_LOGE(TAG, "%s: WKH3 name count %d, image NC %d", what, (int)b[128], nc); return ESP_ERR_INVALID_VERSION; }
+    {   // log the wake word and the intent names (accept/reject is not affected; no UTF-8 check, bytes are printed as they are)
+        const char* wid = (const char*)(b + 59); const char* wnm = (const char*)(b + 75);
+        const void* z1 = memchr(wid, 0, 16); const void* z2 = memchr(wnm, 0, 32);
+        const int idl = z1 ? (int)((const char*)z1 - wid) : 16, nml = z2 ? (int)((const char*)z2 - wnm) : 32;
+        ESP_LOGI(TAG, "%s: WKH3 wake id \"%.*s\" name \"%.*s\", %d intents", what, idl, wid, nml, wnm, nc);
+        size_t pos = 129;
+        for (int i = 0; i < nc; i++) {
+            if (pos >= H || pos + 1 + b[pos] > H) { ESP_LOGW(TAG, "%s: WKH3 names area truncated at #%d", what, i); break; }
+            const int len = b[pos];
+            ESP_LOGI(TAG, "%s: intent %d: %.*s", what, i, len, (const char*)(b + pos + 1));
+            pos += 1 + (size_t)len;
+        }
+    }
     g_sh = t;
+    g_cls = cls;
+    g_nc = nc;
+    need = cls.need;
     return ESP_OK;
 }
 
 // ---- init / deinit ----
 // failure after the EQ was set up: release the esp-dsp FFT table state (initialized flag, table pointer) first, then the buffers.
-// eq_impl_deinit() is idempotent (dsps_fft2r_deinit_fc32 clears its flags; the host free(NULL) is a no-op), and stt32_wakehubert_deinit()
+// eq_impl_deinit() is idempotent (dsps_fft2r_deinit_fc32 clears its flags; the host free(NULL) is a no-op), and nonkikws_wakehubert_deinit()
 // is not reached on a failed init (g_inited stays false), so nothing is released twice.
 static void init_fail() {
 #if WH_EQ
@@ -652,37 +797,35 @@ static void init_fail() {
 #endif
     free_all();
 }
-extern "C" esp_err_t stt32_wakehubert_init(const stt32_backend_config_t* cfg) {
+extern "C" esp_err_t nonkikws_wakehubert_init(const nonkikws_backend_config_t* cfg) {
     if (g_inited) return ESP_ERR_INVALID_STATE;
     if (!cfg) return ESP_ERR_INVALID_ARG;
     g_nrec = 0; memset(&g_m, 0, sizeof g_m);
     // weights
-    const size_t need = OFF_N_LFC[NNET - 1] + (size_t)NC * sizeof(float);
-#ifdef ESP_PLATFORM
+    size_t need = 0;
     if (cfg->weights_partition) {
         const esp_partition_t* part = esp_partition_find_first(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, cfg->weights_partition);
         if (!part) { ESP_LOGE(TAG, "partition %s not found", cfg->weights_partition); return ESP_ERR_NOT_FOUND; }
-        // image = 128-byte WKH2 header + blob (tools/regen_wakehubert_weights.py)
+        // image = WKH3 (512-byte) header + blob (tools/regen_wakehubert_weights.py)
         const void* map = nullptr; esp_partition_mmap_handle_t h;
         esp_err_t e = esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &map, &h);
-        if (e != ESP_OK) { ESP_LOGE(TAG, "mmap %s: %s", cfg->weights_partition, esp_err_to_name(e)); return e; }
+        if (e != ESP_OK) { ESP_LOGE(TAG, "mmap %s: 0x%x", cfg->weights_partition, (unsigned)e); return e; }
         const uint8_t* b = (const uint8_t*)map;
-        e = wh_parse_image(b, part->size, need, cfg->weights_partition);
+        e = wh_parse_image(b, part->size, cfg->weights_partition, need);
         if (e != ESP_OK) { esp_partition_munmap(h); return e; }
-        g_wb = b + WKH2_HDR; g_mh = h; g_mapped = true;
-    } else
-#endif
-    {
-#ifdef STT32_WH_EMBED_WEIGHTS
-        // the embedded image is weights_partition.bin (WKH2 header + blob), parsed by the same function as the partition
-        esp_err_t e = wh_parse_image(stt32_wakehubert_weights, (size_t)(stt32_wakehubert_weights_end - stt32_wakehubert_weights), need, "embedded weights");
+        g_wb = b + WKH3_HDR; g_mh = h; g_mapped = true;
+    } else {
+#ifdef NONKIKWS_WH_EMBED_WEIGHTS
+        // the embedded image is weights_partition_wkh3.bin (WKH3 header + blob), parsed by the same function as the partition
+        const size_t bytes = (uintptr_t)nonkikws_wakehubert_weights_end - (uintptr_t)nonkikws_wakehubert_weights;
+        esp_err_t e = wh_parse_image(nonkikws_wakehubert_weights, bytes, "embedded weights", need);
         if (e != ESP_OK) return e;
-        g_wb = stt32_wakehubert_weights + WKH2_HDR;
+        g_wb = nonkikws_wakehubert_weights + WKH3_HDR;
 #else
         return ESP_ERR_INVALID_ARG;   // built without embedded weights: a partition is required
 #endif
     }
-    if (((uintptr_t)g_wb & 15) != 0) return ESP_ERR_INVALID_STATE;
+    if (((uintptr_t)g_wb & 15) != 0) { free_all(); return ESP_ERR_INVALID_STATE; }
     // work buffers and tables, sized for the largest (48,000-sample) window
     const uint32_t cp = cfg->work_caps;
     g_m.mel8 = (int8_t*)walloc("mel8", (size_t)(TMAX + 2) * 64 + 64, cp);
@@ -701,8 +844,8 @@ extern "C" esp_err_t stt32_wakehubert_init(const stt32_backend_config_t* cfg) {
     g_m.c1buf[1] = (int8_t*)walloc("c1buf1", (size_t)(FMAX + 4) * 64, cp);
     g_m.pre[0] = (int16_t*)walloc("pre0", (size_t)GTC * 384 * 2, cp);
     g_m.pre[1] = (int16_t*)walloc("pre1", (size_t)GTC * 384 * 2, cp);
-    g_m.acc = (int32_t*)walloc("acc", (size_t)NNET * NC * 4, cp);
-    g_m.lg = (float*)walloc("lg", (size_t)NNET * NC * 4, cp);
+    g_m.acc = (int32_t*)walloc("acc", (size_t)NNET * g_nc * sizeof(int32_t), cp);
+    g_m.lg = (float*)walloc("lg", (size_t)NNET * g_nc * sizeof(float), cp);
     g_m.ws = (fe::Ws*)walloc("fft_ws", sizeof(fe::Ws) * 2, cp);
     g_m.tw = walloc("fft_tw", fe::TW_BYTES, cp);
     g_m.win = walloc("hann_win", fe::WIN_BYTES, cp);
@@ -716,11 +859,11 @@ extern "C" esp_err_t stt32_wakehubert_init(const stt32_backend_config_t* cfg) {
 #endif
     // Weight copies: the flash cache thrashes on the GRU's repeated reads (W_hh every step).
     g_gru = g_wb + OFF_GRU_BEG;
-    if (cfg->weights_copy == STT32_WEIGHTS_COPY_ALL) {
+    if (cfg->weights_copy == NONKIKWS_WEIGHTS_COPY_ALL) {
         uint8_t* blk = (uint8_t*)walloc("weights_copy", need, cp);
         if (!blk) { init_fail(); return ESP_ERR_NO_MEM; }
         memcpy(blk, g_wb, need); g_wb = blk; g_gru = g_wb + OFF_GRU_BEG;
-    } else if (cfg->weights_copy != STT32_WEIGHTS_COPY_NONE) {   // GRU (and DEFAULT)
+    } else if (cfg->weights_copy != NONKIKWS_WEIGHTS_COPY_NONE) {   // GRU (and DEFAULT)
         uint8_t* blk = (uint8_t*)walloc("gru_weights", OFF_GRU_END - OFF_GRU_BEG, cp);
         if (!blk) { init_fail(); return ESP_ERR_NO_MEM; }
         memcpy(blk, g_gru, OFF_GRU_END - OFF_GRU_BEG); g_gru = blk;
@@ -736,7 +879,7 @@ extern "C" esp_err_t stt32_wakehubert_init(const stt32_backend_config_t* cfg) {
 #if WH_USE_TASK
     g_done = xSemaphoreCreateBinary(); g_exited = xSemaphoreCreateBinary(); g_job = nullptr;
     if (!g_done || !g_exited) { if (g_done) vSemaphoreDelete(g_done); if (g_exited) vSemaphoreDelete(g_exited); g_done = g_exited = nullptr; init_fail(); return ESP_ERR_NO_MEM; }
-    if (xTaskCreatePinnedToCore(worker_task, "stt32_wh_w1", 8192, nullptr, cfg->worker_priority, &g_worker, cfg->worker_core) != pdPASS) {
+    if (xTaskCreatePinnedToCore(worker_task, "nonkikws_wh_w1", 8192, nullptr, cfg->worker_priority, &g_worker, cfg->worker_core) != pdPASS) {
         vSemaphoreDelete(g_done); vSemaphoreDelete(g_exited); g_done = g_exited = nullptr; init_fail(); return ESP_ERR_NO_MEM;
     }
 #endif
@@ -747,7 +890,7 @@ extern "C" esp_err_t stt32_wakehubert_init(const stt32_backend_config_t* cfg) {
     return ESP_OK;
 }
 
-extern "C" void stt32_wakehubert_deinit(void) {
+extern "C" void nonkikws_wakehubert_deinit(void) {
     if (!g_inited) return;
 #if WH_USE_TASK
     g_job = nullptr; xTaskNotifyGive(g_worker);
@@ -763,10 +906,15 @@ extern "C" void stt32_wakehubert_deinit(void) {
 
 static uint32_t fnv(const uint8_t* p, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; } return h; }
 
+extern "C" size_t nonkikws_wakehubert_class_count(void) {
+    return g_inited ? (size_t)g_nc : 0;
+}
+
 // ---- one window: 0 = ok, 1 = no speech (scores untouched), 2 = bad argument, 3 = not initialized ----
-extern "C" int stt32_wakehubert_infer(const int16_t* pcm, size_t n_, float* scores, size_t class_count, stt32_wakehubert_info_t* info) {
+extern "C" int nonkikws_wakehubert_infer(const int16_t* pcm, size_t n_, float* scores, size_t class_count, nonkikws_wakehubert_info_t* info) {
     if (!g_inited) return 3;
-    if (!pcm || !scores || class_count != (size_t)NC || n_ < (size_t)fe_WIN || n_ > (size_t)NMAX) return 2;
+    const int nc = g_nc;
+    if (!pcm || !scores || class_count != (size_t)nc || n_ < (size_t)fe_WIN || n_ > (size_t)NMAX) return 2;
     int n = (int)n_;
     Run r; memset(&r, 0, sizeof r); r.C = CCH;
     int seg_s = 0, seg_e = 0;
@@ -791,7 +939,7 @@ extern "C" int stt32_wakehubert_infer(const int16_t* pcm, size_t n_, float* scor
 #endif
     r.mel8 = g_m.mel8; r.A = g_m.A; r.B = g_m.B; r.c1buf[0] = g_m.c1buf[0]; r.c1buf[1] = g_m.c1buf[1];
     r.pre[0] = g_m.pre[0]; r.pre[1] = g_m.pre[1];
-    r.acc = (int32_t(*)[NC])g_m.acc; r.lg = (float(*)[NC])g_m.lg;
+    r.acc = g_m.acc; r.lg = g_m.lg;
     memset(r.mel8, 0, 2 * 64);
     par(job_mel, &r); TMARK(1);
     memset(r.A, 0, (size_t)PADR * r.C);
@@ -811,16 +959,20 @@ extern "C" int stt32_wakehubert_infer(const int16_t* pcm, size_t n_, float* scor
     par(job_cls, &r); TMARK(7);
     uint32_t fcrc = fnv((const uint8_t*)r.featbuf + 256, (size_t)r.F * 128);
     // mean of the 10 softmax vectors
-    float mp[NC]; for (int k = 0; k < NC; k++) mp[k] = 0;
+    float e[NONKIKWS_WH_MAX_CLASSES];
+    for (int k = 0; k < nc; k++) scores[k] = 0;
     for (int nn = 0; nn < NNET; nn++) {
-        float mxl = r.lg[nn][0]; for (int k = 1; k < NC; k++) if (r.lg[nn][k] > mxl) mxl = r.lg[nn][k];
-        float e[NC], s = 0; for (int k = 0; k < NC; k++) { e[k] = expf(r.lg[nn][k] - mxl); s += e[k]; }
-        for (int k = 0; k < NC; k++) mp[k] += e[k] / s;
+        const float* logits = r.lg + nn * nc;
+        float mxl = logits[0]; for (int k = 1; k < nc; k++) if (logits[k] > mxl) mxl = logits[k];
+        float s = 0; for (int k = 0; k < nc; k++) { e[k] = expf(logits[k] - mxl); s += e[k]; }
+        for (int k = 0; k < nc; k++) scores[k] += e[k] / s;
     }
-    for (int k = 0; k < NC; k++) scores[k] = mp[k] * (1.0f / NNET);
+    for (int k = 0; k < nc; k++) scores[k] *= (1.0f / NNET);
     if (info) {
         info->seg_s = seg_s; info->seg_e = seg_e; info->T = r.T; info->F = r.F; info->mel_crc = mcrc; info->feat_crc = fcrc;
-        memcpy(info->acc, r.acc, sizeof info->acc);
+        for (int n = 0; n < NNET; n++) {
+            memcpy(info->acc[n], r.acc + n * nc, nc * sizeof(int32_t));
+        }
     }
     return 0;
 }

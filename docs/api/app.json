@@ -1,1 +1,1 @@
-{"bytes": 1456640, "sha256": "f50e3315d8acdb022e91ff2475296f95a40a3273d42712a90e662173691f4531", "version": "9b574cb", "stt32LayoutId": 1227443497}
+{"bytes": 1459968, "sha256": "246bc99952c8141f33aa4c05a0b86b4b3cc6771bf4ce6a12f9a141a19eba9423", "version": "1069ab7", "stt32LayoutId": 745319525, "stt32WakeFormats": ["WKH3"], "stt32WakeVarNc": {"encoderVersion": 1, "minNc": 17, "maxNc": 32, "appIntents": 20}}

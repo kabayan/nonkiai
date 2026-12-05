@@ -80,7 +80,7 @@
   // ---- model 枠に重みが入るか ----
   // 旧い区画表（factory 0x1C0000 / model 0x1D0000 / 0x170000）の model 枠から、末尾の記録 4 KB を除いた大きさ。v5 の重み（1,576,544 B）は入らない。
   // 前の世代（model 0x190000）と DLS-234 の世代（model も 0x190000）では、同じ重みが 57,760 B の余りで入る（枠 1,634,304 B。pf の重み 1,671,600 B は 37,296 B 超えて入らない）。
-  // 今の世代（DLS-247。model 0x19A000、枠 1,675,264 B）では、pf の重みが 3,664 B の余りで入る。
+  // DLS-247 の世代と今の世代（DLS-268。どちらも model 0x19A000、枠 1,675,264 B）では、pf の重みが 3,664 B の余りで入る。
   const LEGACY_MODEL_CAPACITY = 0x170000 - 4096;
   // capacity = 重みに使える大きさ（記録の 4 KB を除く）。route = 'usb'（区画表を書ける）か 'ble'（書けない）。
   function slotProblem({capacity, blobBytes, route = 'usb', legacy = capacity === LEGACY_MODEL_CAPACITY}) {
@@ -133,40 +133,98 @@
     if (entry) item.bundle = bundleUserdict(bytes, entry);
     return item;
   }
-  // ---- 起動語の重みのイメージ（stt32w 区画。WKH2。stt32 DLS-1106 の tools/wkh2.py、ファームの wakehubert.cpp の wh_parse_image が読む形）----
-  // 見出し 128 B（リトルエンディアン）+ blob（見出しの後ろにぴったり続く）。0 "WKH2" / 4 u32 blob 長 / 8 u16 見出し長（128）/ 10 u8 NC / 11 u8 NNET / 12 u32 layout_id /
-  // 16 u32 blob の CRC32 / 20 u8 x 39 シフト（右シフトは 1〜62、3 番目の SN は乗数で 1〜255）/ 59 起動語 id（ASCII 16 B・NUL 詰め）/ 75 表示名（UTF-8 32 B・NUL 詰め）/ 107〜127 は 0。
+  // ---- 起動語の重みのイメージ（stt32w 区画。WKH3。stt32 DLS-1117 の tools/wkh2.py、ファームの wakehubert.cpp の wh_parse_image が読む形）----
+  // 見出し 512 B（リトルエンディアン）+ blob（見出しの後ろにぴったり続く）。0 "WKH3" / 4 u32 blob 長 / 8 u16 見出し長（512）/ 10 u8 NC / 11 u8 NNET / 12 u32 layout_id /
+  // 16 u32 blob の CRC32 / 20 u8 x 39 シフト（右シフトは 1〜62、3 番目の SN は乗数で 1〜255）/ 59 起動語 id（ASCII 16 B・NUL 詰め）/ 75 表示名（UTF-8 32 B・NUL 詰め）/ 107 は 0 /
+  // 108 u32 名前の領域（128〜511）の CRC32 / 112〜127 は 0 / 128〜511 名前の領域: u8 個数（NC と同じ）、続けて名前ごとに u8 長さ + UTF-8 の本体（出力番号順。
+  // 0〜16 は公開ヘッダの intent、17 は起動語、18 は「歌って」）、残りは 0。
   // layout_id は、アプリに焼いた量子化の表（qlayout.h の NC と OFF_*）の版。アプリのと違う重みを端末は開かず、聞き取りが始まらない（ファームは起動時に ESP_LOGE を出して断る）。
-  // CRC32 はファームでは見ないので、書く側（ここ）で確かめる。旧い WKH1（見出し 16 B）はアプリが開かない。
-  const WAKE_HEADER = 128, WAKE_SHIFTS = 39, WAKE_NNET = 10, WAKE_ID_AT = 59, WAKE_NAME_AT = 75;
+  // CRC32 は blob も名前の領域もファームでは見ないので、書く側（ここ）で確かめる。
+  // 旧い WKH2（見出し 128 B）・WKH1（見出し 16 B）は、書くイメージとして断り、端末の stt32w から読んだときも中身は読まず「旧い形式」とだけ分かる（利用者の決定 2026-12-04「WKH2 はもう使わない」）。
+  const WAKE_HEADER = 512, WAKE_SHIFTS = 39, WAKE_NNET = 10, WAKE_ID_AT = 59, WAKE_NAME_AT = 75, WAKE_NAMES_CRC_AT = 108, WAKE_NAMES_AT = 128;
+  // WKH3 エンコーダ構造版 1（nonkiKWS-dev wakehubert.cpp / wakehubert_qlib.py）の固定オフセット表と可変 NC レイアウト算出（DLS-273）。
+  // NC (17..32) から 10 分類器のオフセット・必要 blob 長・期待 layout_id（CRC32）を一意に計算する。
+  const WAKE_MIN_NC = 17, WAKE_MAX_NC = 32, WAKE_ENCODER_BYTES = 999424 + 128 * 4;
+  const WAKE_ENC_OFFSETS = [
+    0, 256, 512, 66048, 67072, 966144, 998912, 999424,
+    68096, 139008, 209920, 280832, 69376, 140288, 211200, 282112, 70400, 141312, 212224, 283136,
+    71424, 142336, 213248, 284160, 136960, 207872, 278784, 349696, 137984, 208896, 279808, 350720,
+    351744, 505344, 658944, 812544, 450048, 603648, 757248, 910848, 499200, 652800, 806400, 960000,
+    500736, 654336, 807936, 961536, 502272, 655872, 809472, 963072, 503808, 657408, 811008, 964608,
+  ];
+  const align16 = n => (n + 15) & ~15;
+  function calcWakeLayout(nc, encoderVersion = 1) {
+    if (encoderVersion !== 1 || !Number.isInteger(nc) || nc < WAKE_MIN_NC || nc > WAKE_MAX_NC) return null;
+    const outBytes = nc * 4;
+    const sizes = [64 * 640, 64 * 4, 64 * 4, 64 * 320, 64 * 4, 64 * 4, nc * 128, outBytes, outBytes];
+    const clsOffsets = [];
+    let next = 0;
+    for (const sz of sizes) { clsOffsets.push(next); next = align16(next + sz); }
+    const stride = next;
+    const need = WAKE_ENCODER_BYTES + (WAKE_NNET - 1) * stride + clsOffsets[clsOffsets.length - 1] + outBytes;
+    const blobBytes = align16(need);
+    const words = [nc, ...WAKE_ENC_OFFSETS];
+    for (const off of clsOffsets) for (let n = 0; n < WAKE_NNET; n++) words.push(WAKE_ENCODER_BYTES + n * stride + off);
+    const buf = new Uint8Array(words.length * 4), view = new DataView(buf.buffer);
+    words.forEach((v, i) => view.setUint32(i * 4, v >>> 0, true));
+    return {nc, encoderVersion, layoutId: crc32(buf), need, blobBytes, imageBytes: WAKE_HEADER + blobBytes};
+  }
   const hex32 = value => '0x' + (value >>> 0).toString(16).padStart(8, '0');
   const printable = text => text.replace(/[\u0000-\u001f\u007f]/g, '\ufffd');     // 端末の中身は信用しない（textContent に入れる前に制御文字を除く）
   const wakeMagic = data => data.length >= 4 ? String.fromCharCode(data[0], data[1], data[2], data[3]) : '';
-  // 端末の stt32w（または重みのイメージ）の先頭から見出しを読む。format = 'WKH2'（読めた）/ 'WKH1'（旧い形式）/ 'unknown'（空・WKH でない・短い）。値の検査はしない。
+  // 名前の領域（128〜511 の 384 B）を読む。{names, problem}: 読めれば names（出力番号順の文字列の配列）、読めなければ problem（理由）。
+  // 規則は stt32 の tools/wkh2.py の _parse_names と同じ: 先頭 1 B が個数（NC と同じ）、続けて名前ごとに u8 長さ + UTF-8 の本体。名前の後ろは 0。
+  function parseWakeNames(area, nc) {
+    if (area[0] !== nc) return {names:null, problem:`名前の個数 ${area[0]} が NC ${nc} と違います`};
+    const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}), names = [];
+    let position = 1;
+    for (let index = 0; index < nc; index++) {
+      if (position >= area.length) return {names:null, problem:`名前 #${index} の長さの位置が領域の外です`};
+      const length = area[position];
+      if (position + 1 + length > area.length) return {names:null, problem:`名前 #${index}（${length} B）が領域に入りません`};
+      try { names.push(decoder.decode(area.subarray(position + 1, position + 1 + length))); }
+      catch (_) { return {names:null, problem:`名前 #${index} が UTF-8 ではありません`}; }
+      position += 1 + length;
+    }
+    if (area.subarray(position).some(b => b !== 0)) return {names:null, problem:'名前の後ろの領域が 0 ではありません'};
+    return {names, problem:null};
+  }
+  // 端末の stt32w（または重みのイメージ）の先頭から見出しを読む。format = 'WKH3'（読めた）/ 'WKH2'・'WKH1'（旧い形式。中身は読まない）/ 'unknown'（空・WKH でない・短い）。値の検査はしない。
+  // WKH3 の戻り値の names は名前の領域が読めたときの配列、読めなければ null（理由は namesProblem）。
   function readWakeHeader(input) {
     const data = input instanceof Uint8Array ? input : new Uint8Array(input);
     const magic = wakeMagic(data);
-    if (magic === 'WKH1') return {format:'WKH1'};
-    if (magic !== 'WKH2' || data.length < WAKE_HEADER) return {format:'unknown'};
+    if (magic === 'WKH1' || magic === 'WKH2') return {format:magic};
+    if (magic !== 'WKH3' || data.length < WAKE_HEADER) return {format:'unknown'};
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const zero = (start, length) => { const at = data.subarray(start, start + length).indexOf(0); return at < 0 ? start + length : start + at; };
-    return {format:'WKH2', blobBytes:view.getUint32(4, true), headerBytes:view.getUint16(8, true), nc:data[10], nnet:data[11], layoutId:view.getUint32(12, true),
-      crc:view.getUint32(16, true), shifts:Array.from(data.subarray(20, 20 + WAKE_SHIFTS)), reservedZero:data.subarray(107, WAKE_HEADER).every(b => b === 0),
+    const names = parseWakeNames(data.subarray(WAKE_NAMES_AT, WAKE_HEADER), data[10]);
+    return {format:'WKH3', blobBytes:view.getUint32(4, true), headerBytes:view.getUint16(8, true), nc:data[10], nnet:data[11], layoutId:view.getUint32(12, true),
+      crc:view.getUint32(16, true), shifts:Array.from(data.subarray(20, 20 + WAKE_SHIFTS)),
+      reservedZero:data[107] === 0 && data.subarray(WAKE_NAMES_CRC_AT + 4, WAKE_NAMES_AT).every(b => b === 0),      // 107 と 112〜127（108〜111 は名前の領域の CRC32）
+      namesCrc:view.getUint32(WAKE_NAMES_CRC_AT, true), names:names.names, namesProblem:names.problem,
       id:printable(asciiName(data, WAKE_ID_AT, 16)), name:printable(new TextDecoder('utf-8').decode(data.subarray(WAKE_NAME_AT, zero(WAKE_NAME_AT, 32))))};
   }
-  // 画面に出す今の起動語: WKH2 なら「表示名（id）」、WKH1 なら「旧い形式（WKH1）」、それ以外は「不明」。
+  // 画面に出す今の起動語: WKH3 なら「表示名（id）」、WKH2・WKH1 なら「旧い形式（WKH2）」、それ以外は「不明」。
   function wakeText(head) {
-    if (head?.format === 'WKH2') return `${head.name || '名前なし'}（${head.id || 'id なし'}）`;
-    return head?.format === 'WKH1' ? '旧い形式（WKH1）' : '不明';
+    if (head?.format === 'WKH3') return `${head.name || '名前なし'}（${head.id || 'id なし'}）`;
+    return head?.format === 'WKH2' || head?.format === 'WKH1' ? `旧い形式（${head.format}）` : '不明';
   }
-  // 書くイメージの検査。理由（文字列）か null。見出しの自己整合（magic・見出し長・NNET・blob 長・CRC32・シフトの値域・予約）と、expected（一覧の 1 件 {id, nc, layoutId}）との一致。
+  // 見出しの名前の一覧の表示（「0:いいえ 1:おはよう … 17:のんきちゃん 18:歌って」）。WKH3 で名前の領域が読めたときだけ。それ以外は空文字。
+  function wakeNamesText(head) {
+    return head?.format === 'WKH3' && Array.isArray(head.names) ? head.names.map((name, index) => `${index}:${printable(name)}`).join(' ') : '';
+  }
+  // 書くイメージの検査。理由（文字列）か null。見出しの自己整合（magic・見出し長・NNET・blob 長・CRC32・シフトの値域・予約・名前の領域の CRC32 と中身）と、
+  // expected（一覧の 1 件 {id, nc, layoutId, names}）との一致。WKH2・WKH1 は理由をつけて断る。
   // アプリとの組（layout_id がアプリのと同じか）は、アプリのイメージから読めないので、書き込みの計画（serial.js の createPlan）が (a)(b) で確かめる。
   function wakeImageProblem(input, expected = null) {
     const data = input instanceof Uint8Array ? input : new Uint8Array(input);
-    if (wakeMagic(data) === 'WKH1') return '旧い形式（WKH1）の重みです。アプリは WKH2 の重みだけを開きます（stt32 の WKH2 のイメージを選んでください）';
+    const magic = wakeMagic(data);
+    if (magic === 'WKH1') return '旧い形式（WKH1）の重みです。この画面が書く起動語は WKH3 のイメージだけです（stt32 の weights_partition_wkh3.bin を選んでください）';
+    if (magic === 'WKH2') return 'WKH2 の重みです。この画面が書く起動語は WKH3（見出し 512 B。起動語と intent の名前の一覧を持つ）のイメージだけです（stt32 の weights_partition_wkh3.bin を選んでください）';
     if (data.length < WAKE_HEADER) return `起動語の重みとして短すぎます（${fmt(data.length)} B。見出しだけで ${WAKE_HEADER} B 要ります）`;
     const head = readWakeHeader(data);
-    if (head.format !== 'WKH2') return '起動語の重みのイメージではありません（先頭が WKH2 ではありません）';
+    if (head.format !== 'WKH3') return '起動語の重みのイメージではありません（先頭が WKH3 ではありません）';
     if (head.headerBytes !== WAKE_HEADER) return `見出し長が ${head.headerBytes} です（${WAKE_HEADER} が要ります）`;
     if (head.nnet !== WAKE_NNET) return `NNET が ${head.nnet} です（ファームは ${WAKE_NNET} だけ受け付けます）`;
     if (WAKE_HEADER + head.blobBytes !== data.length)
@@ -178,12 +236,17 @@
       const top = i === 2 ? 255 : 62;
       if (!(head.shifts[i] >= 1 && head.shifts[i] <= top)) return `シフトの ${i + 1} 番目が ${head.shifts[i]} で、1〜${top} の外です`;
     }
-    if (!head.reservedZero) return '見出しの予約領域（107〜127）が 0 ではありません';
+    if (!head.reservedZero) return '見出しの予約領域（107 と 112〜127）が 0 ではありません';
+    const namesCrc = crc32(data.subarray(WAKE_NAMES_AT, WAKE_HEADER));
+    if (namesCrc !== head.namesCrc)
+      return `名前の領域（128〜511）の CRC32 が見出しと合いません（見出し ${hex32(head.namesCrc)}、領域 ${hex32(namesCrc)}）。ファームは CRC32 を見ないので、ここで止めます`;
+    if (head.namesProblem) return `名前の領域が不正です：${head.namesProblem}`;
     if (expected) {
       if (expected.id !== undefined && head.id !== expected.id) return `起動語 id が一覧と違います（イメージ ${head.id}、一覧 ${expected.id}）`;
       if (expected.nc !== undefined && head.nc !== expected.nc) return `NC が一覧と違います（イメージ ${head.nc}、一覧 ${expected.nc}）`;
       if (expected.layoutId !== undefined && head.layoutId !== expected.layoutId)
         return `layout_id が一覧と違います（イメージ ${hex32(head.layoutId)}、一覧 ${hex32(expected.layoutId)}）`;
+      if (Array.isArray(expected.names) && JSON.stringify(expected.names) !== JSON.stringify(head.names)) return '名前の一覧が、中継サーバの一覧と違います';
     }
     return null;
   }
@@ -198,7 +261,8 @@
     if (sha !== entry.sha256) throw new Error('起動語の重みの SHA-256 が一覧と違います');
     const problem = wakeImageProblem(bytes, entry);
     if (problem) throw new Error(problem);
-    return {kind:'wake', bytes, name, manifest:null, sha, wake:{id:entry.id, name:entry.name, status:entry.status, layoutId:entry.layoutId}};
+    const head = readWakeHeader(bytes);
+    return {kind:'wake', bytes, name, manifest:null, sha, wake:{id:entry.id, name:entry.name, status:entry.status, nc:head.nc, layoutId:entry.layoutId, names:head.names}};
   }
   function compareFlags(device, model) {
     return KEYS.flatMap(key => {
@@ -622,5 +686,5 @@
   }
   return {KEYS, OP, STATE, TARGET, WIRE_VERSION, ERRORS, LEGACY_MODEL_CAPACITY, compareFlags, validateManifest, validateMemo, memoText, voiceProblem, protocolProblem, decodeModelInfo, dictFormatProblem, dictProblem,
     weightsVocab, requiredFlags, checkVoiceFlags, voiceFlagsProblem, slotProblem, userdictProblem, prepareUserdict, relayUrl,
-    WAKE_HEADER, hex32, readWakeHeader, wakeText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
+    WAKE_HEADER, WAKE_MIN_NC, WAKE_MAX_NC, calcWakeLayout, hex32, readWakeHeader, wakeText, wakeNamesText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
 });

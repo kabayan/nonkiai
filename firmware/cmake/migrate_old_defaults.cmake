@@ -22,7 +22,7 @@
 # v2-excite の重みは消したので使い続ける道は無く、-D で明示した値でも、旧既定そのものの組なら移す。
 #
 # 移したあとは、キャッシュが v5 の組（<firmware>/data/sanotts/v5/female2pf-v5-int8.bin と 0 / 0 / 1.04f）になる（DLS-247 から pf の声。それまでは
-# female2-v5-int8.bin）。v5 は区画表も変わる（今の表は factory 0x178000、model 0x188000。firmware/partitions.csv の冒頭）ので、書き込みは全体
+# female2-v5-int8.bin）。v5 は区画表も変わる（今の表は factory 0x177000、model 0x187000。firmware/partitions.csv の冒頭）ので、書き込みは全体
 # （idf.py -p <PORT> flash）にすること。
 # 試験は tools/test_voice_defaults_migration.py。
 
@@ -51,7 +51,7 @@ function(nk_migrate_old_voice_defaults firmware_dir)
         "            NONKI_PHRASE_RULE_SBV2=1 / NONKI_TAIL_PAUSE=1 / NONKI_S_V=1.0f\n"
         "    これから: NK_MODEL_BIN=${v5_model}\n"
         "              NONKI_PHRASE_RULE_SBV2=0 / NONKI_TAIL_PAUSE=0 / NONKI_S_V=1.04f\n"
-        "  v5 は区画表も変わる（今の表は factory 0x178000、model 0x188000。firmware/partitions.csv の冒頭）ので、書き込みは全体にすること: idf.py -p <PORT> flash")
+        "  v5 は区画表も変わる（今の表は factory 0x177000、model 0x187000。firmware/partitions.csv の冒頭）ので、書き込みは全体にすること: idf.py -p <PORT> flash")
 
     set(NK_MODEL_BIN "${v5_model}" CACHE FILEPATH "model パーティションに書く重み blob" FORCE)
     set(NONKI_PHRASE_RULE_SBV2 "0" CACHE STRING "sanoTTS-jp: NONKI_PHRASE_RULE_SBV2" FORCE)

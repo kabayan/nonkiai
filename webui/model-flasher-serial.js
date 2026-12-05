@@ -16,18 +16,23 @@
   //   v5      前の世代: factory を縮め model を広げて v5 の重みが入る。userdict は 64 KB（0x620000）で、v4 のユーザー辞書（118,929 B）は入らない。LittleFS が末尾にある
   //   dls234  DLS-234 の世代: factory 0x1C0000・model 0x1D0000 のうえ、dict（0x360000）・stt32w・userdict（0x7E0000、128 KB）がすべて動き、LittleFS が無い。
   //           v4 のユーザー辞書は入るが、pf の重み（1,671,600 B。model 枠は記録を除いて 1,634,304 B）と v5-20261129d のユーザー辞書（437,441 B）は入らない
-  //   current 今の世代（DLS-247）: factory 0x178000・model 0x188000（0x19A000）のうえ、dict（0x322000）・stt32w（0x602000、0x193000）・userdict（0x795000、0x6B000 = 438,272 B）が
-  //           すべて動く。LittleFS は無いまま。pf の重みと v5-20261129d のユーザー辞書が入る
-  // legacy と v5 は factory と model の位置と大きさだけで見分ける（dict 以降は 2 世代で同じ）。dls234 と current は dict と userdict も照らす
-  // （dict 以降が前の 2 世代と違うので、model 枠だけで決めると、dict の位置が違う表をこの 2 世代と取り違える）。
+  //   dls247  DLS-247 の世代: factory 0x178000・model 0x188000（0x19A000）のうえ、dict（0x322000）・stt32w（0x602000、0x193000 = 1,650,688 B）・userdict（0x795000、0x6B000 = 438,272 B）が
+  //           すべて動く。LittleFS は無いまま。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に 1,600 B 入らない
+  //   current 今の世代（DLS-268）: DLS-247 の世代から factory を 0x1000 縮めて stt32w に回した。factory 0x177000・model 0x187000（0x19A000）・dict 0x321000・
+  //           stt32w（0x601000、0x194000 = 1,654,784 B。WKH3 の重み 1,652,288 B が 2,496 B の余りで入る）。userdict（0x795000、0x6B000）は動かない
+  // legacy と v5 は factory と model の位置と大きさだけで見分ける（dict 以降は 2 世代で同じ）。dls234・dls247・current は dict と userdict も照らす
+  // （dict 以降が前の 2 世代と違うので、model 枠だけで決めると、dict の位置が違う表をこの世代と取り違える）。stt32w は、dict と userdict の間の隙間で決まるので、照らさない。
   const LAYOUT = {
     legacy:{factory:{address:0x10000, size:0x1c0000}, model:{address:0x1d0000, size:0x170000}},
     v5:{factory:{address:0x10000, size:0x1a0000}, model:{address:0x1b0000, size:0x190000}},
     dls234:{factory:{address:0x10000, size:0x1c0000}, model:{address:0x1d0000, size:0x190000},
       dict:{address:0x360000, size:0x2e0000}, userdict:{address:0x7e0000, size:0x20000}},
-    current:{factory:{address:0x10000, size:0x178000}, model:{address:0x188000, size:0x19a000},
+    dls247:{factory:{address:0x10000, size:0x178000}, model:{address:0x188000, size:0x19a000},
       dict:{address:0x322000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
+    current:{factory:{address:0x10000, size:0x177000}, model:{address:0x187000, size:0x19a000},
+      dict:{address:0x321000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
   };
+  const STT32W_CURRENT = 0x194000;      // 今の世代の stt32w の大きさ（1,654,784 B）。LAYOUT は stt32w を持たないので、起動語の重みが古い世代の stt32w に入らないときの案内に使う
   function bytes(input) {
     if (typeof input === 'string') return Uint8Array.from(input, c => c.charCodeAt(0));
     return input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -91,16 +96,18 @@
   }
   const pickPartitions = rows => Object.fromEntries(rows.filter(p => ['factory','model','dict','userdict','stt32w'].includes(p.name)).map(p => [p.name,p]));
   function parsePartitions(input) { return pickPartitions(parsePartitionRows(input)); }
-  // 'legacy'（旧い世代）/ 'v5'（前の世代）/ 'dls234'（DLS-234 の世代）/ 'current'（今の世代）/ 'other'（ほか）。LAYOUT の行がすべて合うもので決める。
+  // 'legacy'（旧い世代）/ 'v5'（前の世代）/ 'dls234'（DLS-234 の世代）/ 'dls247'（DLS-247 の世代）/ 'current'（今の世代）/ 'other'（ほか）。LAYOUT の行がすべて合うもので決める。
   function layoutOf(partitions) {
     const same = (p, q) => Boolean(p) && p.address === q.address && p.size === q.size;
     return Object.keys(LAYOUT).find(name => Object.keys(LAYOUT[name]).every(key => same(partitions?.[key], LAYOUT[name][key]))) || 'other';
   }
-  // 今の世代ではない、見分けのつく表（旧い世代・前の世代・DLS-234 の世代）。新しい区画表へは「全体を書く」でだけ移れる（dict・音声認識の重み・ユーザー辞書の位置が動く）。
-  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234';
+  // 今の世代ではない、見分けのつく表（旧い世代・前の世代・DLS-234 の世代・DLS-247 の世代）。新しい区画表へは「全体を書く」でだけ移れる（model・dict・音声認識の重みの位置が動く。
+  // DLS-247 の世代からは、アプリとモデルの位置と大きさが変わるだけに見えても、dict と stt32w も 0x1000 動くので、アプリとモデルだけを書く移行にはできない）。
+  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234' || layout === 'dls247';
   function layoutText(partitions) {
     const layout = layoutOf(partitions), capacity = partitions.model.size - SECTOR, fmt = n => n.toLocaleString('ja-JP');
-    return layout === 'current' ? `今の世代（factory 0x178000・model 0x188000・dict 0x322000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書が入る。model 枠 ${fmt(capacity)} B）`
+    return layout === 'current' ? `今の世代（factory 0x177000・model 0x187000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書と WKH3 の起動語の重み（1,652,288 B）が入る。model 枠 ${fmt(capacity)} B）`
+      : layout === 'dls247' ? `DLS-247 の世代（factory 0x178000・model 0x188000・dict 0x322000・stt32w 0x602000 / 0x193000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
       : layout === 'dls234' ? `DLS-234 の世代（factory 0x1C0000・model 0x1D0000・dict 0x360000・userdict 0x7E0000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
         : layout === 'v5' ? `前の世代（factory 0x1A0000・model 0x1B0000。pf 前の v5 の重みは入る（pf の重みは入らない）。userdict は 64 KB で、v4 のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
           : layout === 'legacy' ? `旧い世代（factory 0x1C0000・model 0x1D0000・0x170000。v5 の重みは入らない。model 枠 ${fmt(capacity)} B）。v5 の声は「全体を書く」で入れます`
@@ -108,7 +115,7 @@
   }
   const legacyHint = partitions => layoutOf(partitions) === 'legacy'
     ? '端末の区画表は旧い世代（factory 0x1C0000・model 0x1D0000・0x170000）です。v5 の声は「全体を書く」（区画表ごと書き直す）でだけ入れられます' : '';
-  // アプリの先頭 4 KB にある、起動語の量子化の表の目印: NKSTT32L + 8 桁の 16 進（小文字、0x なし）+ NUL（firmware/main/app_stt32_layout.c。例 NKSTT32L0f777cc1）。
+  // アプリの先頭 4 KB にある、起動語の量子化の表の目印: NKSTT32L + 8 桁の 16 進（小文字、0x なし）+ NUL（firmware/main/app_stt32_layout.c。例 NKSTT32L49294d29）。
   // 値は qlayout.h の STT32_WH_LAYOUT_ID（stt32_wakehubert が起動時に、stt32w の重みの見出しの layout_id と照らす、アプリに焼いた量子化の表の版）。
   // 戻り値 = {count: 見つけた数, layoutId: ちょうど 1 つのときの値（u32）、それ以外は null, ids: 見つけた値の全部}。目印の入る前のアプリは count 0。
   function readAppLayout(input) {
@@ -116,48 +123,118 @@
     const ids = [...text.matchAll(/NKSTT32L([0-9a-f]{8})\x00/g)].map(match => parseInt(match[1],16));
     return {count:ids.length, layoutId:ids.length === 1 ? ids[0] : null, ids};
   }
-  // 起動語とアプリの組。起動語の重み（WKH2）は、アプリに焼いた量子化の表（layout_id）と同じ表のものでないと、端末が開かず聞き取りを始めない
-  // （アプリが起動時に ESP_LOGE を出して断る）。アプリは自分の layout_id を目印（NKSTT32L）で持つので、書き込みの後に端末に載るアプリの目印を読み、
-  // 書く起動語のイメージの layout_id と照らす:
-  //  - 同じ操作でアプリも書く → 書くアプリのイメージの目印（中継サーバのアプリでも手元のファイルでも同じ扱い。書く前の古いアプリではなく、交換後のアプリを見る）
-  //  - アプリを書かない → 端末の factory の先頭 4 KB（今のアプリ。currentApp）の目印
-  // 目印がちょうど 1 つあり、その値が起動語の layout_id と同じときだけ書ける。目印が無い（目印の入る前のアプリ・WKH1 時代のアプリ）・2 つ以上・違う値は書かない。
-  // 端末の stt32w の見出し（今の起動語）は、この判定に使わない（表示と「同じなら書かない」にだけ使う）。
-  // 満たすときは画面に出す確認の文を返し、そうでなければ理由を投げる。
-  function wakePair(wake, app, currentApp) {
-    const want = core.readWakeHeader(wake.bytes).layoutId, hex = core.hex32, written = Boolean(app);
-    const mark = readAppLayout(written ? app.bytes : currentApp), subject = written ? '選んだアプリ' : '端末のアプリ';
-    if (mark.count === 1 && mark.layoutId === want)
-      return `起動語とアプリの組：${written ? '同じ操作で書くアプリ' : '端末のアプリ'}の起動語の量子化の表の目印（NKSTT32L）が layout_id ${hex(want)} で、書く起動語のイメージと同じなので合います`;
-    const alsoApp = '中継サーバのアプリも一緒に書いてください（「中継サーバのアプリを取得（本体のビルド）」を選んで「アプリを書く」にチェックを入れます）';
-    const why = mark.count === 0
-      ? `${subject}に起動語の量子化の表の目印がありません（NKSTT32L。${written ? '目印が入る前の古いビルドです' : '目印が入る前のアプリ、または WKH1 時代のアプリです'}）`
-      : mark.count > 1 ? `${subject}に起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります（${mark.ids.map(hex).join('、')}）。どれがこのアプリの値か決められません`
-        : `${subject}の起動語の量子化の表（layout_id ${hex(mark.layoutId)}）は、書く起動語のイメージ（${hex(want)}）と違います`;
-    throw new Error(`起動語を書けません。${why}。起動語の重みは、アプリの量子化の表（layout_id）と合わないと端末が聞き取りを始めません。` +
-      (written ? '目印の入った、この起動語に合うアプリ（ビルドし直した中継サーバのアプリ）を選んでください' : alsoApp));
+  // アプリの先頭 4 KB にある、読める起動語の重みの形式の目印: "NKSTT32" + 形式の名前（WKH + 1 桁。今は WKH3）+ NUL（firmware/main/app_stt32_layout.c の nk_app_stt32_wake_format。DLS-268）。
+  // このアプリの stt32_wakehubert が読める重みの形式。WKH2 までしか読めない前のアプリ（2026-12-04 より前に配った prebuilt）は、NKSTT32L を同じ値（49294d29）で持っていても、この目印を持たない。
+  // 戻り値 = 見つけた形式の名前の配列（重複なし・並べ替え済み。目印の入る前のアプリは []）。
+  function readAppWakeFormats(input) {
+    const data = bytes(input).subarray(0,SECTOR), text = new TextDecoder().decode(data);
+    return [...new Set([...text.matchAll(/NKSTT32(WKH[0-9])\x00/g)].map(match => match[1]))].sort();
   }
-  // アプリだけ（起動語は書かない）を書くときの、端末に残る起動語の重みとの組（DLS-260）。wakePair が「書く起動語と、書き込みの後に載るアプリ」を照らすのに対し、
-  // こちらは「書くアプリと、端末の stt32w に残る起動語」を照らす。アプリを替えて起動語を替えないと、アプリの量子化の表（layout_id）と端末に残る重みが合わなくなり、
-  // 端末は起動語を開かず聞き取りを始めない（出力の数（NC）の違う 18 出力の重みと 19 出力のアプリなど。ファームは起動時に ESP_LOGE を出して断る）。
-  // deviceWake = 端末の stt32w の見出し（core.readWakeHeader の戻り値。区画が無ければ null）。戻り値は {note} か {warning}、起動語を持たない端末は null。決められなければ理由を投げる。
-  //  - 目印がちょうど 1 つで、端末の起動語（WKH2）の layout_id と同じ → note（合う）
-  //  - 目印がちょうど 1 つで、端末の起動語（WKH2）の layout_id と違う / 端末の起動語が旧い形式（WKH1）→ 書かない。このアプリに合う起動語も一緒に書く（投げる）
-  //  - 端末の起動語（WKH2・WKH1）に対して、目印が 2 つ以上 → 書かない（どれがこのアプリの値か決められない。投げる）
-  //  - 目印が無い（目印の入る前のアプリ）、または端末の起動語が空・読めない → warning（組を確かめられない。書いても、今の端末の状態を悪くするとは言えないので止めない）
+  // アプリの先頭 4 KB にある、可変 intent 数（NC）対応の目印: "NKSTT32V<enc>,<min>,<max>,<app_intents>" + NUL（firmware/main/app_stt32_layout.c。DLS-273）。
+  // count = 見つけた数。ちょうど 1 つで値が妥当なら invalid: false・encoderVersion / minNc / maxNc / appIntents を返す。2 つ以上または値が不正なら invalid: true。
+  function readAppWakeVarNc(input) {
+    const data = bytes(input).subarray(0,SECTOR), text = new TextDecoder().decode(data);
+    const matches = [...text.matchAll(/NKSTT32V(\d+),(\d+),(\d+),(\d+)\x00/g)];
+    if (matches.length === 0) return {count:0, invalid:false, encoderVersion:null, minNc:null, maxNc:null, appIntents:null};
+    if (matches.length > 1) return {count:matches.length, invalid:true, encoderVersion:null, minNc:null, maxNc:null, appIntents:null};
+    const [encoderVersion, minNc, maxNc, appIntents] = matches[0].slice(1).map(Number);
+    const ok = [encoderVersion, minNc, maxNc, appIntents].every(Number.isSafeInteger) &&
+      encoderVersion >= 1 && minNc >= 1 && minNc <= maxNc && maxNc <= 32 && appIntents >= 1 && appIntents <= maxNc;
+    return ok ? {count:1, invalid:false, encoderVersion, minNc, maxNc, appIntents}
+      : {count:1, invalid:true, encoderVersion, minNc, maxNc, appIntents};
+  }
+  // モデル出力数（nc）とアプリ対応数（appIntents）の差を画面へ伝える補足文（DLS-273 §4.2・§5.3）。
+  function wakeNcDiffNote(modelNc, appIntents) {
+    const base = modelNc === appIntents
+      ? `モデルの出力数（${modelNc}）とアプリの対応数（${appIntents}）は同じです`
+      : modelNc < appIntents
+        ? `モデルの出力数は ${modelNc}、アプリの対応数は ${appIntents} です（モデルに無い intent は反応しませんが、収録済みの intent と起動語はそのまま使えます）`
+        : `モデルの出力数は ${modelNc}、アプリの対応数は ${appIntents} です（アプリ未対応の追加 intent は無視されますが、対応済みの intent と起動語はそのまま使えます）`;
+    return modelNc === 17 ? `${base}（起動語の出力を持たない 17 出力モデルのため、起動語待受は使えません）` : base;
+  }
+  const WAKE_FORMAT = 'WKH3';          // この画面が書く起動語の重みの形式（アプリがこの形式を読める目印 NKSTT32WKH3 を持つことが要る）
+  // WKH3 を読めない（目印が無い）アプリの理由の文。subject は「選んだアプリ」「端末のアプリ」「書くアプリ」など。
+  const noWake3 = subject => `${subject}は ${WAKE_FORMAT} の起動語の重みを読めません（読める重みの形式の目印 NKSTT32${WAKE_FORMAT} がありません。` +
+    `WKH2 までしか読めない前のアプリです。量子化の表の目印 NKSTT32L が同じ値でも、このアプリは ${WAKE_FORMAT} の重みを開かず、聞き取りが始まりません）`;
+  // 可変 NC 目印（NKSTT32V）を持つアプリと WKH3 見出し（head）の照合。合えば {expected, diff}、合わなければ {error} を返す。
+  function checkVarNcWake(varNc, head, subject) {
+    const hex = core.hex32;
+    if (varNc.invalid) return {error: `${subject}の可変 intent 数対応の目印（NKSTT32V）が不正または重複しています（${varNc.count} 個）`};
+    if (head.nc < varNc.minNc || head.nc > varNc.maxNc)
+      return {error: `起動語の出力数（NC ${head.nc}）が${subject}の対応範囲（${varNc.minNc}〜${varNc.maxNc}）の外です`};
+    const expected = core.calcWakeLayout(head.nc, varNc.encoderVersion);
+    if (varNc.encoderVersion !== 1 || !expected)
+      return {error: `${subject}のエンコーダ構造版（${varNc.encoderVersion}）にこの書き込み画面が対応していません`};
+    if (head.layoutId !== expected.layoutId)
+      return {error: `起動語の layout_id（${hex(head.layoutId)}）が、NC ${head.nc} の期待 layout_id（${hex(expected.layoutId)}）と一致しません（構造が違う別世代または壊れた重みです）`};
+    if (head.blobBytes < expected.need)
+      return {error: `起動語の blob 長（${fmt(head.blobBytes)} B）が、NC ${head.nc} に必要な長さ（${fmt(expected.need)} B）より短いです`};
+    return {expected, diff: wakeNcDiffNote(head.nc, varNc.appIntents)};
+  }
+  // 起動語とアプリの組。
+  //  - 可変 NC 目印（NKSTT32V）を持つアプリ（DLS-273）: WKH3 目印（NKSTT32WKH3）があり、見出しの NC が許容範囲内・算出 layout_id 一致・blob 長十分なら許可（19・20・21 出力等）。
+  //  - 目印が無い旧アプリ: 従来どおり NKSTT32L の完全一致かつ NKSTT32WKH3 のみ許可。
+  function wakePair(wake, app, currentApp) {
+    const head = core.readWakeHeader(wake.bytes), want = head.layoutId, hex = core.hex32, written = Boolean(app);
+    const source = written ? app.bytes : currentApp, mark = readAppLayout(source), reads = readAppWakeFormats(source).includes(WAKE_FORMAT), varNc = readAppWakeVarNc(source), subject = written ? '選んだアプリ' : '端末のアプリ';
+    const alsoApp = '中継サーバのアプリも一緒に書いてください（「中継サーバのアプリを取得（本体のビルド）」を選んで「アプリを書く」にチェックを入れます）';
+    const layoutReason = '起動語の重みは、アプリの量子化の表（layout_id）と合わないと端末が聞き取りを始めません。';
+    if (varNc.count > 0) {
+      if (!reads) {
+        throw new Error(`起動語を書けません。${noWake3(subject)}。` + (written
+          ? `目印の入った、この起動語に合うアプリ（${WAKE_FORMAT} を読める目印 NKSTT32${WAKE_FORMAT} を持つ、ビルドし直した中継サーバのアプリ）を選んでください`
+          : alsoApp));
+      }
+      const checked = checkVarNcWake(varNc, head, subject);
+      if (checked.error) {
+        throw new Error(`起動語を書けません。${checked.error}。` + (written
+          ? 'この起動語に合うアプリ、または正当な WKH3 の起動語を選び直してください'
+          : alsoApp));
+      }
+      return `起動語とアプリの組：${written ? '同じ操作で書くアプリ' : '端末のアプリ'}は可変 intent 数対応（目印 NKSTT32V、エンコーダ版 ${varNc.encoderVersion}・${varNc.minNc}〜${varNc.maxNc} 出力）で、` +
+        `書く起動語（NC ${head.nc}・layout_id ${hex(want)}）は算出 layout_id と一致し、${WAKE_FORMAT} を読める目印（NKSTT32${WAKE_FORMAT}）もあるので合います。${checked.diff}`;
+    }
+    if (mark.count === 1 && mark.layoutId === want && reads)
+      return `起動語とアプリの組：${written ? '同じ操作で書くアプリ' : '端末のアプリ'}の起動語の量子化の表の目印（NKSTT32L）が layout_id ${hex(want)} で、書く起動語のイメージと同じで、` +
+        `${WAKE_FORMAT} を読める目印（NKSTT32${WAKE_FORMAT}）もあるので合います`;
+    const why = mark.count === 0
+      ? `${subject}に起動語の量子化の表の目印がありません（NKSTT32L。${written ? '目印が入る前の古いビルドです' : '目印が入る前のアプリです'}）`
+      : mark.count > 1 ? `${subject}に起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります（${mark.ids.map(hex).join('、')}）。どれがこのアプリの値か決められません`
+        : mark.layoutId !== want ? `${subject}の起動語の量子化の表（layout_id ${hex(mark.layoutId)}）は、書く起動語のイメージ（${hex(want)}）と違います`
+          : noWake3(subject);
+    const lead = mark.count === 1 && mark.layoutId === want ? `起動語を書けません。${why}。` : `起動語を書けません。${why}。${layoutReason}`;
+    throw new Error(lead + (written
+      ? `目印の入った、この起動語に合うアプリ（${WAKE_FORMAT} を読める目印 NKSTT32${WAKE_FORMAT} と、起動語と同じ layout_id の目印 NKSTT32L を持つ、ビルドし直した中継サーバのアプリ）を選んでください`
+      : alsoApp));
+  }
+  // アプリだけ（起動語は書かない）を書くときの、端末に残る起動語の重みとの組（DLS-260 / DLS-273）。
   function appWakePair(app, deviceWake) {
     if (!deviceWake) return null;
-    const mark = readAppLayout(app.bytes), hex = core.hex32, head = deviceWake;
-    const have = head.format === 'WKH2' ? `${core.wakeText(head)}、layout_id ${hex(head.layoutId)}` : head.format === 'WKH1' ? '旧い形式（WKH1）' : null;
+    const mark = readAppLayout(app.bytes), hex = core.hex32, head = deviceWake, reads = readAppWakeFormats(app.bytes).includes(WAKE_FORMAT), varNc = readAppWakeVarNc(app.bytes);
+    const old = head.format === 'WKH2' || head.format === 'WKH1';
+    const have = head.format === 'WKH3' ? `${core.wakeText(head)}、layout_id ${hex(head.layoutId)}` : old ? `旧い形式（${head.format}）` : null;
+    const cannotOpen = () => new Error(`アプリだけを書けません。端末に残る起動語（${have}）は ${WAKE_FORMAT} ですが、${noWake3('書くアプリ')}。` +
+      `このアプリに替えると、端末は残っている起動語を開かず、聞き取りが始まらなくなります。${WAKE_FORMAT} を読める目印（NKSTT32${WAKE_FORMAT}）の入ったアプリ（ビルドし直した中継サーバのアプリ）を選んでください`);
     const alsoWake = '起動語も一緒に書いてください（「起動語」の欄でこのアプリの layout_id と同じ起動語を選び、「起動語を書く」にチェックを入れて、照合し直します）';
     const reason = '起動語の重みは、アプリの量子化の表（layout_id）と合わないと端末が聞き取りを始めません。';
-    if (mark.count === 1 && head.format === 'WKH2') {
-      if (mark.layoutId === head.layoutId)
-        return {note:`起動語とアプリの組：書くアプリの起動語の量子化の表の目印（NKSTT32L）は layout_id ${hex(mark.layoutId)}で、端末に残る起動語（${have}）と同じなので合います`};
-      throw new Error(`アプリだけを書けません。書くアプリの起動語の量子化の表の layout_id（${hex(mark.layoutId)}）が、端末に残る起動語（${have}）と違います。${reason}${alsoWake}`);
+    if (varNc.count > 0 && head.format === 'WKH3') {
+      if (!reads) throw cannotOpen();
+      const checked = checkVarNcWake(varNc, head, '書くアプリ');
+      if (checked.error) throw new Error(`アプリだけを書けません。端末に残る起動語（${have}）について、${checked.error}。${alsoWake}`);
+      return {note: `起動語とアプリの組：書くアプリは可変 intent 数対応（目印 NKSTT32V、エンコーダ版 ${varNc.encoderVersion}・${varNc.minNc}〜${varNc.maxNc} 出力）で、` +
+        `端末に残る起動語（${have}、NC ${head.nc}）は算出 layout_id と一致し、${WAKE_FORMAT} を読める目印（NKSTT32${WAKE_FORMAT}）もあるので合います。${checked.diff}`};
     }
-    if (mark.count === 1 && head.format === 'WKH1')
-      throw new Error(`アプリだけを書けません。端末に残る起動語は旧い形式（WKH1）で、書くアプリ（layout_id ${hex(mark.layoutId)}）は WKH2 の重みだけを開きます。${reason}${alsoWake}`);
+    if (varNc.invalid && have)
+      throw new Error(`アプリだけを書けません。書くアプリの可変 intent 数対応の目印（NKSTT32V）が不正または重複しています（${varNc.count} 個）。${alsoWake}`);
+    if (mark.count === 1 && head.format === 'WKH3') {
+      if (mark.layoutId !== head.layoutId)
+        throw new Error(`アプリだけを書けません。書くアプリの起動語の量子化の表の layout_id（${hex(mark.layoutId)}）が、端末に残る起動語（${have}）と違います。${reason}${alsoWake}`);
+      if (!reads) throw cannotOpen();
+      return {note:`起動語とアプリの組：書くアプリの起動語の量子化の表の目印（NKSTT32L）は layout_id ${hex(mark.layoutId)}で、端末に残る起動語（${have}）と同じで、${WAKE_FORMAT} を読める目印（NKSTT32${WAKE_FORMAT}）もあるので合います`};
+    }
+    if (mark.count === 0 && head.format === 'WKH3' && !reads) throw cannotOpen();
+    if (mark.count === 1 && old)
+      throw new Error(`アプリだけを書けません。端末に残る起動語は旧い形式（${head.format}）で、中身を読まないので、書くアプリ（layout_id ${hex(mark.layoutId)}）との組を確かめられません（この画面が書く起動語は WKH3 だけです）。${reason}${alsoWake}`);
     if (mark.count > 1 && have)
       throw new Error(`アプリだけを書けません。書くアプリに起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります（${mark.ids.map(hex).join('、')}）。` +
         `どれがこのアプリの値か決められず、端末に残る起動語（${have}）との組を確かめられません。目印がちょうど 1 つのアプリを選ぶか、${alsoWake}`);
@@ -165,7 +242,8 @@
       : mark.count > 1 ? `書くアプリに起動語の量子化の表の目印（NKSTT32L）が ${mark.count} 個あります` : null;
     const there = have ? `端末に残る起動語（${have}）との組を確かめられません。聞き取りが始まらないときは、${alsoWake}`
       : `端末の起動語（stt32w）が空か、読めません。組を確かめる起動語がないので、アプリに合う起動語を書くまで聞き取りは始まりません。${alsoWake}`;
-    return {warning:`起動語とアプリの組：${cause ? cause + '。' : ''}${there}`};
+    return {warning:`起動語とアプリの組：${cause ? cause + '。' : ''}${there}` +
+      (reads ? '' : `。また、${noWake3('書くアプリ')}。この画面が書く起動語は ${WAKE_FORMAT} だけなので、このアプリには起動語を書けません`)};
   }
   // ユーザー辞書（model-builder の bundle のもの。core.prepareUserdict が item.bundle を付ける。DLS-236）と本辞書の組。ユーザー辞書の blob は本辞書の KeyCodec で作る
   // （nonki_dict.c）ので、組の本辞書でない端末では開けないか、読みが合わない。build-flags.json の userdict.dictSha256（item.bundle.dictSha256）が、
@@ -255,8 +333,8 @@
   // 区画表を書き換える書き込みの検査。書き換えで位置・大きさが変わってよいのは factory（アプリ）と model（モデルと記録）だけで、
   // その 2 つは同じ書き込みで必ず書き直す。ほかの区画（nvs・phy_init・dict・userdict・stt32w など）は位置も大きさも同じで、
   // 中身に触れない。それ以外が変わる表は、この書き込みでは扱わず「全体を書く」へ回す。
-  // 今の世代（DLS-247）の表は、旧い世代・前の世代・DLS-234 の世代から dict・stt32w・userdict がすべて動く（littlefs は前の世代から無くなる）ので、この検査が必ず断る
-  // （アプリとモデルだけを書いて表を替えると、辞書・音声認識の重み・ユーザー辞書が新しい位置に無いまま、読めなくなる）。
+  // 今の世代（DLS-268）の表は、旧い世代・前の世代・DLS-234 の世代から dict・stt32w・userdict がすべて動き、DLS-247 の世代からも dict と stt32w が 0x1000 動く（userdict は動かない）ので、
+  // この検査が必ず断る（アプリとモデルだけを書いて表を替えると、辞書・音声認識の重みが新しい位置に無いまま、読めなくなる）。
   function tablePlanProblem(deviceRows, newRows, items) {
     const same = (a, b) => ['address','size','type','subtype','flags'].every(k => a[k] === b[k]);
     const oldBy = new Map(deviceRows.map(p => [p.name, p])), newBy = new Map(newRows.map(p => [p.name, p]));
@@ -285,6 +363,10 @@
   const userdictSlotProblem = (length, capacity, layout) => `ユーザー辞書の領域イメージ（${length.toLocaleString('ja-JP')} B）が端末の userdict 区画（${capacity.toLocaleString('ja-JP')} B）に収まりません。` +
     (isStaleLayout(layout) && length <= LAYOUT.current.userdict.size
       ? `今の区画表の userdict 区画は ${LAYOUT.current.userdict.size.toLocaleString('ja-JP')} B（v5-20261129d のユーザー辞書は SUD1 のヘッダ込みで 437,441 B）で、入ります。「全体を書く」で今の区画表に書き直してください` : '');
+  // 起動語の重み（WKH3。1,651,008 B）が stt32w に入らないときの案内。DLS-247 の世代までの stt32w（0x193000 = 1,650,688 B）には 320 B 入らず、今の世代（0x194000 = 1,654,784 B）には入る。
+  const wakeSlotProblem = (length, capacity, layout) => `起動語の重み（${fmt(length)} B）が stt32w（${fmt(capacity)} B）に収まりません。` +
+    (isStaleLayout(layout) && length <= STT32W_CURRENT
+      ? `今の区画表の stt32w は ${fmt(STT32W_CURRENT)} B で、入ります。「全体を書く」で今の区画表に書き直してください` : '');
   // 全対象を検証してから返す。モデルの最後のセクタを重みが侵食しない。
   // device = {rows, modelVocab}：端末の表の全行と、端末の model に入っている声の語彙（読めたとき）。区画表を書くときは rows が要る。
   async function createPlan(partitions, items, currentApp, device = {}) {
@@ -301,12 +383,12 @@
       if (problem) throw new Error(problem);
       target = pickPartitions(newRows);
     }
-    // 起動語（stt32w）。旧い世代の端末にはアプリが WKH1 用なので書かない。書くのは、イメージが自己整合で、書き込みの後に端末に載るアプリの目印と layout_id が同じときだけ。
+    // 起動語（stt32w）。旧い世代の端末にはアプリが旧い形式の重み用なので書かない。書くのは、イメージが WKH3 で自己整合で、書き込みの後に端末に載るアプリの目印と layout_id が同じときだけ。
     plan.notes = [];
     const wake = items.find(i => i.kind === 'wake');
     if (wake) {
       if (layoutOf(partitions) === 'legacy')
-        throw new Error('旧い区画表の端末には起動語を書けません（旧い世代のアプリは旧い形式の重み WKH1 用です）。「全体を書く」で今の区画表とアプリにして、つなぎ直してから書いてください');
+        throw new Error('旧い区画表の端末には起動語を書けません（旧い世代のアプリは旧い形式の重み用です）。「全体を書く」で今の区画表とアプリにして、つなぎ直してから書いてください');
       const slot = target.stt32w;
       if (!slot) throw new Error('端末の区画表に起動語の領域（stt32w）がありません。この端末には起動語を書けません');
       if (slot.type !== 1 || slot.subtype !== 0x43 || slot.flags !== 0) throw new Error('起動語の領域（stt32w）の種類または属性が不正です');
@@ -315,7 +397,7 @@
       plan.notes.push(wakePair(wake, app, currentApp));
     }
     // アプリだけ（起動語は書かない）を書くときは、端末に残る起動語（stt32w）との組も照らす（DLS-260）。device.wake は readDevice が読む（無ければ照らさない）。
-    // 旧い世代の端末は、アプリが WKH1 用で起動語（WKH2）を書けないので、この組の検査の対象にしない（アプリのフラグの検査と「全体を書く」の案内が先に止める）。
+    // 旧い世代の端末は、アプリが旧い形式の重み用で起動語を書けないので、この組の検査の対象にしない（アプリのフラグの検査と「全体を書く」の案内が先に止める）。
     if (app && !wake && device.wake !== undefined && layoutOf(partitions) !== 'legacy') {
       const pair = appWakePair(app, device.wake);
       if (pair?.note) plan.notes.push(pair.note);
@@ -350,7 +432,7 @@
       const capacity = p.size - (item.kind === 'model' ? SECTOR : 0);
       if (!data.length || data.length > capacity) throw new Error((item.kind === 'model' && data.length &&
         core.slotProblem({capacity, blobBytes:data.length, route:'usb', legacy:layoutOf(target) === 'legacy'})) ||
-        (item.kind === 'wake' && data.length && `起動語の重み（${data.length.toLocaleString('ja-JP')} B）が stt32w（${capacity.toLocaleString('ja-JP')} B）に収まりません`) ||
+        (item.kind === 'wake' && data.length && wakeSlotProblem(data.length, capacity, layoutOf(target))) ||
         (item.kind === 'userdict' && data.length && userdictSlotProblem(data.length, capacity, layoutOf(target))) || `${item.kind} が領域に収まりません`);
       if (item.kind === 'app') { const problem = await appProblem(data); if (problem) throw new Error(problem); }
       if (item.kind === 'dict' && core.dictFormatProblem(data)) throw new Error(core.dictFormatProblem(data));
@@ -390,7 +472,7 @@
     const rows = parsePartitionRows(await loader.readFlash(TABLE_ADDRESS,TABLE_BYTES));
     return {rows, partitions:pickPartitions(rows)};
   }
-  // 端末の stt32w の先頭の見出し（128 B）。区画が無ければ null。読めなかったときは、空や WKH でないのと同じ 'unknown' にする。画面の「端末の今の起動語」の表示にだけ使う（アプリとの組の判定には使わない）。
+  // 端末の stt32w の先頭の見出し（WKH3 は 512 B）。区画が無ければ null。読めなかったときは、空や WKH でないのと同じ 'unknown' にする。旧い形式（WKH2・WKH1）は format だけ。画面の「端末の今の起動語」の表示と、アプリだけを書くときの組の検査（appWakePair）に使う。
   async function readWake(loader, part) {
     if (!part) return null;
     try { return core.readWakeHeader(bytes(await loader.readFlash(part.address,core.WAKE_HEADER))); }
@@ -518,7 +600,7 @@
       }
       for (const part of changed) {
         phase = part.target; const started = Date.now();
-        // 先頭 4 B（magic）を 0 にして本文を書き、照合してから先頭を確定する対象。起動語（stt32w）の先頭は WKH2 で、0 のままならアプリは開かず聞き取りを始めない（半端な重みでは動かない）。
+        // 先頭 4 B（magic）を 0 にして本文を書き、照合してから先頭を確定する対象。起動語（stt32w）の先頭は WKH3 で、0 のままならアプリは開かず聞き取りを始めない（半端な重みでは動かない）。
         const staged = part.target === 'model' || part.target === 'dict' || part.target === 'userdict' || part.target === 'wake';
         const transferTotal = part === headerOnlyModel ? SECTOR*2 : staged ? Math.max(SECTOR,part.bytes.length)+SECTOR : part.bytes.length;
         let transferred = part === guardedModel ? SECTOR : 0;
@@ -565,6 +647,39 @@
       return {ok:true,warnings,notes,completed,skipped,recommitted,invalidated,pending:[]};
     } catch (error) { return {ok:false,warnings,notes,error,phase,completed,skipped,recommitted,invalidated,pending}; }
   }
+  // 「全体を書く」の一式（{files:[{name,address,bytes}]}）の各ファイルが、同じ一式の区画表（0x8000 のファイル）の、書く先の区画に収まるか。収まらなければ理由、収まれば null。
+  // 一式は端末の今の表でなく、一式の区画表（書き込みの後の表）で書く。区画の大きさを超える中身は、後ろの区画の先頭を上書きして壊す。例: firmware/build に古いビルド
+  // （DLS-247 の世代の区画表とアプリ）が残り、同じ場所の重みだけが新しくなると、stt32w（0x602000 から 0x193000 = 1,650,688 B）に WKH3 の重み（1,651,008 B）が 320 B はみ出し、
+  // 0x795000 のユーザー辞書の先頭を壊す（一式の中にユーザー辞書は無いので、ファイルどうしの重なり検査では見つからない）。書く前に、一式の全ファイルについて確かめる:
+  //  - ブートローダー（0x0）は区画表の手前（0x8000）まで、区画表（0x8000）は 1 セクタ（0x9000）までに収まる
+  //  - ほかは、先頭の番地を含む区画が一式の区画表にあり、ファイルの末尾がその区画の末尾を超えない。モデルの重み（model）は、区画の最後のセクタ（model_record の置き場）を侵さない
+  //  - 名前が区画を指すもの（app は factory、model・dict・stt32w・userdict は同じ名前、model_record は model）は、その区画に書かれる（名前と番地が食い違う一式は書かない）
+  const FULL_OWNER = {app:'factory', model:'model', model_record:'model', dict:'dict', stt32w:'stt32w', userdict:'userdict'};
+  function fullImageProblem(image) {
+    if (!Array.isArray(image?.files)) return '一式が不正です';
+    const table = image.files.find(f => f.address === TABLE_ADDRESS);
+    if (!table) return '一式に区画表（0x8000）がありません。書いた後の区画に収まるかを確かめられません';
+    let rows;
+    try { rows = parsePartitionRows(table.bytes); } catch (error) { return `一式の区画表を読めません（${error.message}）`; }
+    const at = n => '0x' + Number(n).toString(16);
+    for (const file of image.files) {
+      const length = bytes(file.bytes).length, end = file.address + length;
+      if (file.address === TABLE_ADDRESS) { if (end > TABLE_ADDRESS + SECTOR) return `区画表（${fmt(length)} B）が 1 セクタ（${at(TABLE_ADDRESS)} から ${fmt(SECTOR)} B）に収まりません`; continue; }
+      if (file.address === 0) { if (end > TABLE_ADDRESS) return `${file.name}（${fmt(length)} B）が区画表の手前（${at(TABLE_ADDRESS)} まで）に収まりません`; continue; }
+      const part = rows.find(row => row.address <= file.address && file.address < row.address + row.size);
+      if (!part) return `${file.name}（${at(file.address)} から ${fmt(length)} B）は、一式の区画表のどの区画にも入りません`;
+      const owner = FULL_OWNER[file.name];
+      if (owner && owner !== part.name) return `${file.name}（${at(file.address)}）は一式の区画表で ${part.name} の中にあり、${owner} ではありません。名前と番地が食い違う一式は書けません`;
+      const limit = part.address + part.size - (file.name === 'model' ? SECTOR : 0);
+      if (end > limit) {
+        const over = end - limit, hit = rows.filter(row => row !== part && row.address < end && row.address + row.size > part.address + part.size).map(row => `${row.name}（${at(row.address)}）`);
+        return `${file.name}（${fmt(length)} B）が、一式の区画表の ${part.name}（${at(part.address)} から ${fmt(part.size)} B${file.name === 'model' ? '。最後の 4,096 B は記録の置き場' : ''}）に ${fmt(over)} B 収まりません。` +
+          `${hit.length ? `超えた分は ${hit.join('・')}の先頭を上書きして壊します。` : ''}` +
+          '一式の区画表と中身が合っていません（firmware/build に古いビルドが残っているかもしれません。ビルドし直すか firmware/build を消して、firmware/prebuilt の一式を使ってください）';
+      }
+    }
+    return null;
+  }
   // 全体書き込みは端末の既存パーティション表に依存しない。
   async function runFull(loader, image, options = {}) {
     const completed = [], warnings = []; let pending = [], phase = '検証';
@@ -589,6 +704,9 @@
       const boot = plan.find(p => p.address === 0);
       if (boot.bytes.length <= 16) throw Error('ブートローダーが短すぎます');
       const partitions = parsePartitionRows(plan.find(p => p.address === 0x8000).bytes);
+      // 区画に収まらないファイルは、何も書かずに断る（収まらない分は後ろの区画を上書きして壊す）。eraseUncovered の消去用の行を足す前の、一式そのものを確かめる。
+      const fit = fullImageProblem({files:plan.map(p => ({name:p.target,address:p.address,bytes:p.bytes}))});
+      if (fit) throw Error(fit);
       if (options.eraseUncovered) {
         const uncovered = partitions.filter(p => p.type === 1 &&
           !plan.some(f => f.address < p.address+p.size && p.address < f.address+f.bytes.length));
@@ -624,5 +742,5 @@
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
   return {validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppLayout,appWakePair,encodeVoiceSector,createPlan,run,runFull};
+    appProblem,readAppFlags,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,run,fullImageProblem,runFull};
 });

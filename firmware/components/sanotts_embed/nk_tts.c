@@ -31,6 +31,7 @@
 #include "g2p.h"
 #include "voice_params.h"
 #include "nk_sing.h"      // sing32 DLS-010: 歌（曲のテキストの解釈・長さと高さの計画・音量の補正）
+#include "openjtalk/text2mecab.h"   // log_verbose（say -v の分かち書き）が、ids の経路（nonki_kanji.c）と同じ text2mecab（半角 ASCII → 全角）を通す
 
 static const char *TAG = "nk_tts";
 
@@ -450,7 +451,13 @@ static void pf_log_after_init(void) {
 }
 
 // `say -v` 用: 区間ごとに、ids を記号に戻した列と、辞書経路の分かち書き（表層 / 読み / 発音 / アクセント）を出す。
-// g2p の直後・nonki_stream_init の前（arena が空いている間）に呼ぶ。Viterbi は arena の先頭を作業領域に使う。
+// 分かち書きは、ids を作る解析（nonki_kanji.c の nonki_kanji_to_ids_pf）と同じ入力・同じ規則でやり直して出す。
+//  - 入力は、鍵にする前に Open JTalk の text2mecab（半角 ASCII → 全角。sanoTTS-jp-2 の DLS-347）に通す。
+//  - 解析は、小さいかなの直前で語を切らない規則つきの jdict_analyze_ex2（JDICT_ANALYZE_NO_SPLIT_BEFORE_SMALL_KANA。DLS-182）で行う。
+// そろえないと、ids を作る解析では 1 語の「ちょっと」が、表示だけ「ち|ょっと」と切れて、読みと表示が食い違って見える。
+// 表示のための解析のやり直しで、音（ids）には効かない。
+// g2p の直後・nonki_stream_init の前（arena が空いている間）に呼ぶ。text2mecab の写しと出力、Viterbi は arena の先頭を作業領域に使う
+// （写しと出力は鍵 key（スタック）を作り終えたら読まないので、Viterbi と重なってよい）。
 static void log_verbose(const char *text, size_t n, int32_t n_ids) {
     static char sym[640];
     nk_vocab_format((const int *)g_ids, (int)n_ids, sym, sizeof sym);
@@ -462,13 +469,37 @@ static void log_verbose(const char *text, size_t n, int32_t n_ids) {
     }
     uint8_t key[NONKI_KANJI_KEY_MAX];
     size_t key_n = sizeof key;
-    if (n >= sizeof key || jdict_encode_key(&g_dict, (const uint8_t *)text, n, key, &key_n) != 0) {
+    if (n >= sizeof key) {   // ids の経路（nonki_kanji_to_ids_pf）と同じ上限。これで下の写しと出力が arena に収まる
         ESP_LOGW(TAG, "[SAY-V] 分かち書き: 鍵に符号化できない");
         return;
     }
+    const uint8_t *key_src = (const uint8_t *)text;
+    size_t key_src_n = n;
+#ifndef NONKI_KANJI_NO_TEXT2MECAB   // ids の経路（nonki_kanji.c）と同じ条件。陽性対照専用（text2mecab を外したビルド）では、表示も外してそろえる
+    {
+        // 写し（n+1 B）と出力（最大 3n+1 B。半角 ASCII 1 文字 = 全角 3 B）は arena の先頭に置く。n < NONKI_KANJI_KEY_MAX（1024）なので 4n+2 B <= 4,094 B。
+        _Static_assert(4u * NONKI_KANJI_KEY_MAX <= NONKI_ARENA_BYTES, "text2mecab の写しと出力が arena に収まらない");
+        char *in_copy = (char *)g_arena;
+        char *t2m_out = in_copy + n + 1;
+        memcpy(in_copy, text, n);   // text は n バイトで渡され NUL 終端とは限らない（ids の経路と同じ）ので、NUL 終端の写しを渡す
+        in_copy[n] = '\0';
+        if (text2mecab(t2m_out, 3u * n + 1u, in_copy) != TEXT2MECAB_RESULT_SUCCESS) {   // 失敗すると出力は空にされる
+            ESP_LOGW(TAG, "[SAY-V] 分かち書き: 正規化できない");
+            return;
+        }
+        key_src = (const uint8_t *)t2m_out;
+        key_src_n = strlen(t2m_out);
+    }
+#endif
+    if (jdict_encode_key(&g_dict, key_src, key_src_n, key, &key_n) != 0) {
+        ESP_LOGW(TAG, "[SAY-V] 分かち書き: 鍵に符号化できない");
+        return;
+    }
+    // 鍵を作り終えたので、写しと出力（arena の先頭）はもう読まない。次の Viterbi がその上に書いてよい。
     jdict_token_t tok[NONKI_KANJI_MAX_TOK];
-    const int nt = jdict_analyze_ex(&g_dict, g_udict_ok ? &g_udict : NULL, key, key_n,
-                                    g_arena, NONKI_KANJI_VITERBI_N, tok, NONKI_KANJI_MAX_TOK);
+    const int nt = jdict_analyze_ex2(&g_dict, g_udict_ok ? &g_udict : NULL, key, key_n,
+                                     g_arena, nonki_kanji_vitbytes(NONKI_ARENA_BYTES), tok, NONKI_KANJI_MAX_TOK,   // ids の経路と同じ容量
+                                     JDICT_ANALYZE_NO_SPLIT_BEFORE_SMALL_KANA);
     if (nt <= 0) { ESP_LOGW(TAG, "[SAY-V] 分かち書き: 解析できない（%d）", nt); return; }
     char line[384];
     size_t len = 0;

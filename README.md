@@ -8,6 +8,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）とボイス
 
 ## 新着
 
+- 2026-12-05 [「ありがとう」の聞きとり・端末名を nonkiai に](#features): ぬいぐるみモードで「ありがとう」に返事をするようになり（20 出力）、Bluetooth で探したときの端末の名前を `nonkiai` にしました。1 本のアプリのまま出力数の違う聞きとりモデル（19〜21 出力）を差し替えられるようになりました
 - 2026-12-03 [歌がうたえるようになりました](#sing): 「のんきちゃん」と呼んでから「歌って」と言うと、今の声で 1 曲歌います。曲は初めから 3 曲入っていて、設定の画面から足せます
 - 2026-12-02 [サーボで動かす（なかよし！ロボっこキット対応）](#servo): 設定の画面でサーボの角度を試し、瞬きの動きを止めてホーンを取り付けられるようにしました（キャリブレーション）
 - 2026-12-01 [サーボ（SG90）のオプション](#servo): 話している間だけゆっくり左右に動き、何もしていないときは瞬きに合わせて少し動きます
@@ -45,13 +46,13 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）とボイス
 ## 主な機能
 
 - 聞きとりの始め方は 2 つです。本体をたたくか、「のんきちゃん」と呼びます。
-- 言われた言葉を文字にせず、「何をしてほしいか」（意図）として聞きとります。意図は 18 種類です（前進・後退・右・左・名前・天気・なんじ・元気・ほめる・はい・いいえ・おはよう・おやすみ・上・下・停止・開始・歌って）。
+- 言われた言葉を文字にせず、「何をしてほしいか」（意図）として聞きとります。意図は 19 種類です（前進・後退・右・左・名前・天気・なんじ・元気・ほめる・はい・いいえ・おはよう・おやすみ・上・下・停止・開始・歌って・ありがとう）。
 - 認識モードは 2 つです。ぬいぐるみモードはおしゃべり、おもちゃモードは前進・後退・右・左を赤外線で送ります。
 - 返事は端末の中の音声合成で話します。声のモデルは女声の female2pf と男声の man2pf の 2 つです（v5 の pf の声。既定は female2pf）。声のモデルは 10 秒ほどの声の録音から作れます（学習のコードはこのリポジトリにはありません）。生成速度は、2026-11-13 に ATOMS3R（音声合成の作業領域は PSRAM）で v5 の female2（pf 前の声。同梱の pf の声で測り直した値ではありません）を測った定常 xRT が 0.65〜0.71 でした（日本語の 45 発話、音声の長さ 0.98〜7.0 秒。音声 92.88 ms 分を作る時間の中央値を 92.88 ms で割った値で、1 より小さければ話す時間より短い時間で作れます）。再生のアンダーラン（合成が間に合わずに音が途切れた回数）は 0 でした。作りながら順に再生します。
 - 「歌って」と言うと、今の声で歌います。曲は初めから 3 曲（ジングルベル・どんぐりころころ・春よ来い）入っていて、設定の画面から 3 曲まで足せます（[歌をうたう](#sing)）。
 - 赤外線の送り先は、内蔵の IR LED か、Grove につないだ外付けの IR ユニットから選べます。
 - Grove につないだ SG90 サーボを、話している間だけゆっくり左右に動かせます（[サーボで動かす](#servo)）。
-- 画面は 2 つです（PC の Chrome / Edge）。設定の画面（Web Bluetooth）は名前・音量・認識モード・IR のテスト送信と、時刻と東京の天気を端末へ送ります。書き込みの画面は、USB（Web Serial）ならアプリ・声のモデル・辞書・ユーザー辞書の書き換えと、旧い区画表の端末を新しい表にする移行、全体の書き込みをし、Bluetooth（Web Bluetooth）なら声のモデルと辞書を書き換えます（同じページの上の切り替えで選びます）。どちらも、公開ページ https://kabayan.github.io/nonkiai/ （GitHub Pages）で、clone も Python も無しに開けます（下の「公開ページで使う」）。
+- 画面は 2 つです（PC の Chrome / Edge）。設定の画面（Web Bluetooth）は名前・音量・認識モード・IR のテスト送信と、時刻と東京の天気を端末へ送ります。書き込みの画面は、USB（Web Serial）ならアプリ・声のモデル・辞書・ユーザー辞書・起動語の書き換えと、旧い区画表の端末を新しい表にする移行、全体の書き込みをし、Bluetooth（Web Bluetooth）なら声のモデルと辞書を書き換えます（同じページの上の切り替えで選びます）。どちらも、公開ページ https://kabayan.github.io/nonkiai/ （GitHub Pages）で、clone も Python も無しに開けます（下の「公開ページで使う」）。
 
 モデルの大きさは、すべて合わせて約 6 MB です（聞きとり 約 1.6 MB、音声合成 約 1.6 MB、読みの辞書 約 3.0 MB。いずれも INT8）。マイコンのフラッシュメモリに入っています。
 
@@ -63,7 +64,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）とボイス
 |---|---|
 | ハードウェア | M5Stack ATOMS3R（ESP32-S3）、Atomic Voice Base、USB-C ケーブル |
 | ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp |
-| 聞きとり | stt32（ソースの写しと重みを同梱） |
+| 聞きとり | nonkiKWS（旧 stt32。ソースの写し `firmware/third_party/stt32` と重み `firmware/data/stt32` を同梱） |
 | 音声合成 | sanoTTS-jp の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |
 | 画面 | HTML / JavaScript（Web Bluetooth・Web Serial、esptool-js） |
 | 中継サーバ | Python 3（`tools/model_flasher_server.py`） |
@@ -120,7 +121,7 @@ idf.py build
 
 ### ビルドせずに書く（いちばん手軽）
 
-ESP-IDF が無くても、ビルド済みの一式（`firmware/prebuilt/`）をそのまま書けます。中身は `idf.py flash` が書くものと同じです（ブートローダー 0x0・パーティション表 0x8000・アプリ 0x10000・声のモデル female2pf の 0x188000（v5 の pf の声。声の値の記録は無い）・辞書 0x322000・音声認識の重み 0x602000）。ユーザー辞書（0x795000）は含まれません（`idf.py flash` も書きません。使うときは下の「ユーザー辞書」）。どのソースのコミットからビルドしたかは `firmware/prebuilt/build-info.json` に書いてあります。
+ESP-IDF が無くても、ビルド済みの一式（`firmware/prebuilt/`）をそのまま書けます。中身は `idf.py flash` が書くものと同じです（ブートローダー 0x0・パーティション表 0x8000・アプリ 0x10000・声のモデル female2pf の 0x187000（v5 の pf の声。声の値の記録は無い）・辞書 0x321000・音声認識の重み 0x601000）。ユーザー辞書（0x795000）は含まれません（`idf.py flash` も書きません。使うときは下の「ユーザー辞書」）。どのソースのコミットからビルドしたかは `firmware/prebuilt/build-info.json` に書いてあります。
 
 どちらの方法でも ATOMS3R の今の中身は上書きされ、元には戻せません。
 
@@ -161,8 +162,7 @@ esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args
 | `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` | ユーザー辞書（v5-20261129d。pf の声と組。英単語入り）の領域イメージ（438,272 B） | 別に書く（0x795000。`idf.py flash` もビルド済みの一式も書かない）・ブラウザ（USB。「手元のユーザー辞書の領域イメージ」） |
 | `firmware/data/sanotts/v5/userdict_region.bin` | 旧い 5 語のユーザー辞書の領域イメージ（64 KB。英単語は読めない） | ブラウザ（USB。「手元のユーザー辞書の領域イメージ」で選ぶ予備。中継サーバは区画表の移行の一式にだけ配る）。今の区画表にも前の区画表にも入る |
 | `firmware/data/sanotts/k1_dict_4mb.bin` | 漢字の辞書 | `idf.py flash`・ブラウザ |
-| `firmware/data/stt32/sing/weights_partition.bin` | 音声認識の重み（19 出力。既定。「歌って」が出る） | `idf.py flash`・ブラウザ（起動語の一覧の「のんきちゃん」） |
-| `firmware/data/stt32/weights_partition.bin` | 音声認識の重み（18 出力。前の既定。「歌って」は出ない） | `idf.py flash`（`-DNK_STT32_SING=OFF` を付けたとき）。ビルド済みの一式（`firmware/prebuilt/`）が書く重みは、その `flash_args` が指すファイル |
+| `firmware/data/stt32/sing/weights_partition.bin` | 音声認識の重み（20 出力。「歌って」「ありがとう」が出る。形式は WKH3） | `idf.py flash`・ブラウザ（起動語の一覧の「のんきちゃん」）。ビルド済みの一式（`firmware/prebuilt/`）が書く重みも、その `flash_args` が指すこのファイル |
 | `firmware/build/nonkiact2_sampler.bin` | アプリ（ビルドすると作られる） | `idf.py flash`・ブラウザ |
 | `firmware/prebuilt/` | ビルド済みのブートローダー・パーティション表・アプリと、書き込み先の一覧（`flash_args`・`flasher_args.json`） | ビルドせずに書く |
 
@@ -174,7 +174,7 @@ esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args
 idf.py -p <PORT> flash
 ```
 
-`<PORT>` は ATOMS3R のシリアルポートです（Linux なら `/dev/ttyACM0` など）。初回はアプリ・声のモデル（既定は v5 の pf の女声 female2pf。v5 には声の値の記録はありません）・辞書・音声認識の重みをまとめて書き込みます。2 回目以降でアプリだけを変えたときは、`idf.py -p <PORT> app-flash` で足ります。ただし、区画表や声、音声認識の重み（起動語）が変わる更新（例: pf の声への移行、18 出力の「のんきちゃん」から 19 出力への移行）では `app-flash` では足りず、全体の書き込み（`idf.py -p <PORT> flash`）が要ります。音声認識の重みはアプリが焼いた量子化の表と組でないと、起動時に断られて聞き取りが始まりません（ブラウザの USB の画面は、アプリだけを書くときも、端末に残る重みとの組を照らして、組でなければ書かずに止めます）。区画表が古い端末にアプリだけを書くと、声とアプリのフラグが食い違い、起動のログに赤い行（「声とアプリのフラグが食い違っている」）が出て、声が黙って変わります（ブラウザの画面はこの書き方を止めます）。区画表が今の世代でない端末（旧い世代・前の世代・DLS-234 の世代）は、全体を書き直して今の表にします（`idf.py flash`、またはブラウザの USB の画面の「全体を書く」。書き込み済みのユーザー辞書は残らないので、書いた後に別に書きます）。
+`<PORT>` は ATOMS3R のシリアルポートです（Linux なら `/dev/ttyACM0` など）。初回はアプリ・声のモデル（既定は v5 の pf の女声 female2pf。v5 には声の値の記録はありません）・辞書・音声認識の重みをまとめて書き込みます。2 回目以降でアプリだけを変えたときは、`idf.py -p <PORT> app-flash` で足ります。ただし、区画表や声、音声認識の重みの形式が変わる更新（例: pf の声への移行、起動語の重みの形式 WKH3 への移行〔区画表の位置も動く〕）では `app-flash` では足りず、全体の書き込み（`idf.py -p <PORT> flash`）が要ります。音声認識の重みはアプリの量子化の表と組でないと、起動時に断られて聞き取りが始まりません（今のアプリは、現行の `stt32w` 区画に収まる 17〜21 出力の WKH3 重みを 1 本のアプリのまま差し替えて読めます。固定出力だった前のアプリや WKH2 までしか読めないアプリからの移行ではアプリと重みの更新が要り、ブラウザの USB の画面はアプリだけを書くときも端末に残る重みとの組を照らして、組でなければ書かずに止めます）。区画表が古い端末にアプリだけを書くと、声とアプリのフラグが食い違い、起動のログに赤い行（「声とアプリのフラグが食い違っている」）が出て、声が黙って変わります（ブラウザの画面はこの書き方を止めます）。区画表が今の世代でない端末（旧い世代・前の世代・DLS-234 の世代・DLS-247 の世代）は、全体を書き直して今の表にします（`idf.py flash`、またはブラウザの USB の画面の「全体を書く」）。書き込み済みのユーザー辞書は、旧い世代・前の世代・DLS-234 の世代では置き場所が変わるので残らず、書いた後に別に書きます。DLS-247 の世代から今の世代へは、ユーザー辞書の区画（0x795000 から 0x6B000 = 438,272 B）が同じ位置・同じ大きさのままなので、書き込み済みのユーザー辞書は残り、書き直さなくてかまいません（ブラウザの画面で、別のファームが入っていた端末へ書くときは、一式に含まれない領域を空にするので別です。下の「全体を書く」を見てください）。
 
 旧い build ディレクトリから pf の v5 に移るときは、声のモデルとフラグを `-D` で全部明示すると確実です（モデルのパスと 3 つのフラグ）。既存の build ディレクトリは、前の configure のモデル（`NK_MODEL_BIN`）がキャッシュに残り、既定より優先されます。pf 前の声は、このリポジトリには入っていないので、`-D` 無しだと「model image is missing: …」で configure が止まります（その場合は、`-D` で pf の声を指定するか、build ディレクトリを作り直します）。
 
@@ -220,7 +220,7 @@ esptool.py --chip esp32s3 -p <PORT> write_flash 0x795000 ../data/sanotts/v5/user
 
 ### ブラウザから書き込む
 
-PC の Chrome / Edge から USB（Web Serial）または Bluetooth（Web Bluetooth）で ATOMS3R に書き込めます。ページの上の切り替えで経路を選びます。ほかのサーバーやネットのサービスは要りません（USB の画面が読み込む esptool-js だけはネットから取ります）。USB はアプリ・声のモデル・辞書・ユーザー辞書を書けて、初めての ATOMS3R（出荷時のファームなど、別のファームが入っているもの）には「全体を書く」を使います。Bluetooth は声のモデルと辞書だけを書けます（アプリ・区画表・ユーザー辞書は書けません）。以下は USB の説明で、Bluetooth は最後の「Bluetooth で書く」です。
+PC の Chrome / Edge から USB（Web Serial）または Bluetooth（Web Bluetooth）で ATOMS3R に書き込めます。ページの上の切り替えで経路を選びます。ほかのサーバーやネットのサービスは要りません（USB の画面が読み込む esptool-js だけはネットから取ります）。USB はアプリ・声のモデル・辞書・ユーザー辞書・起動語を書けて、初めての ATOMS3R（出荷時のファームなど、別のファームが入っているもの）や旧い区画表の ATOMS3R には「全体を書く」を使います。Bluetooth は声のモデルと辞書だけを書けます（アプリ・区画表・ユーザー辞書・起動語は書けません）。以下は USB の説明で、Bluetooth は最後の「Bluetooth で書く」です。
 
 1. リポジトリのルートで次を実行し、http://localhost:8095/ を開きます。Web Serial は HTTPS か localhost でしか動かないので、手元で画面を配ります（clone が要らないときは、上の「公開ページで使う」）。
 
@@ -258,16 +258,16 @@ PC の Chrome / Edge から USB（Web Serial）または Bluetooth（Web Bluetoo
 1. 接続したあと、「全体を書く（idf.py flash と同じ）」の「中継サーバの一式を取得」を押します。ブートローダー・パーティション表・アプリ・声のモデル（v5 は声の値の記録なし）・辞書・音声認識の重みが一覧に出ます。
 2. 「全体を書く」を押し、確認で OK を押します。全部で約 8 MB あるので数分かかります。書いたあとは、領域ごとに端末の中身を照合してから端末をリセットします。
 
-今の中身は保存しないので、元のファームには戻せません。別のファームが入っていた ATOMS3R では、一式に含まれない設定の領域（nvs・phy_init・userdict）も空にします。nonkiact2 を書いたことのある ATOMS3R では、設定（nvs）は残ります。ユーザー辞書（userdict）は、今の世代の ATOMS3R では残り、今の世代でない ATOMS3R（旧い世代・前の世代）では残りません（置き場所が変わるので、書いた後に別に書きます）。
+今の中身は保存しないので、元のファームには戻せません。別のファームが入っていた ATOMS3R では、一式に含まれない設定の領域（nvs・phy_init・userdict）も空にします。nonkiai（旧 nonkiact2）を書いたことのある ATOMS3R では、設定（nvs）は残ります。ユーザー辞書（userdict）は、今の世代と DLS-247 の世代の ATOMS3R では残り（位置・大きさが同じです）、旧い世代・前の世代・DLS-234 の世代の ATOMS3R では残りません（置き場所が変わるので、書いた後に別に書きます）。
 
 <a id="s15"></a>
 
 ## 設定の画面を開く
 
-公開ページなら、https://kabayan.github.io/nonkiai/ を Chrome / Edge で開き、「つなぐ」で ATOMS3R を選びます（Bluetooth）。手元で配るときは、次のとおりです。
+公開ページなら、https://kabayan.github.io/nonkiai/ を Chrome / Edge で開き、「つなぐ」で ATOMS3R（端末名 `nonkiai`。以前の版は `nonkiact2`、以前つないだことのある PC やスマホでは OS が覚えた古い名前が出ることがあります）を選びます（Bluetooth）。手元で配るときは、次のとおりです。
 
 1. リポジトリのルートで `python3 tools/model_flasher_server.py` を実行します。
-2. http://localhost:8095/index.html を Chrome / Edge で開き、「つなぐ」で ATOMS3R を選びます（Bluetooth）。
+2. http://localhost:8095/index.html を Chrome / Edge で開き、「つなぐ」で ATOMS3R（`nonkiai`）を選びます（Bluetooth）。
 
 <a id="sing"></a>
 
@@ -282,7 +282,7 @@ PC の Chrome / Edge から USB（Web Serial）または Bluetooth（Web Bluetoo
   - 曲のテキスト（歌詞・音の高さ・長さを 1 音ずつ書いたもの）を貼ると、試しに歌わせてから本体に保存できます。足せるのは 3 曲までで、電源を切っても残ります。
   - 同じ欄に、曲のテキストを対話型の AI に作らせるためのプロンプトがあり、コピーして使えます。著作権の保護期間の中にある歌詞や旋律は入れないでください。
   - 曲は消せます。初めから入っている曲は「歌わない」ようにするだけで、あとで戻せます。歌える曲が 1 曲だけのときは消せません。
-- **書き込み**: 「歌って」が聞きとれるのは、新しい聞きとりのモデル（19 出力）です。前の版から更新するときは、アプリと一緒に起動語（聞きとりのモデル）も書いてください。書き込みの画面は、組み合わせが合わないときは止めて案内します。
+- **書き込み**: 「歌って」が聞きとれるのは、19 出力以上の聞きとりのモデルです（同梱は「ありがとう」も入った 20 出力の WKH3）。前の版から更新するときは、アプリと一緒に起動語（聞きとりのモデル）も書いてください（区画表が前の世代の端末は、USB の「全体を書く」でまとめて更新します）。書き込みの画面は、組み合わせが合わないときは止めて案内します。
 
 <a id="servo"></a>
 
@@ -308,7 +308,7 @@ nonkiai は ATOMS3R に Atomic Voice Base を重ねて使います。Voice Base 
 | 自作のコード | MIT（`LICENSE`） |
 | v5 の pf の声 female2pf / man2pf（`firmware/data/sanotts/v5/*pf-v5-int8.bin`） | MIT（`firmware/data/sanotts/v5/LICENSE`。nonkiTTS 公開版 v5-20261130-01 と同じ）。帰属と利用の制限は `firmware/data/sanotts/v5/NOTICE.md` |
 | ユーザー辞書 v5-20261129d（`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`） | CEFR-J Wordlist 1.5（出典の明記が必要）・kanalizer（MIT）・CMU Pronouncing Dictionary（BSD 型）を使って作った語表。`firmware/data/sanotts/v5/NOTICE.md` |
-| 音声認識 stt32 のソースの写しと重み（`firmware/third_party/stt32`・`firmware/data/stt32`） | Apache-2.0（Copyright 2026 adlib ltd.）。第三者の表記は `firmware/third_party/stt32/firmware/components/stt32_wakehubert/NOTICE` |
+| 音声認識 nonkiKWS（旧 stt32）のソースの写しと重み（`firmware/third_party/stt32`・`firmware/data/stt32`） | Apache-2.0（Copyright 2026 adlib ltd.）。第三者の表記は `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE`・`firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
 | 漢字の辞書 `k1_dict_4mb.bin` | NAIST-JDIC の派生（修正 BSD、`firmware/data/sanotts/COPYING.naist-jdic`） |
 | sanoTTS-jp のソースの写し | `firmware/third_party/sanoTTS-jp` の `LICENSE` / `NOTICE.md` |
 | 姿勢推定 x-io Fusion の写し | MIT（`firmware/third_party/Fusion/LICENSE.md`） |

@@ -427,6 +427,108 @@ class FullPathError(ValueError):
     """一式の公開範囲外。"""
 
 
+class FullImageError(BuilderError):
+    """一式のファイルが、同じ一式の区画表の書く先の区画に収まらない（書くと後ろの区画を壊す）・区画表が読めない。"""
+
+
+FLASH_SECTOR = 4096
+PARTITION_TABLE_ADDRESS = 0x8000
+PARTITION_TABLE_BYTES = 0xC00
+PARTITION_ROW = struct.Struct("<2sBBII16sI")        # 0xAA50・type・subtype・offset・size・name（16 B）・flags = 32 B
+
+
+def parse_partition_table(data):
+    """ESP-IDF の partition-table.bin（32 B の行 + MD5 の行 + 0xFF 詰め。0xC00 B）の行 [{name, address, size, type, subtype, flags}]。読めなければ ValueError（理由つき）。
+    webui/model-flasher-serial.js の parsePartitionRows と同じ規則: MD5 の行・位置と大きさが 4 KB の倍数・名前の重複なし・重ならない・終端の後ろは 0xFF。"""
+    data = bytes(data)
+    if len(data) != PARTITION_TABLE_BYTES:
+        raise ValueError("パーティション表の大きさが不正です")
+    rows, ended, checked = [], False, False
+    for offset in range(0, len(data), PARTITION_ROW.size):
+        row = data[offset:offset + PARTITION_ROW.size]
+        if row == b"\xff" * PARTITION_ROW.size:
+            if data[offset:] != b"\xff" * (len(data) - offset):
+                raise ValueError("表の終端が不正です")
+            ended = True
+            break
+        if row[:2] == b"\xeb\xeb" and not checked and rows and row[2:16] == b"\xff" * 14:
+            if row[16:] != hashlib.md5(data[:offset]).digest():
+                raise ValueError("パーティション表の MD5 が一致しません")
+            checked = True
+            continue
+        magic, kind, subtype, address, size, label, flags = PARTITION_ROW.unpack(row)
+        if magic != b"\xaa\x50" or checked:
+            raise ValueError("パーティション表が壊れています")
+        name = label.split(b"\0", 1)[0].decode("utf-8", "replace")
+        if (not size or address < 0x9000 or address % FLASH_SECTOR or size % FLASH_SECTOR or address + size > 1 << 32
+                or any(part["name"] == name or address < part["address"] + part["size"] and part["address"] < address + size for part in rows)):
+            raise ValueError("パーティションの位置・大きさ・名前が不正です")
+        rows.append({"name": name, "address": address, "size": size, "type": kind, "subtype": subtype, "flags": flags})
+    if not ended:
+        raise ValueError("パーティション表の終端がありません")
+    return rows
+
+
+# 一式のファイルの名前 → 書く先の区画の名前（full_image の名前は flasher_args.json の key。書かれていない名前は、番地を含む区画だけを見る）。
+# webui/model-flasher-serial.js の FULL_OWNER と同じ。model_record は model の最後のセクタ（記録）に書く。
+FULL_OWNER = {"app": "factory", "model": "model", "model_record": "model", "dict": "dict", "stt32w": "stt32w", "userdict": "userdict"}
+
+
+def full_image_problem(files):
+    """一式の各ファイル（full_image の files。name・address・path）が、同じ一式の区画表（0x8000 のファイル）の、書く先の区画に収まるか。収まらなければ理由、収まれば None。
+    一式は端末の今の表でなく、一式の区画表（書き込みの後の表）で書く。区画の大きさを超える中身は、後ろの区画の先頭を上書きして壊す。例: firmware/build に古いビルド
+    （DLS-247 の世代の区画表とアプリ）が残り、同じ場所の重み（data/stt32/sing/weights_partition.bin）だけが WKH3 になると、stt32w（0x602000 から 0x193000 = 1,650,688 B）に
+    1,651,008 B が 320 B はみ出し、0x795000 のユーザー辞書の先頭を壊す（一式にユーザー辞書は無いので、ファイルどうしの重なりでは見つからない）。
+    見るのは: ブートローダー（0x0）は 0x8000 の手前まで・区画表は 1 セクタ・ほかは、先頭の番地を含む区画があり、末尾がその区画の末尾を超えない
+    （モデルの重み model は、区画の最後のセクタ = model_record の置き場を侵さない）・名前が指す区画（FULL_OWNER）に書かれる・ファイルどうしが重ならない。
+    ブラウザの書き込み（webui/model-flasher-serial.js の fullImageProblem）が、書く前に同じ検査をする（サーバが配る前と、ブラウザが書く前の両方で止める）。"""
+    table = next((file for file in files if file["address"] == PARTITION_TABLE_ADDRESS), None)
+    if table is None:
+        return "一式に区画表（0x8000）がありません。書いた後の区画に収まるかを確かめられません"
+    try:
+        rows = parse_partition_table(table["path"].read_bytes())
+    except ValueError as error:
+        return "一式の区画表を読めません（" + str(error) + "）"
+    sizes = {file["name"]: file["path"].stat().st_size for file in files}
+
+    def number(value):
+        return format(value, ",")
+
+    def at(value):
+        return hex(value)
+
+    previous = None
+    for file in sorted(files, key=lambda item: item["address"]):
+        name, address, length = file["name"], file["address"], sizes[file["name"]]
+        end = address + length
+        if previous is not None and address < previous[1]:
+            return f"{previous[0]} と {name} が重なっています（{at(address)} が {previous[0]} の末尾 {at(previous[1])} より手前です）"
+        previous = (name, end)
+        if address == PARTITION_TABLE_ADDRESS:
+            if end > PARTITION_TABLE_ADDRESS + FLASH_SECTOR:
+                return f"区画表（{number(length)} B）が 1 セクタ（{at(PARTITION_TABLE_ADDRESS)} から {number(FLASH_SECTOR)} B）に収まりません"
+            continue
+        if address == 0:
+            if end > PARTITION_TABLE_ADDRESS:
+                return f"{name}（{number(length)} B）が区画表の手前（{at(PARTITION_TABLE_ADDRESS)} まで）に収まりません"
+            continue
+        part = next((row for row in rows if row["address"] <= address < row["address"] + row["size"]), None)
+        if part is None:
+            return f"{name}（{at(address)} から {number(length)} B）は、一式の区画表のどの区画にも入りません"
+        owner = FULL_OWNER.get(name)
+        if owner and owner != part["name"]:
+            return f"{name}（{at(address)}）は一式の区画表で {part['name']} の中にあり、{owner} ではありません。名前と番地が食い違う一式は書けません"
+        part_end = part["address"] + part["size"]
+        limit = part_end - (FLASH_SECTOR if name == "model" else 0)
+        if end > limit:
+            hit = [f"{row['name']}（{at(row['address'])}）" for row in rows if row is not part and row["address"] < end and row["address"] + row["size"] > part_end]
+            return (f"{name}（{number(length)} B）が、一式の区画表の {part['name']}（{at(part['address'])} から {number(part['size'])} B"
+                    + ("。最後の 4,096 B は記録の置き場" if name == "model" else "") + f"）に {number(end - limit)} B 収まりません。"
+                    + (f"超えた分は {'・'.join(hit)}の先頭を上書きして壊します。" if hit else "")
+                    + "一式の区画表と中身が合っていません（firmware/build に古いビルドが残っているかもしれません。ビルドし直すか firmware/build を消して、firmware/prebuilt の一式を使ってください）")
+    return None
+
+
 def full_image():
     build = (ROOT / "firmware/build").resolve()
     if not (build / "flasher_args.json").is_file():
@@ -448,6 +550,10 @@ def full_image():
             raise FullPathError("不正なファイルパス")
         paths[name] = path
         files.append({"name": name, "address": address, "path": path})
+    # 配る前に、各ファイルが一式の区画表の書く先の区画に収まるかを確かめる（収まらない一式は、書くと後ろの区画を壊す。ブラウザも書く前に同じ検査をする）
+    problem = full_image_problem(files)
+    if problem:
+        raise FullImageError("書き込みの一式を配れません：" + problem)
     return settings, files, paths
 
 
@@ -569,25 +675,58 @@ def prebuilt_migration():
     return files, info
 
 
-# ---- 起動語（端末が呼びかけで聞き取りを始める語）の重み。stt32w 区画に書く WKH2 のイメージ（stt32 DLS-1106、nonkiact2 DLS-229）----
+# ---- 起動語（端末が呼びかけで聞き取りを始める語）の重み。stt32w 区画に書く WKH3 のイメージ（stt32 DLS-1117、nonkiact2 DLS-229。WKH2 は書かない）----
 # 一覧の正本は firmware/data/stt32/wake/catalog.json（各モデルの id・表示名・状態の文・file・大きさ・SHA-256。file は firmware/data/stt32/ からの相対パス）。
 # 配る前に、実ファイルを一覧と、アプリに焼く qlayout.h に照らす。アプリの量子化の表（layout_id）と違う重みは端末が開かず、聞き取りが始まらない。
 # 合わないものは一覧に理由つきで出し、重みの取得は断る。
 WAKE_DIR = "firmware/data/stt32"
 WAKE_CATALOG = "wake/catalog.json"
-# アプリに焼く qlayout.h（WAKE_DIR からの相対パス）。既定のビルド（firmware/CMakeLists.txt の NK_STT32_SING=ON）が使う 19 出力の組で、一覧ののんきちゃんの重みもこの組（sing/）。
-# OFF（18 出力。前の既定）の組は WAKE_DIR の直下（qlayout.h と weights_partition.bin）で、ずんだもん・つくよみちゃん（wake/）の重みもこちらの世代なので、
-# 今のアプリ（19 出力）とは出力の数（NC）が違い、一覧に理由つきで出る（選べない。19 出力のモデルを作ったら、一覧の file・bytes・sha256 を替えれば選べる）。
+# アプリに焼く qlayout.h（WAKE_DIR からの相対パス）。firmware/CMakeLists.txt が使う 19 出力の組（sing/）で、一覧の 3 本（のんきちゃん・ずんだもん・
+# つくよみちゃん）の重みもこの組の WKH3（のんきちゃんは sing/、あとの 2 本は wake/）。ずんだもん・つくよみちゃんは、のんきちゃんと同じ qlayout.h で、起動語の重みだけが違う。
+# 18 出力の組と WKH2 の重みは、2026-12-04 に使わないと決めて消した（利用者の決定）。書き込み画面が書くのは WKH3 だけ。
 # 公開版（nonkiai）には、この 2 つの重み（wake/zundamon/・wake/tsukuyomi/）を入れず、一覧ものんきちゃんの 1 件にする（公開の同期が一覧から外す。DLS-260）。
 # CMakeLists.txt の既定を替えたら、ここも同時に替える（tools/test_stt32_integration.py が、CMakeLists.txt の既定・ここ・一覧ののんきちゃんの重みが同じ組を指すことを確かめる）。
 WAKE_LAYOUT = "sing/qlayout.h"
 WAKE_ID = re.compile(r"[a-z0-9][a-z0-9_]{0,15}\Z")    # 見出しの起動語 id は ASCII 16 B（NUL 詰め）に入るもの
-WAKE_HEADER = 128                                     # WKH2 の見出し長
+WAKE_HEADER = 512                                     # WKH3 の見出し長（WKH2 は 128 B。stt32 の tools/wkh2.py の HDR3）
 WAKE_NNET = 10                                        # ファームの STT32_WH_NETS（NNET がこれと違う重みは開かない）
 WAKE_NSHIFT = 39                                      # 見出し 20 B 目からのシフト（右シフト 1〜62、3 番目の SN は乗数で 1〜255）
 WAKE_SN_INDEX = 2
 WAKE_ID_AT, WAKE_ID_BYTES = 59, 16
 WAKE_NAME_BYTES = 32                                  # 見出しの表示名（UTF-8、NUL 詰め）に入る長さ
+WAKE_NAMES_CRC_AT = 108                               # u32 名前の領域（128〜511）の CRC32。ファームは見ない（書く側が確かめる）
+WAKE_NAMES_AT = 128                                   # 名前の領域 = 128〜511（384 B）: u8 個数（= NC）、続けて名前ごとに u8 長さ + UTF-8 の本体（出力番号順）、残りは 0
+WAKE_MIN_NC, WAKE_MAX_NC = 17, 32                     # 可変 intent 数対応（DLS-273）の対応範囲（nonkikws_wakehubert.h）
+WAKE_ENCODER_BYTES = 999424 + 128 * 4
+WAKE_ENC_OFFSETS = (
+    0, 256, 512, 66048, 67072, 966144, 998912, 999424,
+    68096, 139008, 209920, 280832, 69376, 140288, 211200, 282112, 70400, 141312, 212224, 283136,
+    71424, 142336, 213248, 284160, 136960, 207872, 278784, 349696, 137984, 208896, 279808, 350720,
+    351744, 505344, 658944, 812544, 450048, 603648, 757248, 910848, 499200, 652800, 806400, 960000,
+    500736, 654336, 807936, 961536, 502272, 655872, 809472, 963072, 503808, 657408, 811008, 964608,
+)
+
+
+def calc_wake_layout(nc, encoder_version=1):
+    """WKH3 エンコーダ構造版 1（nonkiKWS-dev wakehubert.cpp）の NC から期待 layout_id・必要 blob 長を算出する（DLS-273）。"""
+    if encoder_version != 1 or type(nc) is not int or not (WAKE_MIN_NC <= nc <= WAKE_MAX_NC):
+        return None
+    out_bytes = nc * 4
+    sizes = (64 * 640, 64 * 4, 64 * 4, 64 * 320, 64 * 4, 64 * 4, nc * 128, out_bytes, out_bytes)
+    cls_offsets, cursor = [], 0
+    for sz in sizes:
+        cls_offsets.append(cursor)
+        cursor = (cursor + sz + 15) & ~15
+    stride = cursor
+    need = WAKE_ENCODER_BYTES + (WAKE_NNET - 1) * stride + cls_offsets[-1] + out_bytes
+    blob_bytes = (need + 15) & ~15
+    words = [nc, *WAKE_ENC_OFFSETS]
+    for off in cls_offsets:
+        for n in range(WAKE_NNET):
+            words.append(WAKE_ENCODER_BYTES + n * stride + off)
+    payload = struct.pack(f"<{len(words)}I", *words)
+    return {"nc": nc, "encoderVersion": encoder_version, "layoutId": zlib.crc32(payload) & 0xffffffff,
+            "need": need, "blobBytes": blob_bytes, "imageBytes": WAKE_HEADER + blob_bytes}
 
 
 class WakeError(BuilderError):
@@ -602,13 +741,13 @@ def wake_layout():
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
         raise WakeError("アプリに焼く qlayout.h（%s/%s）を読めません" % (WAKE_DIR, WAKE_LAYOUT)) from error
-    nc = re.search(r"^#define STT32_WH_NC (\d+)", text, re.M)
-    layout_id = re.search(r"^#define STT32_WH_LAYOUT_ID 0x([0-9A-Fa-f]+)u", text, re.M)
+    nc = re.search(r"^#define (?:NONKIKWS|STT32)_WH_NC (\d+)", text, re.M)
+    layout_id = re.search(r"^#define (?:NONKIKWS|STT32)_WH_LAYOUT_ID 0x([0-9A-Fa-f]+)u", text, re.M)
     last = re.search(r"\bOFF_N_LFC\[\]\s*=\s*\{([^}]*)\}", text)
     offsets = [int(value) for value in re.findall(r"\d+", last.group(1))] if last else []
     if not nc or not layout_id or not offsets:
-        raise WakeError("qlayout.h（%s/%s）に STT32_WH_NC・STT32_WH_LAYOUT_ID・OFF_N_LFC のどれかがありません（旧い形式の qlayout.h かもしれません。"
-                        "stt32 の tools/regen_wakehubert_weights.py で作り直してください）" % (WAKE_DIR, WAKE_LAYOUT))
+        raise WakeError("qlayout.h（%s/%s）に NONKIKWS_WH_NC/STT32_WH_NC・LAYOUT_ID・OFF_N_LFC のどれかがありません（旧い形式の qlayout.h かもしれません。"
+                        "nonkiKWS-dev の tools/regen_wakehubert_weights.py で作り直してください）" % (WAKE_DIR, WAKE_LAYOUT))
     return {"nc": int(nc.group(1)), "layoutId": int(layout_id.group(1), 16), "need": offsets[-1] + int(nc.group(1)) * 4}
 
 
@@ -644,85 +783,150 @@ def wake_catalog():
     return [{**entry, "sha256": entry["sha256"].lower()} for entry in models]
 
 
-def wake_problem(data, entry, layout):
-    """重みのイメージを一覧の 1 件と qlayout.h に照らす。(理由, 見出しの layout_id)。合えば理由は None。
-    見るのは、大きさ・SHA-256（一覧）と、WKH2 の見出し（magic・見出し長・NC・NNET・layout_id・blob 長・blob の CRC32・シフトの値域・予約・起動語 id）。
-    ファームは CRC32 を見ない（書く側で確かめる）。blob は見出しの後ろにぴったり続くものだけを受ける（CRC32 で守られない中身をファイルの末尾に残さない）。"""
-    lid = struct.unpack_from("<I", data, 12)[0] if len(data) >= 16 and data[:4] == b"WKH2" else None
+def wake_names(area, nc):
+    """WKH3 の名前の領域（見出しの 128〜511、384 B）を読む。(名前の一覧, 理由)。読めれば理由は None。stt32 の tools/wkh2.py の _parse_names と同じ規則:
+    先頭 1 B が個数（NC と同じ）、続けて名前ごとに u8 長さ + UTF-8 の本体（出力番号順）。名前の後ろは 0。"""
+    count = area[0]
+    if count != nc:
+        return None, "名前の個数 %d が NC %d と違います" % (count, nc)
+    names, position = [], 1
+    for index in range(count):
+        if position >= len(area):
+            return None, "名前 #%d の長さの位置が領域の外です" % index
+        length = area[position]
+        if position + 1 + length > len(area):
+            return None, "名前 #%d（%d B）が領域に入りません" % (index, length)
+        try:
+            names.append(bytes(area[position + 1:position + 1 + length]).decode("utf-8"))
+        except UnicodeDecodeError:
+            return None, "名前 #%d が UTF-8 ではありません" % index
+        position += 1 + length
+    if any(area[position:]):
+        return None, "名前の後ろの領域が 0 ではありません"
+    return names, None
+
+
+def wake_problem(data, entry, layout, var_nc=None):
+    """重みのイメージを一覧の 1 件と qlayout.h（または可変 NC 対応アプリでは算出レイアウト）に照らす。(理由, 見出しの layout_id, 見出しの nc)。合えば理由は None。
+    var_nc が None（旧アプリ）のときは qlayout.h の単一 NC・layout_id と一致を要求する。var_nc がある（可変 NC 対応アプリ、DLS-273）ときは
+    許容 NC 範囲内かつ calc_wake_layout(nc) の期待 layout_id・need と一致する WKH3 を許可する。"""
+    is_wkh3 = len(data) >= 16 and data[:4] == b"WKH3"
+    lid = struct.unpack_from("<I", data, 12)[0] if is_wkh3 else None      # 一覧に出す見出しの値。WKH2・WKH1 は中身を読まない（理由だけ出す）
+    hdr_nc = data[10] if is_wkh3 else None
     if len(data) != entry["bytes"]:
-        return "大きさが一覧と違います（ファイル %s B、一覧 %s B）" % (format(len(data), ","), format(entry["bytes"], ",")), lid
+        return "大きさが一覧と違います（ファイル %s B、一覧 %s B）" % (format(len(data), ","), format(entry["bytes"], ",")), lid, hdr_nc
     digest = hashlib.sha256(data).hexdigest()
     if digest != entry["sha256"]:
-        return "SHA-256 が一覧と違います（ファイル %s…、一覧 %s…）" % (digest[:12], entry["sha256"][:12]), lid
-    if len(data) < WAKE_HEADER:
-        return "見出し（%d B）より短いイメージです" % WAKE_HEADER, lid
+        return "SHA-256 が一覧と違います（ファイル %s…、一覧 %s…）" % (digest[:12], entry["sha256"][:12]), lid, hdr_nc
     if data[:4] == b"WKH1":
-        return "旧い形式（WKH1）のイメージです。アプリは WKH2 のイメージだけを開きます", lid
-    if data[:4] != b"WKH2":
-        return "WKH2 のイメージではありません（先頭が WKH2 ではありません）", lid
+        return "旧い形式（WKH1）のイメージです。書き込み画面が書くのは WKH3 のイメージだけです（stt32 の weights_partition_wkh3.bin）", lid, hdr_nc
+    if data[:4] == b"WKH2":
+        return ("WKH2 のイメージです。書き込み画面が書くのは WKH3（見出し 512 B。起動語と intent の名前の一覧を持つ）のイメージだけです"
+                "（stt32 の weights_partition_wkh3.bin）"), lid, hdr_nc
+    if data[:4] != b"WKH3":
+        return "WKH3 のイメージではありません（先頭が WKH3 ではありません）", lid, hdr_nc
+    if len(data) < WAKE_HEADER:
+        return "見出し（%d B）より短いイメージです" % WAKE_HEADER, lid, hdr_nc
     blob, header, nc, nnet, lid, crc = struct.unpack_from("<IHBBII", data, 4)
     if header != WAKE_HEADER:
-        return "見出し長が %d です（%d が要ります）" % (header, WAKE_HEADER), lid
-    if nc != layout["nc"]:
-        return ("NC が qlayout.h と違います（イメージ %d、qlayout.h %d）。アプリが開くのは出力の数（NC）が %d のモデルだけです。この起動語は、出力の数が %d のモデルに作り直すまで書けません"
-                % (nc, layout["nc"], layout["nc"], layout["nc"])), lid
+        return "見出し長が %d です（%d が要ります）" % (header, WAKE_HEADER), lid, nc
     if nnet != WAKE_NNET:
-        return "NNET が %d です（ファームは %d だけ受け付けます）" % (nnet, WAKE_NNET), lid
-    if lid != layout["layoutId"]:
-        return ("layout_id が qlayout.h と違います（イメージ 0x%08x、qlayout.h 0x%08x）。アプリに焼いた量子化の表と違う重みは、端末が開かず聞き取りが始まりません"
-                % (lid, layout["layoutId"])), lid
+        return "NNET が %d です（ファームは %d だけ受け付けます）" % (nnet, WAKE_NNET), lid, nc
+    if var_nc is not None:
+        if not (var_nc["minNc"] <= nc <= var_nc["maxNc"]):
+            return "NC %d がアプリの対応範囲（%d〜%d）の外です" % (nc, var_nc["minNc"], var_nc["maxNc"]), lid, nc
+        expected = calc_wake_layout(nc, var_nc["encoderVersion"])
+        if expected is None:
+            return "エンコーダ構造版 %d に対応していません" % var_nc["encoderVersion"], lid, nc
+        if lid != expected["layoutId"]:
+            return ("layout_id が NC %d の期待値と違います（イメージ 0x%08x、期待 0x%08x）。構造が違う別世代または壊れた重みです"
+                    % (nc, lid, expected["layoutId"])), lid, nc
+        need = expected["need"]
+    else:
+        if nc != layout["nc"]:
+            return ("NC が qlayout.h と違います（イメージ %d、qlayout.h %d）。アプリが開くのは出力の数（NC）が %d のモデルだけです。この起動語は、出力の数が %d のモデルに作り直すまで書けません"
+                    % (nc, layout["nc"], layout["nc"], layout["nc"])), lid, nc
+        if lid != layout["layoutId"]:
+            return ("layout_id が qlayout.h と違います（イメージ 0x%08x、qlayout.h 0x%08x）。アプリに焼いた量子化の表と違う重みは、端末が開かず聞き取りが始まりません"
+                    % (lid, layout["layoutId"])), lid, nc
+        need = layout["need"]
     if WAKE_HEADER + blob != len(data):
-        return "blob 長 %s B と見出し %d B の合計が、ファイルの大きさ %s B と合いません" % (format(blob, ","), WAKE_HEADER, format(len(data), ",")), lid
-    if blob < layout["need"] or blob % 16:
-        return "blob 長 %s B が不正です（%s B 以上の 16 の倍数が要ります）" % (format(blob, ","), format(layout["need"], ",")), lid
+        return "blob 長 %s B と見出し %d B の合計が、ファイルの大きさ %s B と合いません" % (format(blob, ","), WAKE_HEADER, format(len(data), ",")), lid, nc
+    if blob < need or blob % 16:
+        return "blob 長 %s B が不正です（%s B 以上の 16 の倍数が要ります）" % (format(blob, ","), format(need, ",")), lid, nc
     actual = zlib.crc32(data[WAKE_HEADER:]) & 0xffffffff
     if actual != crc:
-        return "blob の CRC32 が見出しと合いません（見出し 0x%08x、blob 0x%08x）。ファームは CRC32 を見ないので、ここで止めます" % (crc, actual), lid
+        return "blob の CRC32 が見出しと合いません（見出し 0x%08x、blob 0x%08x）。ファームは CRC32 を見ないので、ここで止めます" % (crc, actual), lid, nc
     for index, value in enumerate(data[20:20 + WAKE_NSHIFT]):
         top = 255 if index == WAKE_SN_INDEX else 62
         if not 1 <= value <= top:
-            return "シフトの %d 番目が %d で、1〜%d の外です" % (index + 1, value, top), lid
-    if any(data[107:WAKE_HEADER]):
-        return "見出しの予約領域（107〜127）が 0 ではありません", lid
+            return "シフトの %d 番目が %d で、1〜%d の外です" % (index + 1, value, top), lid, nc
+    if data[107] or any(data[WAKE_NAMES_CRC_AT + 4:WAKE_NAMES_AT]):         # 108〜111 は名前の領域の CRC32
+        return "見出しの予約領域（107 と 112〜127）が 0 ではありません", lid, nc
+    area = data[WAKE_NAMES_AT:WAKE_HEADER]
+    names_crc = struct.unpack_from("<I", data, WAKE_NAMES_CRC_AT)[0]
+    actual = zlib.crc32(area) & 0xffffffff
+    if actual != names_crc:
+        return ("名前の領域（128〜511）の CRC32 が見出しと合いません（見出し 0x%08x、領域 0x%08x）。ファームは CRC32 を見ないので、ここで止めます"
+                % (names_crc, actual)), lid, nc
+    why = wake_names(area, nc)[1]
+    if why:
+        return "名前の領域が不正です：" + why, lid, nc
     if data[WAKE_ID_AT:WAKE_ID_AT + WAKE_ID_BYTES] != entry["id"].encode("ascii").ljust(WAKE_ID_BYTES, b"\0"):
         found = data[WAKE_ID_AT:WAKE_ID_AT + WAKE_ID_BYTES].split(b"\0")[0].decode("ascii", "replace")
-        return "起動語 id が一覧と違います（イメージ %r、一覧 %r）" % (found, entry["id"]), lid
-    return None, lid
+        return "起動語 id が一覧と違います（イメージ %r、一覧 %r）" % (found, entry["id"]), lid, nc
+    return None, lid, nc
 
 
-def wake_check(entry, layout):
-    """一覧の 1 件の実ファイルを読んで照らす。(重み, 理由, 見出しの layout_id)。理由が None のときだけ重みを配れる。"""
+def wake_check(entry, layout, var_nc=None):
+    """一覧の 1 件の実ファイルを読んで照らす。(重み, 理由, 見出しの layout_id, 見出しの nc)。理由が None のときだけ重みを配れる。"""
     base = (ROOT / WAKE_DIR).resolve()
     try:
         path = (base / entry["file"]).resolve()
     except (OSError, ValueError):
-        return None, "ファイルの場所（" + entry["file"].encode("unicode_escape").decode("ascii") + "）が不正です", None
+        return None, "ファイルの場所（" + entry["file"].encode("unicode_escape").decode("ascii") + "）が不正です", None, None
     # file は firmware/data/stt32 の中だけ（../ や絶対パス、外を指すリンクは配らない）
     if not path.is_relative_to(base):
-        return None, "ファイルの場所（" + entry["file"] + "）が firmware/data/stt32 の外です", None
+        return None, "ファイルの場所（" + entry["file"] + "）が firmware/data/stt32 の外です", None, None
     try:
         if path.stat().st_size > MAX_BLOB_BYTES:
-            return None, "ファイル（" + entry["file"] + "）が大きすぎます", None
+            return None, "ファイル（" + entry["file"] + "）が大きすぎます", None, None
         data = path.read_bytes()
     except OSError:
-        return None, "重みのファイル（" + entry["file"] + "）を読めません", None
-    problem, lid = wake_problem(data, entry, layout)
-    return (None if problem else data), problem, lid
+        return None, "重みのファイル（" + entry["file"] + "）を読めません", None, None
+    problem, lid, nc = wake_problem(data, entry, layout, var_nc=var_nc)
+    return (None if problem else data), problem, lid, nc
 
 
 def wake_listing():
     """/api/wake.json: 一覧の全件。配れないもの（problem あり）も理由つきで出す。layoutId はイメージの見出しの値（読めなければ null）。
-    appLayoutId は、/api/app.bin が配るアプリの目印（NKSTT32L）の値（無ければ null）、appPairs は、そのアプリと組になれるか（目印がある・値が同じ・配れる）。
-    どちらも画面への目安で、書けるかは画面が、書き込みの後に端末に載るアプリの目印で決める（ここでアプリは拒否しない）。"""
+    names は、配れる重み（problem なし）の見出しにある intent の名前の一覧（出力番号の順。WKH3 の 128〜511）で、配れないものは null（画面が一覧と書くイメージの両方で同じ名前を見る）。
+    appLayoutId は、/api/app.bin が配るアプリの目印（NKSTT32L）の値（無ければ null）、appWakeFormats は、そのアプリが読める起動語の重みの形式の目印（NKSTT32WKH3 など。
+    目印が無いと []、アプリが読めないと null）、appWakeVarNc は可変 intent 数対応の目印（NKSTT32V、無ければ null）、appPairs はそのアプリと組になれるか。"""
     layout = wake_layout()
     app_id = app_stt32_layout_id()
+    app_formats = app_stt32_wake_formats()
+    app_var_nc = app_stt32_wake_var_nc()
+    reads = app_formats is not None and WAKE_WRITE_FORMAT in app_formats
     models = []
     for entry in wake_catalog():
-        _data, problem, lid = wake_check(entry, layout)
-        models.append({"id": entry["id"], "name": entry["name"], "status": entry["status"], "bytes": entry["bytes"],
-                       "sha256": entry["sha256"], "layoutId": lid, "url": "/api/wake/" + entry["id"] + ".bin", "problem": problem,
-                       "appPairs": problem is None and app_id is not None and app_id == lid})
-    return {"layoutId": layout["layoutId"], "nc": layout["nc"], "nnet": WAKE_NNET, "headerBytes": WAKE_HEADER, "appLayoutId": app_id, "models": models}
+        data, problem, lid, nc = wake_check(entry, layout, var_nc=app_var_nc)
+        names = wake_names(data[WAKE_NAMES_AT:WAKE_HEADER], nc)[0] if data is not None else None      # data があるのは、名前の領域も合っているとき
+        if app_var_nc is not None:
+            pairs = problem is None and app_id is not None and reads
+        else:
+            pairs = problem is None and app_id is not None and app_id == lid and reads
+        model_row = {"id": entry["id"], "name": entry["name"], "status": entry["status"], "bytes": entry["bytes"],
+                     "sha256": entry["sha256"], "layoutId": lid, "names": names, "url": "/api/wake/" + entry["id"] + ".bin", "problem": problem,
+                     "appPairs": pairs}
+        if app_var_nc is not None or (nc is not None and nc != layout["nc"]):
+            model_row["nc"] = nc
+        models.append(model_row)
+    result = {"layoutId": layout["layoutId"], "nc": layout["nc"], "nnet": WAKE_NNET, "headerBytes": WAKE_HEADER,
+              "appLayoutId": app_id, "appWakeFormats": app_formats, "models": models}
+    if app_var_nc is not None:
+        result["appWakeVarNc"] = app_var_nc
+    return result
 
 
 def wake_image(identifier):
@@ -730,7 +934,7 @@ def wake_image(identifier):
     entry = next((e for e in wake_catalog() if e["id"] == identifier), None)
     if entry is None:
         return None
-    data, problem, _lid = wake_check(entry, wake_layout())
+    data, problem, _lid, _nc = wake_check(entry, wake_layout(), var_nc=app_stt32_wake_var_nc())
     if problem:
         raise WakeError(entry["name"] + "（" + entry["id"] + "）は配れません：" + problem)
     return data
@@ -748,6 +952,33 @@ def stt32_layout_id(app):
     return int(found[0], 16) if len(found) == 1 else None
 
 
+# アプリの先頭 4 KB にある、読める起動語の重みの形式の目印: "NKSTT32" + 形式の名前（WKH + 1 桁。今は WKH3）+ NUL（firmware/main/app_stt32_layout.c の nk_app_stt32_wake_format。DLS-268）。
+# WKH2 までしか読めない前のアプリ（2026-12-04 より前に配った prebuilt）は、NKSTT32L を同じ値（49294d29）で持っていても、この目印を持たない。
+# 書き込み画面（webui/model-flasher-serial.js の readAppWakeFormats）と同じ読み方。
+STT32_WAKE_FORMAT_MARK = re.compile(rb"NKSTT32(WKH[0-9])\x00")
+WAKE_WRITE_FORMAT = "WKH3"      # 書き込み画面が書く起動語の重みの形式。組になれるアプリは、この形式を読める目印を持つ
+
+
+def stt32_wake_formats(app):
+    """アプリのイメージの先頭 4 KB から、読める起動語の重みの形式の目印を読む。見つけた形式の名前の配列（重複なし・並べ替え済み）。目印の入る前のアプリは []。"""
+    return sorted({match.decode("ascii") for match in STT32_WAKE_FORMAT_MARK.findall(bytes(app[:APP_SECTOR]))})
+
+
+STT32_WAKE_VAR_NC_MARK = re.compile(rb"NKSTT32V(\d+),(\d+),(\d+),(\d+)\x00")
+
+
+def stt32_wake_var_nc(app):
+    """アプリの先頭 4 KB から可変 intent 数対応の目印（NKSTT32V<enc>,<min>,<max>,<app_intents>）を読む。
+    ちょうど 1 つで妥当なら {encoderVersion, minNc, maxNc, appIntents} を返す。無い・2 つ以上・不正なら None。"""
+    found = STT32_WAKE_VAR_NC_MARK.findall(bytes(app[:APP_SECTOR]))
+    if len(found) != 1:
+        return None
+    enc, min_nc, max_nc, app_intents = (int(v) for v in found[0])
+    if not (enc >= 1 and 1 <= min_nc <= max_nc <= WAKE_MAX_NC and 1 <= app_intents <= max_nc):
+        return None
+    return {"encoderVersion": enc, "minNc": min_nc, "maxNc": max_nc, "appIntents": app_intents}
+
+
 def app_file():
     """/api/app.bin が配るアプリ: firmware/build の今のビルド、無ければ firmware/prebuilt のもの。"""
     path = ROOT / "firmware" / "build/nonkiact2_sampler.bin"
@@ -759,6 +990,24 @@ def app_stt32_layout_id():
     try:
         with app_file().open("rb") as stream:
             return stt32_layout_id(stream.read(APP_SECTOR))
+    except OSError:
+        return None
+
+
+def app_stt32_wake_formats():
+    """配るアプリ（app_file）が読める起動語の重みの形式の目印。アプリが読めないときは None（目印が無い [] とは区別する）。"""
+    try:
+        with app_file().open("rb") as stream:
+            return stt32_wake_formats(stream.read(APP_SECTOR))
+    except OSError:
+        return None
+
+
+def app_stt32_wake_var_nc():
+    """配るアプリ（app_file）の可変 intent 数対応の目印（NKSTT32V）。無い・読めない・不正・重複は None。"""
+    try:
+        with app_file().open("rb") as stream:
+            return stt32_wake_var_nc(stream.read(APP_SECTOR))
     except OSError:
         return None
 
@@ -941,8 +1190,13 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                     data = filename.read_bytes()
                     if path == "/api/app.json":
                         # stt32LayoutId: アプリの目印 NKSTT32L の値（整数。無い・2 つ以上は null）。起動語の重みの layout_id と同じなら、一緒に書ける目安
-                        self.send_json(200, {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": app_version(data),
-                                             "stt32LayoutId": stt32_layout_id(data)})
+                        # stt32WakeFormats: アプリが読める起動語の重みの形式の目印（NKSTT32WKH3 など。無いと []）。WKH3 が無いアプリには、NKSTT32L が同じ値でも WKH3 の起動語を書けない
+                        payload = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": app_version(data),
+                                   "stt32LayoutId": stt32_layout_id(data), "stt32WakeFormats": stt32_wake_formats(data)}
+                        var_nc = stt32_wake_var_nc(data)
+                        if var_nc is not None:
+                            payload["stt32WakeVarNc"] = var_nc
+                        self.send_json(200, payload)
                     else:
                         self.send_data(200, data, "application/octet-stream")
                 elif path.startswith("/api/runs/") and path.endswith("/model-int8.bin"):

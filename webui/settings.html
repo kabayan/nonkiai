@@ -136,7 +136,7 @@ const CTRL_SERVO_ANGLE=0x2A, STATUS_SERVO=0xA0, SERVO_MIN=20, SERVO_MAX=65, SERV
 const CTRL_SERVO_BLINK=0x2B, STATUS_SERVO_BLINK=0xA1, SERVO_REPLY_TIMEOUT_MS=4000;
 const CTRL_SONG_CLEAR=0x2C, CTRL_SONG_ADD=0x2D, CTRL_SONG_TRY=0x2E, CTRL_SONG_STOP=0x2F, CTRL_SONG_SAVE=0x30, CTRL_SONG_LIST=0x31, CTRL_SONG_DELETE=0x32, CTRL_SONG_PLAY=0x33, CTRL_SONG_RESTORE=0x34, STATUS_SONG_RESULT=0xA2, STATUS_SONG_ITEM=0xA3;
 const SONG_OP_CLEAR=1, SONG_OP_ADD=2, SONG_OP_TRY=3, SONG_OP_STOP=4, SONG_OP_SAVE=5, SONG_OP_DELETE=6, SONG_OP_PLAY=7, SONG_OP_RESTORE=8;
-const SONG_MAX_BYTES=1536, SONG_LINE_MAX=150, SONG_MAX_ADDED=3, SONG_PRESET_COUNT=3, SONG_ID_COUNT=6, SONG_ITEM_DELETED=1, SONG_ITEM_UNREADABLE=2, SONG_REPLY_TIMEOUT_MS=5000, SONG_STOP_RETRY_MS=150, SONG_START_WINDOW_MS=3000;
+const SONG_MAX_BYTES=1536, SONG_LINE_MAX=150, SONG_MAX_ADDED=3, SONG_PRESET_COUNT=3, SONG_ID_COUNT=6, SONG_ITEM_DELETED=1, SONG_ITEM_UNREADABLE=2, SONG_REPLY_TIMEOUT_MS=5000, SONG_STOP_RETRY_MS=150, SONG_START_WINDOW_MS=3000, SONG_LIST_RETRY_MS=1500, SONG_LIST_RETRY_MAX=3;
 const LISTEN_MODE_TEXT = [
   'ぬいぐるみ: 話しかけに返事をします。IRは送りません。',
   'おもちゃ: 前進・後退・右・左を聞き取ると、返事を話し終えたあとに本フレームを前進・後退は5回、右・左は4回送ります。',
@@ -148,8 +148,8 @@ const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDeco
 let device=null, ctrl=null, status=null, connectionEpoch=0, connecting=false, saving=false, sending=false, modeSending=false, listenMode=null;
 let ctrlChain=Promise.resolve(), totalItems=0, servoEnabled=null, servoSending=false, servoNote='';
 let servoBlink=null, servoBlinkSaving=false, servoBlinkRequested=null, servoBlinkTimer=null, servoBlinkNote='';
-let songBusy=false, songRun=null, songStopping=false, songStartedAt=null, songNote='', songItems=null, songListNote='', songSent=[], songButtons=[], songRecvTotal=0;   // songItems: null = 未読 / 一覧の曲 [{id,flags,bytes,title}]（id 0〜2 = 本体の曲、3〜5 = 足した曲。flags は SONG_ITEM_*）。songButtons = 一覧の行のボタン [{item,play,change}]。songSent = 今送っている行 [{text,src}]（本体の行番号を貼り付けた曲の行番号へ直す）
-const songRecv=new Map();
+let songBusy=false, songRun=null, songStopping=false, songStartedAt=null, songNote='', songItems=null, songListNote='', songSent=[], songButtons=[], songRecvTotal=0, songListTimer=null, songListSeq=0, songListStale=false;   // songItems: null = 未読 / 一覧の曲 [{id,flags,bytes,title}]（id 0〜2 = 本体の曲、3〜5 = 足した曲。flags は SONG_ITEM_*）。songButtons = 一覧の行のボタン [{item,play,change}]。songSent = 今送っている行 [{text,src}]（本体の行番号を貼り付けた曲の行番号へ直す）
+const songRecv=new Map();   // 一覧の受信の途中（idx → 曲）。songListSeq = 一覧がそろった回数、songListTimer = 一覧がそろわないときの頼み直しの待ち（watchSongList）、songListStale = 保存・消す・戻すの後で、新しい一覧がまだそろっていない（今の一覧は古い）
 const configs=new Map(), received=new Map(), waiters=new Map();
 const connected=()=>!!ctrl && !!device?.gatt?.connected;
 const current=epoch=>epoch===connectionEpoch && connected();
@@ -207,7 +207,7 @@ function songKind(item) {   // 一覧の曲の種類と大きさの文。本体�
 }
 function songListText() {
   if(!connected()) return '本体に接続してください。';
-  if(songItems===null) return songListNote || '曲の一覧を読み込み中…';
+  if(songItems===null || (songListStale && songListNote)) return songListNote || '曲の一覧を読み込み中…';
   if(!songItems.length) return '曲の一覧を読めません（本体の曲の置き場が使えません）。';
   const singable=songItems.filter(songSingable).length, added=songItems.filter(item=>item.id>=SONG_PRESET_COUNT).length;
   return `「歌って」で歌う曲は${singable}曲です。足した曲は${added}曲です${added>=SONG_MAX_ADDED ? `（上限の${SONG_MAX_ADDED}曲です。新しい曲を保存するには、どれかを消してください）` : `（あと${SONG_MAX_ADDED-added}曲保存できます）`}。${singable===1 ? '歌える曲が1曲だけなので、その曲は消せません。' : ''}`;
@@ -255,7 +255,7 @@ function updateInputs() {
   const blinkNote=servoBlinkText(); if($('servoBlinkState').textContent!==blinkNote) $('servoBlinkState').textContent=blinkNote;
   const prep=prepareSong($('songInput').value), songReady=active && !songBusy && !songStopping && !prep.error && prep.lines.length>0;
   $('songTryButton').disabled=!songReady; $('songSaveButton').disabled=!songReady; $('songStopButton').disabled=!active;   // 止めるは、曲を送っている間も押せる
-  for(const {item,play,change} of songButtons) { const idle=active && !songBusy && !songStopping; play.disabled=!idle || !songSingable(item); change.disabled=!idle; }   // 歌わせる・消す・戻すは、曲を送っている間も、止めている間も押せない（歌っている間は本体が断る。画面は曲の終わりを知らない）
+  for(const {item,play,change} of songButtons) { const idle=active && !songBusy && !songStopping && !songListStale; play.disabled=!idle || !songSingable(item); change.disabled=!idle; }   // 歌わせる・消す・戻すは、曲を送っている間も、止めている間も押せない（歌っている間は本体が断る。画面は曲の終わりを知らない）。一覧が古い間（保存・消す・戻すの後で、新しい一覧がそろうまで）も押せない（古い行の番号に、別の曲が入っていることがある）
   $('songCount').textContent=songCountText(prep); $('songCount').className=prep.error?'error':'';
   const songNoteText=songText(prep); if($('songState').textContent!==songNoteText) $('songState').textContent=songNoteText;
   const songListNoteText=songListText(); if($('songListState').textContent!==songListNoteText) $('songListState').textContent=songListNoteText;
@@ -277,7 +277,7 @@ function resetState() {
   ++connectionEpoch; cancelWaiters(); ctrl=null; status=null; device=null; connecting=false; saving=false; sending=false; modeSending=false; listenMode=null;
   ctrlChain=Promise.resolve(); configs.clear(); received.clear(); totalItems=0; servoEnabled=null; servoSending=false; servoNote='';
   servoBlink=null; finishServoBlinkWait(); servoBlinkNote='';
-  songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
+  songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; clearTimeout(songListTimer); songListTimer=null; songListStale=false; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
   $('motionRows').replaceChildren(); $('toyRows').replaceChildren(); $('listenModeInput').value='';
   $('listenModeState').textContent='本体に接続してください。'; $('configState').textContent='本体に接続してください。';
   $('sayInput').value=''; $('sayState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); $('connectionState').textContent='未接続'; updateInputs();
@@ -320,18 +320,25 @@ function onStatus(event) {
     updateInputs();
   } else if(op===STATUS_SONG_RESULT && view.byteLength>=9) {
     const operation=view.getUint8(1), reason=view.getUint8(3), tail=new Uint8Array(view.buffer,view.byteOffset+8,view.byteLength-8), end=tail.indexOf(0), key=`song:${operation}`, waiter=waiters.get(key);
-    if(waiter && view.getUint8(2)===(reason===0?1:0)) { waiters.delete(key); waiter.resolve({reason,line:view.getUint16(4,true),bytes:view.getUint16(6,true),message:dec.decode(end<0?tail:tail.subarray(0,end))}); }
+    if(waiter && view.getUint8(2)===(reason===0?1:0)) { waiters.delete(key); waiter.resolve({reason,line:view.getUint16(4,true),bytes:view.getUint16(6,true),message:dec.decode(end<0?tail:tail.subarray(0,end)),seq:songListSeq}); }
   } else if(op===STATUS_SONG_ITEM && view.byteLength>=3) onSongItem(view);
 }
-function onSongItem(view) {   // [0xA3][idx][total][id:u8 0..5][flags:u8][bytes:u16 LE][title NUL 終端]。曲の置き場が使えないときは [0xA3][0][0]
+function songListArrived() { ++songListSeq; songListStale=false; songListNote=''; clearTimeout(songListTimer); songListTimer=null; }   // 一覧がそろった: 古い印と頼み直しの待ちをやめる（頼んだ返事でも、本体が保存・消す・戻すの後に自分で出した一覧でも同じ）
+function onSongItem(view) {   // [0xA3][idx][total][id:u8 0..5][flags:u8][bytes:u16 LE][title NUL 終端]。本体の 3 曲（id 0..2）が先頭に必ず載り（total 3..6）、後ろに足した曲（id 3..5）が昇順で並ぶ。曲の置き場が使えないときは [0xA3][0][0]
   const idx=view.getUint8(1), total=view.getUint8(2);
-  if(total===0) { if(view.byteLength!==3) return; songRecv.clear(); songRecvTotal=0; songItems=[]; renderSongs(); updateInputs(); return; }
-  if(view.byteLength<8 || total>SONG_ID_COUNT || idx>=total) return;
+  if(total===0) { if(view.byteLength!==3) return; songRecv.clear(); songRecvTotal=0; songItems=[]; songListArrived(); renderSongs(); updateInputs(); return; }
+  if(view.byteLength<8 || total<SONG_PRESET_COUNT || total>SONG_ID_COUNT || idx>=total) return;
   const id=view.getUint8(3), flags=view.getUint8(4), tail=new Uint8Array(view.buffer,view.byteOffset+7,view.byteLength-7), end=tail.indexOf(0);
-  if(id>=SONG_ID_COUNT || (flags & ~(SONG_ITEM_DELETED|SONG_ITEM_UNREADABLE)) || end<0) return;
+  const preset=idx<SONG_PRESET_COUNT;
+  if((preset ? id!==idx : id<SONG_PRESET_COUNT || id>=SONG_ID_COUNT) || (flags & ~(preset?SONG_ITEM_DELETED:SONG_ITEM_UNREADABLE)) || end!==tail.length-1) return;
   if(idx===0) { songRecv.clear(); songRecvTotal=total; } else if(songRecvTotal!==total) return;   // 一覧は 0 番から順に届く。途中からの続きは読まない
   songRecv.set(idx,{id,flags,bytes:view.getUint16(5,true),title:dec.decode(tail.subarray(0,end))});
-  if(songRecv.size===total) { songItems=[...songRecv.keys()].sort((a,b)=>a-b).map(key=>songRecv.get(key)); songRecv.clear(); songRecvTotal=0; renderSongs(); updateInputs(); }
+  if(songRecv.size===total) {
+    const items=[...songRecv.keys()].sort((a,b)=>a-b).map(key=>songRecv.get(key));
+    songRecv.clear(); songRecvTotal=0;
+    if(!items.every((item,i)=>i===0 || items[i-1].id<item.id)) return;   // 足した曲の番号が重複・逆順なら壊れた一覧として捨てる
+    songItems=items; songListArrived(); renderSongs(); updateInputs();
+  }
 }
 function renderSongs() {   // 一覧の行: 曲名（種類・大きさ）と、[歌う][消す / 戻す]
   $('songRows').replaceChildren(); songButtons=[];
@@ -411,9 +418,31 @@ async function setServoBlink(enabled) {
   if(epoch!==connectionEpoch || !servoBlinkSaving) return;   // 返事（STATUS 0xA1）が先に届いて片付いた、または切断・つなぎ直し
   servoBlinkTimer=setTimeout(()=>{ if(!servoBlinkSaving || epoch!==connectionEpoch) return; finishServoBlinkWait(); servoBlinkNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
 }
-async function requestSongList(epoch=connectionEpoch) {   // 曲の一覧（本体の曲と足した曲。STATUS 0xA3）を頼む。読めなくても接続は続ける（古いファームは歌に対応していない）
+function watchSongList(epoch,attempt,seen) {   // 一覧は 1 件でも通知が落ちるとそろわない。SONG_LIST_RETRY_MS たっても（songListSeq が seen から進まず）そろわなければ頼み直す（最大 SONG_LIST_RETRY_MAX 回。切断・つなぎ直し（epoch）では止める）。頼み直しても届かなければ、諦めの文を出す
+  clearTimeout(songListTimer);
+  const timer=songListTimer=setTimeout(()=>{
+    if(songListTimer===timer) songListTimer=null;
+    if(!current(epoch) || songListSeq!==seen) return;
+    if(attempt>=SONG_LIST_RETRY_MAX) { songListNote='曲の一覧を読み込めませんでした。つなぎ直してください。'; updateInputs(); return; }
+    songRecv.clear(); songRecvTotal=0;   // 途中までの受信は捨てる（頼み直した返事の 0 番が落ちても、前の返事の 0 番と混ざって確定しないように）
+    requestSongList(epoch,attempt+1);
+  },SONG_LIST_RETRY_MS);
+}
+async function requestSongList(epoch=connectionEpoch, attempt=0) {   // 曲の一覧（本体の曲と足した曲。STATUS 0xA3）を頼む。読めなくても接続は続ける（古いファームは歌に対応していない）
+  const seen=songListSeq;
   try { await writeCtrl(new Uint8Array([CTRL_SONG_LIST]),epoch); }
-  catch(error) { if(current(epoch)) { songListNote=`曲の一覧を読み込めませんでした: ${error.message}`; updateInputs(); } }
+  catch(error) { if(current(epoch)) { songListNote=`曲の一覧を読み込めませんでした: ${error.message}`; updateInputs(); } return; }
+  if(!current(epoch) || songListSeq!==seen) return;   // 切れた・つなぎ直した、または返事が書き込みの完了より先に届いてそろった
+  watchSongList(epoch,attempt,seen);
+}
+function expectSongList(epoch,seq) {   // 保存・消す・戻すが成功した。本体は結果（STATUS 0xA2）の後に、新しい一覧を自分で出す（seq = その結果が届いた時点の songListSeq）。そろうまで今の一覧は古いので、行の歌う・消す・戻すは押せない（古い行の番号に別の曲が入っていると、取り違えて消せてしまう）。そろわなければ頼み直す
+  if(!current(epoch) || songListSeq!==seq) return;   // 切れた、または新しい一覧が結果の後にもうそろった
+  songListStale=true; songListNote=''; updateInputs();
+  watchSongList(epoch,0,seq);
+}
+async function refreshSongList(epoch) {   // 本体の曲と食い違っていた（NO_SUCH）: 今の一覧は古いので、新しい一覧がそろうまで行のボタンを押せなくして、読み直す
+  songListStale=true; songListNote=''; updateInputs();
+  await requestSongList(epoch);
 }
 async function songCall(op,bytes,epoch) {   // 命令 1 つを確かめ書きで送り、本体の結果（STATUS 0xA2）を待つ。本体が断った結果もそのまま返す。送れない・返事が無いときは例外
   const key=`song:${op}`, waiter=waitForResult(key,SONG_REPLY_TIMEOUT_MS);
@@ -446,7 +475,7 @@ async function runSong(kind) {   // kind = 'try'（歌わせる）か 'save'（�
     run.issued=true;
     result=await songCall(op,[code],epoch);
     if(result.reason) throw Error(songFailure(result,op));
-    if(kind==='save') songNote=`保存しました（${prep.bytes}バイト）。`;
+    if(kind==='save') { songNote=`保存しました（${prep.bytes}バイト）。`; expectSongList(epoch,result.seq); }
     else {
       songStartedAt=performance.now();
       if(run.stop) {   // 試す命令を出した後に「止める」が押された（歌の命令が受け付けられた）。止める命令を送る
@@ -482,12 +511,12 @@ async function stopSong() {
 }
 async function playSong(id) {   // 一覧の曲を選んで歌わせる（[0x33][id]）。曲のデータ欄・本体のためた曲は変えない。歌い出した後の「止める」は、試しに歌うと同じ（歌い出すまでの止める命令の送り直しも）
   const item=songItems?.find(song=>song.id===id);
-  if(!connected() || connecting || saving || songBusy || songStopping || !item || !songSingable(item)) { updateInputs(); return; }
+  if(!connected() || connecting || saving || songBusy || songStopping || songListStale || !item || !songSingable(item)) { updateInputs(); return; }
   const epoch=connectionEpoch, title=songTitle(item), run=songRun={kind:'play',stop:false,issued:true};   // 命令は 1 つだけなので、押した時点で出したことになる
   songBusy=true; songNote=`「${title}」を歌わせています…`; updateInputs();
   try {
     const result=await songCall(SONG_OP_PLAY,[CTRL_SONG_PLAY,id],epoch);
-    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_PLAY)); }
+    if(result.reason) { if(result.reason===5) await refreshSongList(epoch); throw Error(songFailure(result,SONG_OP_PLAY)); }
     songStartedAt=performance.now();
     if(run.stop) {   // 命令を出した後に「止める」が押された（歌の命令が受け付けられた）。止める命令を送る
       songNote='止めています…'; updateInputs();
@@ -499,25 +528,25 @@ async function playSong(id) {   // 一覧の曲を選んで歌わせる（[0x33]
 }
 async function deleteSong(id) {   // 消す（[0x32][id]）。足した曲（id 3〜5）は本体から消え、本体の曲（id 0〜2）は「歌って」で歌わない印が付く。確かめてから送る
   const item=songItems?.find(song=>song.id===id);
-  if(!connected() || connecting || saving || songBusy || songStopping || !item || (item.flags&SONG_ITEM_DELETED)) return;
+  if(!connected() || connecting || saving || songBusy || songStopping || songListStale || !item || (item.flags&SONG_ITEM_DELETED)) return;
   const title=songTitle(item), preset=id<SONG_PRESET_COUNT;
   if(!confirm(preset ? `「${title}」は本体に入っている曲です。曲そのものは消えませんが、「歌って」と話しかけても歌わなくなります（あとで「戻す」で戻せます）。消してよいですか？` : `「${title}」を本体から消しますか？（消すと元に戻せません）`)) return;
   const epoch=connectionEpoch; songBusy=true; songNote='消しています…'; updateInputs();
   try {
     const result=await songCall(SONG_OP_DELETE,[CTRL_SONG_DELETE,id],epoch);
-    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_DELETE)); }
-    songNote=preset ? `消しました（${title}）。「歌って」では歌いません。「戻す」で戻せます。` : `消しました（${title}）。`;
+    if(result.reason) { if(result.reason===5) await refreshSongList(epoch); throw Error(songFailure(result,SONG_OP_DELETE)); }
+    songNote=preset ? `消しました（${title}）。「歌って」では歌いません。「戻す」で戻せます。` : `消しました（${title}）。`; expectSongList(epoch,result.seq);
   } catch(error) { if(current(epoch)) songNote=error.message; }
   finally { if(epoch===connectionEpoch) { songBusy=false; updateInputs(); } }
 }
 async function restoreSong(id) {   // 消してある本体の曲を戻す（[0x34][id]）。確かめない（いつでも消せるので）
   const item=songItems?.find(song=>song.id===id);
-  if(!connected() || connecting || saving || songBusy || songStopping || !item || !(item.flags&SONG_ITEM_DELETED)) return;
+  if(!connected() || connecting || saving || songBusy || songStopping || songListStale || !item || !(item.flags&SONG_ITEM_DELETED)) return;
   const epoch=connectionEpoch, title=songTitle(item); songBusy=true; songNote='戻しています…'; updateInputs();
   try {
     const result=await songCall(SONG_OP_RESTORE,[CTRL_SONG_RESTORE,id],epoch);
-    if(result.reason) { if(result.reason===5) await requestSongList(epoch); throw Error(songFailure(result,SONG_OP_RESTORE)); }
-    songNote=`戻しました（${title}）。「歌って」でも歌います。`;
+    if(result.reason) { if(result.reason===5) await refreshSongList(epoch); throw Error(songFailure(result,SONG_OP_RESTORE)); }
+    songNote=`戻しました（${title}）。「歌って」でも歌います。`; expectSongList(epoch,result.seq);
   } catch(error) { if(current(epoch)) songNote=error.message; }
   finally { if(epoch===connectionEpoch) { songBusy=false; updateInputs(); } }
 }

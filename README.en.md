@@ -8,6 +8,7 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## What's new
 
+- 2026-12-05 [Recognizes "arigato" (thank you); BLE device name is now nonkiai](#features): plush mode now replies to "arigato" (20 outputs), the Bluetooth device name is now `nonkiai`, and one app can swap recognition models with different output counts (19-21 outputs)
 - 2026-12-03 [It can sing now](#sing): call "Nonki-chan", then say "utatte" (sing), and it sings one song in its current voice. Three songs are built in, and you can add more from the settings page
 - 2026-12-02 [Moving a servo (Nakayoshi! Robokko kit)](#servo): the settings page can now try servo angles and stop the blink motion so the horn can be attached (calibration)
 - 2026-12-01 [SG90 servo option](#servo): the servo swings slowly while speaking and moves a little with each blink when idle
@@ -45,13 +46,13 @@ It is for people who want to add AI features to their toys. If you want a plush 
 ## Main features
 
 - Two ways to start listening: tap the body, or call "Nonki-chan".
-- It does not transcribe what you say; it recognizes what you want (the intent). There are 18 intents: forward, backward, right, left, name, weather, time, energy, praise, yes, no, good morning, good night, up, down, stop, start, sing.
+- It does not transcribe what you say; it recognizes what you want (the intent). There are 19 intents: forward, backward, right, left, name, weather, time, energy, praise, yes, no, good morning, good night, up, down, stop, start, sing, thank you.
 - Two recognition modes. Plush mode is for conversation; toy mode sends forward, backward, right and left by infrared.
 - Replies are spoken by on-device speech synthesis. Two voices are included: the female voice female2pf and the male voice man2pf (the v5 pf voices; the default is female2pf). A voice model can be made from about 10 seconds of recorded voice (the training code is not in this repository). Generation speed: measured on 2026-11-13 on an ATOMS3R (the speech synthesis work area is in PSRAM) with the v5 female2 (a pre-pf voice; not re-measured with the pf voices included here), the steady-state xRT was 0.65-0.71 over 45 Japanese utterances 0.98-7.0 seconds long (the median time to generate 92.88 ms of audio divided by 92.88 ms; below 1 means it is generated faster than it is spoken). There were no playback underruns (the sound never broke up because synthesis fell behind). Audio is played back while it is being generated.
 - Say "utatte" (sing) and it sings in its current voice. Three songs are built in (Jingle Bells, Donguri Korokoro, Haru yo Koi), and up to three more can be added from the settings page ([Singing](#sing)).
 - The infrared output can be the built-in IR LED or an external IR unit on the Grove port.
 - An SG90 servo on the Grove port can swing slowly while the device is speaking ([Moving a servo](#servo)).
-- Two web pages (Chrome / Edge on a PC). The settings page (Web Bluetooth) sets the name, volume, recognition mode and IR test sends, and sends the time and the Tokyo weather to the device. The flashing page rewrites things over USB (Web Serial: the app, voice model, dictionary and user dictionary; it can also move a device with an old partition table to the new one, and write the whole image) or over Bluetooth (Web Bluetooth: the voice model and the dictionary). You choose the route with the switch at the top of the same page. Both pages open as they are, with no clone and no Python, at the public site https://kabayan.github.io/nonkiai/ (GitHub Pages; see "Using the public site" below).
+- Two web pages (Chrome / Edge on a PC). The settings page (Web Bluetooth) sets the name, volume, recognition mode and IR test sends, and sends the time and the Tokyo weather to the device. The flashing page rewrites things over USB (Web Serial: the app, voice model, dictionary, user dictionary and wake word; it can also move a device with an old partition table to the new one, and write the whole image) or over Bluetooth (Web Bluetooth: the voice model and the dictionary). You choose the route with the switch at the top of the same page. Both pages open as they are, with no clone and no Python, at the public site https://kabayan.github.io/nonkiai/ (GitHub Pages; see "Using the public site" below).
 
 All models together take about 6 MB (recognition about 1.6 MB, speech synthesis about 1.6 MB, reading dictionary about 3.0 MB; all INT8). They live in the microcontroller's flash memory.
 
@@ -63,7 +64,7 @@ All models together take about 6 MB (recognition about 1.6 MB, speech synthesis 
 |---|---|
 | Hardware | M5Stack ATOMS3R (ESP32-S3), Atomic Voice Base, USB-C cable |
 | Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp |
-| Speech recognition | stt32 (source copy and weights included) |
+| Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
 | Speech synthesis | A copy of sanoTTS-jp (`firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
 | Web pages | HTML / JavaScript (Web Bluetooth, Web Serial, esptool-js) |
 | Relay server | Python 3 (`tools/model_flasher_server.py`) |
@@ -120,7 +121,7 @@ The sources and weights are in the repository. The only things fetched from the 
 
 ### Flash without building (easiest)
 
-Even without ESP-IDF, you can flash the prebuilt set (`firmware/prebuilt/`) as it is. It holds the same things `idf.py flash` writes (bootloader at 0x0, partition table at 0x8000, app at 0x10000, the female2pf voice model at 0x188000 (the v5 pf voice; it has no voice value record), the dictionary at 0x322000 and the speech recognition weights at 0x602000). The user dictionary (0x795000) is not included (`idf.py flash` does not write it either; see "User dictionary" below). `firmware/prebuilt/build-info.json` records which source commit it was built from.
+Even without ESP-IDF, you can flash the prebuilt set (`firmware/prebuilt/`) as it is. It holds the same things `idf.py flash` writes (bootloader at 0x0, partition table at 0x8000, app at 0x10000, the female2pf voice model at 0x187000 (the v5 pf voice; it has no voice value record), the dictionary at 0x321000 and the speech recognition weights at 0x601000). The user dictionary (0x795000) is not included (`idf.py flash` does not write it either; see "User dictionary" below). `firmware/prebuilt/build-info.json` records which source commit it was built from.
 
 Either method overwrites what is on the ATOMS3R now, and it cannot be restored.
 
@@ -161,8 +162,7 @@ The files to flash are at these places in the repository.
 | `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` | Region image of the user dictionary (v5-20261129d, paired with the pf voices, with English words; 438,272 B) | Written separately (at 0x795000; neither `idf.py flash` nor the prebuilt set writes it), or from the browser over USB (「手元のユーザー辞書の領域イメージ」, the local region image picker) |
 | `firmware/data/sanotts/v5/userdict_region.bin` | Region image of the old 5-word user dictionary (64 KB; no English words) | Browser over USB (a spare: choose it with 「手元のユーザー辞書の領域イメージ」; the relay server serves it only in the partition-table migration set). It fits both the current and the previous partition table |
 | `firmware/data/sanotts/k1_dict_4mb.bin` | Kanji dictionary | `idf.py flash`, browser |
-| `firmware/data/stt32/sing/weights_partition.bin` | Speech recognition weights (19 outputs; the default; the "sing" command works) | `idf.py flash`, browser (the "のんきちゃん" entry of the wake-word list) |
-| `firmware/data/stt32/weights_partition.bin` | Speech recognition weights (18 outputs; the previous default; no "sing" command) | `idf.py flash` with `-DNK_STT32_SING=OFF`. The weights the prebuilt set (`firmware/prebuilt/`) writes are the file its `flash_args` points to |
+| `firmware/data/stt32/sing/weights_partition.bin` | Speech recognition weights (20 outputs; the "sing" and "thank you" commands work; WKH3 format) | `idf.py flash`, browser (the "のんきちゃん" entry of the wake-word list). The weights the prebuilt set (`firmware/prebuilt/`) writes are also this file, the one its `flash_args` points to |
 | `firmware/build/nonkiact2_sampler.bin` | App (created by a build) | `idf.py flash`, browser |
 | `firmware/prebuilt/` | Prebuilt bootloader, partition table and app, plus the list of write addresses (`flash_args`, `flasher_args.json`) | Flash without building |
 
@@ -174,7 +174,7 @@ The files to flash are at these places in the repository.
 idf.py -p <PORT> flash
 ```
 
-`<PORT>` is the ATOMS3R's serial port (`/dev/ttyACM0` etc. on Linux). The first time, this writes the app, the voice model (the default is the v5 pf female voice, female2pf; v5 has no voice value record), the dictionary and the speech recognition weights together. Later, when only the app has changed, `idf.py -p <PORT> app-flash` is enough. An update that changes the partition table, the voice or the speech recognition weights (the wake word) (for example, moving to the pf voice, or moving the 18-output "のんきちゃん" to the 19-output one) is the exception: `app-flash` is not enough and you need a full write (`idf.py -p <PORT> flash`). The speech recognition weights must pair with the quantization table baked into the app; otherwise the app refuses them at start-up and listening never begins (when only the app is written, the browser's USB page also checks the pair with the weights left on the device, and stops without writing if they do not pair). If only the app is written to a device with an old partition table, the voice and the app's flags disagree, the boot log shows an error line ("声とアプリのフラグが食い違っている"), and the voice changes silently (the browser page refuses to write the app that way). A device whose partition table is not the current generation (the old one, the previous one or the DLS-234 one) is moved to the current table by writing the whole image again (`idf.py flash`, or 「全体を書く」 on the browser's USB page). The user dictionary that was already written does not survive that, so write it again afterwards.
+`<PORT>` is the ATOMS3R's serial port (`/dev/ttyACM0` etc. on Linux). The first time, this writes the app, the voice model (the default is the v5 pf female voice, female2pf; v5 has no voice value record), the dictionary and the speech recognition weights together. Later, when only the app has changed, `idf.py -p <PORT> app-flash` is enough. An update that changes the partition table, the voice or the format of the speech recognition weights (for example, moving to the pf voice, or moving to the WKH3 wake-word weights, which also moves the partition table) is the exception: `app-flash` is not enough and you need a full write (`idf.py -p <PORT> flash`). The speech recognition weights must pair with the app's quantization layout; otherwise the app refuses them at start-up and listening never begins (the current app can swap WKH3 weights of 17-21 outputs that fit the current `stt32w` partition without rebuilding the app; moving from an earlier fixed-output app or one that reads only up to WKH2 requires updating both app and weights, and when only the app is written, the browser's USB page also checks the pair with the weights left on the device, and stops without writing if they do not pair). If only the app is written to a device with an old partition table, the voice and the app's flags disagree, the boot log shows an error line ("声とアプリのフラグが食い違っている"), and the voice changes silently (the browser page refuses to write the app that way). A device whose partition table is not the current generation (the old one, the previous one, the DLS-234 one or the DLS-247 one) is moved to the current table by writing the whole image again (`idf.py flash`, or 「全体を書く」 on the browser's USB page). On the old, the previous and the DLS-234 generations the user dictionary that was already written does not survive that (its address changes), so write it again afterwards. From the DLS-247 generation to the current one, the user dictionary partition stays at the same position and size (0x795000, 0x6B000 = 438,272 B), so the user dictionary already written is kept and need not be written again (when the browser page writes to a device that had other firmware, it empties the regions not in the set, so that case is different; see 「全体を書く」 below).
 
 When you move an older build directory to the pf v5 voice, spell out the voice model and the flags with `-D` (the model path and the three flags); that is the sure way. An existing build directory keeps the model (`NK_MODEL_BIN`) of its previous configure in the cache, and that value wins over the default. The pre-pf voices are not in this repository, so without `-D` the configure stops with "model image is missing: ..." (pass the pf voice with `-D`, or recreate the build directory).
 
@@ -220,7 +220,7 @@ esptool.py --chip esp32s3 -p <PORT> write_flash 0x795000 ../data/sanotts/v5/user
 
 ### Flashing from the browser
 
-You can flash the ATOMS3R from Chrome / Edge on a PC, over USB (Web Serial) or Bluetooth (Web Bluetooth); choose the route with the switch at the top of the page. No other server or online service is needed (only esptool-js, which the USB page loads, comes from the network). Over USB you can write the app, voice model, dictionary and user dictionary, and for an ATOMS3R that has never been flashed with this firmware (factory firmware or other firmware) you use 「全体を書く」 (write the whole image). Over Bluetooth you can write only the voice model and the dictionary (not the app, the partition table or the user dictionary). The steps below are for USB; Bluetooth is described at the end, under "Flashing over Bluetooth".
+You can flash the ATOMS3R from Chrome / Edge on a PC, over USB (Web Serial) or Bluetooth (Web Bluetooth); choose the route with the switch at the top of the page. No other server or online service is needed (only esptool-js, which the USB page loads, comes from the network). Over USB you can write the app, voice model, dictionary, user dictionary and wake word, and for an ATOMS3R that has never been flashed with this firmware (factory firmware or other firmware) or one with an earlier partition table you use 「全体を書く」 (write the whole image). Over Bluetooth you can write only the voice model and the dictionary (not the app, the partition table, the user dictionary or the wake word). The steps below are for USB; Bluetooth is described at the end, under "Flashing over Bluetooth".
 
 1. In the repository root, run the following and open http://localhost:8095/. Web Serial only works on HTTPS or localhost, so the page is served locally (if you do not want to clone, use "Using the public site" above).
 
@@ -258,16 +258,16 @@ The page writes the files listed in `firmware/build/flasher_args.json` to the sa
 1. After connecting, click 「中継サーバの一式を取得」 under 「全体を書く（idf.py flash と同じ）」. The bootloader, partition table, app, voice model (v5 has no voice value record), dictionary and speech recognition weights appear in the list.
 2. Click 「全体を書く」 and confirm with OK. It is about 8 MB in all, so it takes a few minutes. After writing, the page compares each region with the device, then resets the device.
 
-The current contents are not saved, so you cannot go back to the original firmware. On an ATOMS3R that had other firmware, the settings regions not in the set (nvs, phy_init, userdict) are also erased. On an ATOMS3R that has had nonkiact2 before, the settings (nvs) are kept. The user dictionary (userdict) is kept on a device with the current partition table, and is not kept on one with the old or the previous table (its address changes, so write it again afterwards).
+The current contents are not saved, so you cannot go back to the original firmware. On an ATOMS3R that had other firmware, the settings regions not in the set (nvs, phy_init, userdict) are also erased. On an ATOMS3R that has had nonkiai (formerly nonkiact2) before, the settings (nvs) are kept. The user dictionary (userdict) is kept on a device with the current partition table or the DLS-247 one (same position and size), and is not kept on one with the old, the previous or the DLS-234 table (its address changes, so write it again afterwards).
 
 <a id="s15"></a>
 
 ## Opening the settings page
 
-On the public site, open https://kabayan.github.io/nonkiai/ in Chrome / Edge, click 「つなぐ」 (connect) and pick the ATOMS3R (Bluetooth). To serve it locally instead:
+On the public site, open https://kabayan.github.io/nonkiai/ in Chrome / Edge, click 「つなぐ」 (connect) and pick the ATOMS3R (device name `nonkiai`; earlier versions appear as `nonkiact2`, and a PC or phone that connected before may still show the cached old name) (Bluetooth). To serve it locally instead:
 
 1. In the repository root, run `python3 tools/model_flasher_server.py`.
-2. Open http://localhost:8095/index.html in Chrome / Edge, click 「つなぐ」 (connect) and pick the ATOMS3R (Bluetooth).
+2. Open http://localhost:8095/index.html in Chrome / Edge, click 「つなぐ」 (connect) and pick the ATOMS3R (`nonkiai`) (Bluetooth).
 
 <a id="sing"></a>
 
@@ -282,7 +282,7 @@ Call "Nonki-chan", wait for the cue sound, then say "utatte" (sing). It sings on
   - Paste a song text (lyrics, pitch and length written note by note), try it, then save it to the device. Up to three songs can be added, and they survive power-off.
   - The same section shows a prompt you can copy to have a chat AI write a song text. Do not put in lyrics or melodies that are still under copyright.
   - Songs can be removed. A built-in song is only marked as "do not sing" and can be restored later. The last singable song cannot be removed.
-- **Flashing**: "utatte" is recognized by the new recognition model (19 outputs). When updating from an earlier version, write the wake word (recognition model) together with the app. The flashing page stops and tells you when the combination does not match.
+- **Flashing**: "utatte" is recognized by recognition models with 19 or more outputs (the bundled WKH3 model has 20 outputs, including "arigato"). When updating from an earlier version, write the wake word (recognition model) together with the app (on a device with an earlier partition table, use 「全体を書く」 over USB to update everything together). The flashing page stops and tells you when the combination does not match.
 
 <a id="servo"></a>
 
@@ -308,7 +308,7 @@ The root `LICENSE` (MIT) covers only the original code in this repository. Bundl
 | Original code | MIT (`LICENSE`) |
 | v5 pf voices female2pf / man2pf (`firmware/data/sanotts/v5/*pf-v5-int8.bin`) | MIT (`firmware/data/sanotts/v5/LICENSE`, same as the nonkiTTS public release v5-20261130-01). Attribution and use restrictions are in `firmware/data/sanotts/v5/NOTICE.md` |
 | User dictionary v5-20261129d (`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`) | Word lists built with CEFR-J Wordlist 1.5 (attribution required), kanalizer (MIT) and the CMU Pronouncing Dictionary (BSD-style). See `firmware/data/sanotts/v5/NOTICE.md` |
-| Copy of the stt32 speech recognition source and its weights (`firmware/third_party/stt32`, `firmware/data/stt32`) | Apache-2.0 (Copyright 2026 adlib ltd.). Third-party notices are in `firmware/third_party/stt32/firmware/components/stt32_wakehubert/NOTICE` |
+| Copy of the nonkiKWS (formerly stt32) speech recognition source and its weights (`firmware/third_party/stt32`, `firmware/data/stt32`) | Apache-2.0 (Copyright 2026 adlib ltd.). Third-party notices are in `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE` and `firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
 | Kanji dictionary `k1_dict_4mb.bin` | Derived from NAIST-JDIC (modified BSD, `firmware/data/sanotts/COPYING.naist-jdic`) |
 | Copy of the sanoTTS-jp source | `LICENSE` / `NOTICE.md` in `firmware/third_party/sanoTTS-jp` |
 | Copy of the x-io Fusion orientation filter | MIT (`firmware/third_party/Fusion/LICENSE.md`) |
