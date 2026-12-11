@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "vSlope": 4.000709,
+  "vIcpt": -23.193588,
+  "posHold": 5,
+  "vibrato": 1,
+  "level": 1,
+  "keyAuto": 1,
+  "key": 1,
+  "keyByEar": false,
+  "measure": {
+    "text": "E01+E02+E03",
+    "r": 0.877,
+    "centerHz": 352.92,
+    "quietByPos": {
+      "E01": [1, 0, 0, 1, 0, 0, 0, 0, 0],
+      "E02": [0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "E03": [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "sing32": "214bc998397d+dirty",
+    "blobSha256": "8bba9b7f9aa1a4e991c7aee793b551865885ad2ccd84a09bdeccf555dcf57b13"
+  },
+  "posHoldByEar": true,
+  "note": "止める位置 5 は耳で選んだ（利用者 2026-12-09: 発音がやや明瞭、DLS-587）"
+}

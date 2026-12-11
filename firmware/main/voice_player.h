@@ -42,10 +42,17 @@ bool voice_player_song_append(const char *line);      // 1 行を足す（改行
 size_t voice_player_song_bytes(void);
 // dry = true なら合成して時間とメモリをログに出すだけで、音は鳴らさない。key は全体に足す半音。
 nk_say_result_t voice_player_sing(bool dry, int key);
+// DLS-338: 物語（listen_messages.h の index 番目、声の言語）を「お話を始めるね」→ 間 → 題名 → 本文の順に話す。
+// StackChan では題名の間は歌の前置きと同じ首の揺れ、本文の間は歌と同じ首の動き。発話中・聞き取り中・書き込み中は受け付けない
+nk_say_result_t voice_player_tell_story(uint8_t index);
 // 歌の命令を処理している間（相づち・前置き・数える声・歌）は true（sing32 DLS-019）
 bool voice_player_is_singing(void);
 // 歌っていれば止めて true。歌っていなければ何もせず false。画面ボタンとシリアルの sing stop が使う
 bool voice_player_sing_stop(void);
+// DLS-284（nonkiai-stackchan-dev DLS-091 の移し）: 歌・発話のどちらかが動いていれば（合成中・再生中・キューにある・追跡中の返事を待っている）止めて true。何もしていない、
+// または聞き取りが音声を持っている（voice_player_stop が何もしない）ときは false。画面のタップが使う。宣言はどのビルドでも見えるが、定義があるのは StackChan のビルド
+// （NK_BOARD_STACKCHAN）だけで、AtomS3R・EchoS3R の既定のビルドは呼ばない
+bool voice_player_speech_stop(void);
 
 // Exclusive ownership while the shared I2S port is used by the microphone.
 // Acquisition succeeds only with no queued/dequeued/playing voice or cue.

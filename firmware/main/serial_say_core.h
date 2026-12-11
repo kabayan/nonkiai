@@ -16,9 +16,10 @@ struct SayCmd {
     // dsp（DLS-221）: dsp_set が偽なら今の設定を表示するだけ。真なら limiter / eq は 0 か 1、cut は 0〜10（-1 = 今の値のまま）
     bool dsp_set = false;
     int dsp_limiter = -1, dsp_eq = -1, dsp_cut = -1;
-    // vol: vol_set が偽なら今の音量を表示するだけ。真なら vol_value（0〜255）にする
+    // vol: vol_set が偽なら今の音量を表示するだけ。真なら vol_value（0〜255）にする。vol_save が真なら、替えたうえで NVS に保存する（`vol <n> save`。vol_set も真）
     bool vol_set = false;
     int vol_value = -1;
+    bool vol_save = false;
     // rate（DLS-223）: rate_set が偽なら今の話す速さを表示するだけ。真なら rate_value（70〜150 の 5 刻み。100 = 1.0 倍）にする
     bool rate_set = false;
     int rate_value = -1;
@@ -37,6 +38,7 @@ inline bool say_space(char c) { return c == ' ' || c == '\t'; }
 //   dsp                          声のリミッタと 5 kHz の EQ の今の設定を出す（DLS-221）
 //   dsp <リミッタ> <EQ> [削る量]   リミッタ・EQ を 0/1（off/on）で入切、EQ で削る量 0〜10 dB（省略で今のまま）。次の発話から効く
 //   vol / vol <0〜255>           声の音量の今の値を出す / 替える（保存はしない。リミッタは 163 以上の音量で効く）
+//   vol <0〜255> save            替えたうえで、音量だけを NVS に保存する（次の起動から、起動のあいさつもその音量で鳴る。nk_voice_config_save_volume。機種によらない）
 //   rate / rate <70〜150>        声の話す速さの今の値を出す / 替える（×100 の倍率。5 刻み、100 = 1.0 倍。次の発話から効く。保存はしない。DLS-223）
 //   nvs             NVS のエントリの使用量（使用・空き・全体）と、本体の曲の「歌わない」印・保存した歌の曲の数・大きさ・曲名を出す（DLS-258）
 //   help / ?        使い方
@@ -92,9 +94,12 @@ inline SayCmd parse_say_line(char *line) {
         size_t digits = 0;
         const char *q = p;
         for (; *q >= '0' && *q <= '9'; ++q, ++digits) if (digits < 3) value = value * 10 + (*q - '0');   // 4 桁目からは足さない（あふれを防ぐ。4 桁以上は下で拒否）
+        const bool spaced = say_space(*q);
         while (say_space(*q)) ++q;
-        if (digits == 0 || digits > 3 || *q != '\0' || value > 255) { cmd.kind = kSayInvalidVol; return cmd; }
-        cmd.kind = kSayVol; cmd.vol_set = true; cmd.vol_value = value;
+        // 数のあとは何も無いか、空白で区切った `save`（小文字だけ。`save` のあとに続きがあれば拒否）
+        const bool save = spaced && std::strcmp(q, "save") == 0;
+        if (digits == 0 || digits > 3 || (*q != '\0' && !save) || value > 255) { cmd.kind = kSayInvalidVol; return cmd; }
+        cmd.kind = kSayVol; cmd.vol_set = true; cmd.vol_value = value; cmd.vol_save = save;
         return cmd;
     }
     if (std::strncmp(p, "rate", 4) == 0 && (p[4] == '\0' || say_space(p[4]))) {

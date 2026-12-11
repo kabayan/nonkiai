@@ -103,6 +103,20 @@ enum {
     NK_CTRL_SONG_PLAY        = 0x33, // [0x33][id:u8 0..5], exactly 2B
     // 印を外す（本体の曲だけ。「歌って」の候補に戻る）。印の無い曲・足した曲の id は reason = NO_SUCH
     NK_CTRL_SONG_RESTORE     = 0x34, // [0x34][id:u8 0..5], exactly 2B
+    // 字幕の入切（nonkiai-stackchan-dev DLS-095 の移し。DLS-284）。画面の下に話している文・歌っている歌詞を出す。発話と歌を別々に持つ。[0x35][speech:u8 0/1][song:u8 0/1], exactly 3B
+    // 受けるのは StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281。字幕のフォントを持つ font 区画から字を読めたときだけ。ble_stream.cpp）。
+    // 即時に効き（切ったら今出している字幕も消える）、NVS `sub_speech` / `sub_song` に保存して再起動後も使う（既定はどちらも入）。
+    // 長さ違い・0/1 以外・字を出せないとき（font 区画が無い・読めない）は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN で拒否して何も変えない。通ったら STATUS [0xA4] で今の値を返す（保存に失敗したら元に戻し、元の値を返す）。
+    // AtomS3R・EchoS3R の既定のビルドは受けない（字幕のコードを持たず、拒否する。STATUS 0xA4 も出さないので、設定の画面は字幕の節を出さない）。
+    NK_CTRL_SUBTITLE         = 0x35,
+    // DLS-331: 聞き取りのマイクの感度（StackChan のビルドだけ）。[0x36][level:u8 0..6], exactly 2B。段の表は mic_gain.h（0 = M5Unified の既定 33 dB・等倍〜6 = +18.5 dB、既定 4 = +14 dB）。
+    // 通ったら NVS `mic_gain` に保存し、STATUS [0xA7] で今の値を返す（保存に失敗したら元に戻して拒否し、元の値を返す）。次にマイクを開くとき（聞き取りの開始・待受に戻るとき）から効く。
+    // 長さ違い・範囲外は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN で拒否して何も変えない。AtomS3R・EchoS3R の既定のビルドは受けない（拒否する。0xA7 も出さないので、画面は欄を出さない）。
+    NK_CTRL_MIC_GAIN         = 0x36,
+    // DLS-336: 物語（intent 20）の返事を、聞き取らずに試しに話す。[0x37][index:u8 0..kListenStoryCount-1], exactly 2B。
+    // 本体の声の言語（nk_tts_lang_en）で listen_messages.h の index 番目の物語を、「おはなし」と同じ流れ（前置き → 間 → 題名 → 本文。DLS-338）で話す。
+    // 長さ違い・範囲外は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN、モデルの書き込み中・発話中・聞き取り中などで受け付けないときは BLE_ATT_ERR_UNLIKELY で拒否する。聞き取りの「直前の話」は変えない。全機種で受ける。
+    NK_CTRL_STORY_SAY        = 0x37,
 };
 
 // STATUS characteristic (notify) のオペコード
@@ -171,7 +185,45 @@ enum {
     //   flags = NK_SONG_ITEM_*（bit0 = 消してある本体の曲、bit1 = 読めない足した曲）、bytes = 曲の大きさ（本体の曲はアプリに入っているテキストの大きさ）、title = title= の値（無ければ空）。
     //   1 件ずつ、NK_STATUS_VOICE_CFG_ITEM と同じ形で届く（8〜55 B。MTU - 3 を超える通知は NimBLE が黙って切り詰める）。曲の置き場が使えないときは [0xA3][0][0] の 3 B だけ。
     NK_STATUS_SONG_ITEM      = 0xA3,
+    // 字幕の入切の今の値（nonkiai-stackchan-dev DLS-095 の移し。DLS-284）。[0xA4][speech:u8 0/1][song:u8 0/1], 3B。字幕の入切（CTRL 0x35）の今の値。
+    // 送るのは StackChan のビルド（NK_BOARD_STACKCHAN。字を出せるときだけ）: 変更後（保存に失敗したときは元の値）と STATUS 購読開始時、CFG_LOAD / NAME_LOAD の後（0xA1 の次）に通知する。
+    // AtomS3R・EchoS3R の既定のビルドは送らない（画面は、これが届いたときだけ字幕の設定を出す）。
+    NK_STATUS_SUBTITLE       = 0xA4,
+    // DLS-280: つないだ本体の機種。[0xA5][board:u8], 2B。board = NK_BOARD_*（下）。STATUS の購読を始めたときに 1 回だけ通知する（機種は変わらないので、変更後の通知は無い。
+    // CFG_LOAD / NAME_LOAD の後にも送らない）。値は、起動時に M5.getBoard() が実際に決めた機種（board.cpp の nk_board_kind）。アプリのイメージが想定する機種の族の目印
+    // NKBOARD1<kind>（app_board_kind.c）とは別で、USB の書き込み画面は目印を（書く前に、別の機種向けのアプリを断る）、設定の画面はこの通知を（機種で項目を出し分ける）読む。
+    // 0xA5 を送らない旧いファームと、board = NK_BOARD_UNKNOWN の本体では、設定の画面は今までの出し分け（サーボの節は出す・字幕の節は 0xA4 が届いたときだけ出す）のままにする。
+    // 長さ違いの通知は画面が無視する。StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281）も、同じ番号・同じ形・同じ送り方（ble_stream.cpp の nk_ble_notify_board）で NK_BOARD_STACKCHAN（3）を送る。
+    NK_STATUS_BOARD          = 0xA5,
+    // DLS-315: 声の言語。[0xA6][lang:u8], 2B。lang = NK_LANG_*（下）。STATUS の購読を始めたときに 1 回（0xA5 の次）と、起動時に TTS の初期化で言語が決まったときに通知する
+    // （声は書き込みで替わり、書き込みの後は再起動するので、ほかに変わる時は無い）。言語は書いた重みの語彙で決まる（語彙 85 = 英語、ほか = 日本語。nk_tts_lang_en）。
+    // 重みを開けず TTS が使えないとき（言語が決まらない）は NK_LANG_UNKNOWN を送る。0xA6 を送らない旧いファームと UNKNOWN では、設定の画面は日本語の既定の文を使う。長さ違い・範囲外は画面が無視する。
+    NK_STATUS_LANG           = 0xA6,
+    // DLS-331: 聞き取りのマイクの感度の今の段。[0xA7][level:u8 0..6], 2B。送るのは StackChan のビルドだけ: 変更後（保存に失敗したときは元の値）と STATUS 購読開始時、
+    // CFG_LOAD / NAME_LOAD の後（字幕の 0xA4 の次）に通知する。
+    NK_STATUS_MIC_GAIN       = 0xA7,
 };
+
+// DLS-315: STATUS [0xA6] の lang。言語を足すときは末尾に足し、既存の番号は変えない。
+enum {
+    NK_LANG_UNKNOWN = 0,  // 決まらない（TTS が使えない）
+    NK_LANG_JA      = 1,  // 日本語の声
+    NK_LANG_EN      = 2,  // 英語の声（語彙 85）
+};
+
+// DLS-280: STATUS [0xA5] の board。機種を足すときは末尾に足し、既存の番号は変えない（画面は知らない番号を NK_BOARD_UNKNOWN と同じに扱う）。
+enum {
+    NK_BOARD_UNKNOWN   = 0,  // 決められない（M5.getBoard() が下のどれでもない）。画面は今までの出し分けにする
+    NK_BOARD_ATOMS3R   = 1,  // AtomS3R（+ Echo Base）。M5 の board_M5AtomS3R。目印の kind は atoms3r
+    NK_BOARD_ECHOS3R   = 2,  // EchoS3R。M5 の board_M5AtomVoiceS3R。同じアプリが載るので、目印の kind は atoms3r
+    NK_BOARD_STACKCHAN = 3,  // StackChan。M5 の board_M5StackChan。このリポジトリの StackChan のビルド（DLS-281）が送る。目印の kind は stackchan
+};
+
+// DLS-280: アプリのイメージの機種の目印。"NKBOARD1" + kind + NUL を `.rodata_custom_desc` に置く（NKFLAGS1・NKSTT32* と同じ置き方。firmware/main/app_board_kind.c）。
+// kind は、そのビルドが想定する機種の族（小文字の英数字だけ、1〜32 文字）。既定のビルドのアプリは "atoms3r"（AtomS3R と EchoS3R で同じアプリ。フラッシュ 8 MB）、
+// StackChan のビルド（DLS-281）のアプリは "stackchan"（フラッシュ 16 MB）。USB の書き込み画面は、書くアプリと端末に残るアプリの先頭 4 KB からこれを読み、違う kind なら消す前に断る。
+// 端末のアプリに目印が無いとき（古い版・空）は、端末のフラッシュの大きさと、書くアプリの kind が想定する大きさを照らす。
+// これは BLE の線の仕様ではなくアプリのイメージの中身なので、定義はここに置かない（番号の予約と同じ場所に説明だけを書く）。
 
 // DLS-258: 歌の命令の op（STATUS [0xA2] の op）と理由。追加した曲の上限は端末の NVS と画面の双方で同じ値を使う。
 #define NK_SONG_MAX_BYTES 1536       // 1 曲の大きさの上限（改行を含む B）。保存した曲と、ためる場所の上限
@@ -198,6 +250,7 @@ enum {
     NK_SONG_ERR_NOT_SINGING = 8,  // 止めるとき歌っていなかった
     NK_SONG_ERR_START = 9,        // 歌い出せない（声が使えない・命令の待ち行列がいっぱい）
     NK_SONG_ERR_LAST_SONG = 10,   // 消そうとした曲が、歌える最後の 1 曲（消すと「歌って」で歌う曲が無くなる）
+    NK_SONG_ERR_OTHER_LANG = 11,  // 曲の言語（lang=en の行があれば英語、無ければ日本語）が声の言語と違う（PLAY。DLS-314）
 };
 // 一覧 [0xA3] の flags
 enum {

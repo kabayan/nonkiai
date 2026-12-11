@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 
 #include "audio_cue.h"
 #include "blink_schedule.h"
@@ -29,6 +30,12 @@
 #include "voice_listen.h"
 #include "nk_tts.h"
 #include "task_stack_sizes.h"
+#if CONFIG_NK_BOARD_STACKCHAN
+#include <algorithm>
+#include <cmath>
+#include "stackchan_head.h"   // DLS-284: 首（nk_head_init）・頭のタッチ（nk_head_touch_*）。StackChan のビルドだけ（nonkiai-stackchan-dev ab4668f の移し）
+#include "subtitle.h"         // DLS-284: 字幕（nk_subtitle_init / nk_subtitle_draw）。同上
+#endif
 
 static const char *const kTag = "nk-main";
 
@@ -85,6 +92,133 @@ static EyeOffset eye_glance_offset(uint32_t now_ms, bool enabled)
     };
 }
 
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-092: 顔の形は 128×128 の画面の大きさ（幅 72・高さ 56）で決め、scale 倍して描く。320×240 の StackChan は 2.25 倍（3 倍の 75 %、ユーザー指定）。
+// 線は scale > 1 なら太線（太さ約 scale px）で描く（1 px の線は大きい顔では細すぎる）。太線は三角形 2 枚と両端の円で描く。
+// drawWideLine はふちのなめらかさのために画素を読み戻し、1 ビットのパレットのスプライトでは落ちる（実機で LoadProhibited）。
+static void paint_face(lgfx::LovyanGFX& target, int cx, int cy, const EyeOffset& eyes,
+                       const FaceMood& mood, bool blinking, bool mouth_open, uint16_t ink, float scale = 1.0f)
+{
+    const float k = scale;
+    auto S = [&](int v) { return static_cast<int>(std::lround(v * k)); };
+    auto line = [&](int x0, int y0, int x1, int y1) {
+        if (k <= 1.0f) { target.drawLine(cx + x0, cy + y0, cx + x1, cy + y1, ink); return; }
+        const float ax = cx + x0 * k, ay = cy + y0 * k, bx = cx + x1 * k, by = cy + y1 * k;
+        const float dx = bx - ax, dy = by - ay;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1.0f) return;
+        const float h = 0.5f * k;   // 半分の太さ
+        const float nx = -dy / len * h, ny = dx / len * h;
+        const int p0x = std::lround(ax + nx), p0y = std::lround(ay + ny), p1x = std::lround(ax - nx), p1y = std::lround(ay - ny);
+        const int p2x = std::lround(bx + nx), p2y = std::lround(by + ny), p3x = std::lround(bx - nx), p3y = std::lround(by - ny);
+        target.fillTriangle(p0x, p0y, p1x, p1y, p2x, p2y, ink);
+        target.fillTriangle(p1x, p1y, p2x, p2y, p3x, p3y, ink);
+        const int rr = static_cast<int>(k / 2);
+        target.fillCircle(std::lround(ax), std::lround(ay), rr, ink);
+        target.fillCircle(std::lround(bx), std::lround(by), rr, ink);
+    };
+    const int ex = eyes.x, ey = eyes.y;
+    if (mood.asleep || blinking) {
+        line(ex - 29, ey - 6, ex - 13, ey - 6);
+        line(ex + 13, ey - 6, ex + 29, ey - 6);
+        line(ex - 26, ey - 4, ex - 16, ey - 9);
+        line(ex + 16, ey - 9, ex + 26, ey - 4);
+    } else if (mood.happy) {
+        line(-29, -4, -21, -12);
+        line(-21, -12, -13, -4);
+        line(13, -4, 21, -12);
+        line(21, -12, 29, -4);
+    } else {
+        target.fillCircle(cx + S(ex - 21), cy + S(ey - 7), S(7), ink);
+        target.fillCircle(cx + S(ex + 21), cy + S(ey - 7), S(7), ink);
+    }
+    if (mouth_open) {
+        target.fillRect(cx + S(-11), cy + S(17), S(22), S(18), ink);
+    } else if (mood.happy) {
+        line(-14, 19, 0, 29);
+        line(0, 29, 14, 19);
+    } else {
+        line(-11, 23, 11, 23);
+    }
+}
+
+static void draw_face(bool force)
+{
+    const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    const FaceMood mood = nk_face_mood(now_ms);   // 寝ている・happy の決め方は顔・ふわふわ・瞬き・サーボで 1 つ（blink_schedule.h）
+    const bool asleep = mood.asleep;
+    const bool happy = mood.happy;
+    // DLS-251: 瞬きの時刻は描画の外（app_main の周期の nk_blink_step）が進める。目はそれを読むだけで、サーボも同じ瞬きを読む。
+    const bool blinking = nk_blink_closed(now_ms, asleep, happy);
+    const EyeOffset eyes = eye_glance_offset(now_ms, !asleep && !happy);
+    const bool mouth_open = voice_player_mouth_open();
+    const uint8_t breath = asleep ? static_cast<uint8_t>((now_ms / 650) % 4) : 0;
+    // DLS-092: 目と口を別のスプライトにし、変わった方だけを画面へ送る（話している間は口だけが変わる）。
+    const uint32_t eye_frame = (static_cast<uint32_t>(eyes.y + 3) << 24)
+                             | (static_cast<uint32_t>(eyes.x + 6) << 20)
+                             | (static_cast<uint32_t>(asleep) << 16)
+                             | (static_cast<uint32_t>(happy) << 12)
+                             | (static_cast<uint32_t>(blinking) << 4) | breath;
+    const uint32_t mouth_frame = (static_cast<uint32_t>(happy) << 12)
+                               | (static_cast<uint32_t>(mouth_open) << 8) | breath;
+    static uint32_t last_eye = UINT32_MAX, last_mouth = UINT32_MAX;
+    const bool eye_dirty = force || eye_frame != last_eye;
+    const bool mouth_dirty = force || mouth_frame != last_mouth;
+    if (!eye_dirty && !mouth_dirty) return;
+    last_eye = eye_frame;
+    last_mouth = mouth_frame;
+
+    // 顔の座標（scale 前）: 幅 72・高さ 56、顔の中心（paint_face の cx, cy）は (36, 18)。寝息のずれ（最大 2）と目の動き（±6, ±3）を含む。
+    // 目の領域は y 0〜23 の全幅、口の領域は x 20〜51・y 24〜55。
+    constexpr int kFaceWidth = 72;
+    constexpr int kFaceHeight = 56;
+    constexpr int kFaceCenterX = 36;
+    constexpr int kFaceCenterY = 18;
+    constexpr int kSplitY = 24;
+    constexpr int kMouthX = 20;
+    constexpr int kMouthWidth = 32;
+    struct Part { M5Canvas *canvas; int x, y, w, h; bool ready; };
+    static M5Canvas eye_canvas(&M5.Display), mouth_canvas(&M5.Display);
+    static float scale = 0.0f;
+    static Part parts[2] = {{&eye_canvas, 0, 0, 0, 0, false}, {&mouth_canvas, 0, 0, 0, 0, false}};
+    if (scale == 0.0f) {
+        scale = std::min(M5.Display.width(), M5.Display.height()) >= 200 ? 2.25f : 1.0f;
+        const int geo[2][4] = {{0, 0, kFaceWidth, kSplitY}, {kMouthX, kSplitY, kMouthWidth, kFaceHeight - kSplitY}};
+        for (int i = 0; i < 2; ++i) {
+            Part &p = parts[i];
+            p.x = std::lround(geo[i][0] * scale); p.y = std::lround(geo[i][1] * scale);
+            p.w = std::lround(geo[i][2] * scale); p.h = std::lround(geo[i][3] * scale);
+            p.canvas->setColorDepth(1);
+            p.ready = p.canvas->createSprite(p.w, p.h) && p.canvas->getPalette();
+            if (!p.ready) p.canvas->deleteSprite();
+        }
+        ESP_LOGI(kTag, "[FACE] scale=%.2f 目 %dx%d 口 %dx%d", (double)scale, parts[0].w, parts[0].h, parts[1].w, parts[1].h);
+    }
+    const bool canvas_ready = parts[0].ready && parts[1].ready;
+
+    // 画面上の顔の左上。scale 1（128×128）は今までどおり顔の中心を画面の中心に、拡大した顔は顔全体（高さ 56）を上下の中央に置く。
+    const int ox = M5.Display.width() / 2 - static_cast<int>(std::lround(kFaceCenterX * scale));
+    const int oy = M5.Display.height() / 2 - static_cast<int>(std::lround((scale <= 1.0f ? kFaceCenterY : kFaceHeight / 2) * scale));
+    const int sleep_offset = breath == 0 ? 0 : (breath == 2 ? 2 : 1);
+    const int fcx = static_cast<int>(std::lround(kFaceCenterX * scale));
+    const int fcy = static_cast<int>(std::lround((kFaceCenterY + sleep_offset) * scale));
+
+    M5.Display.startWrite();
+    if (force || !canvas_ready) M5.Display.fillScreen(TFT_BLACK);
+    if (canvas_ready) {
+        for (int i = 0; i < 2; ++i) {
+            if (!(i == 0 ? eye_dirty : mouth_dirty)) continue;
+            Part &p = parts[i];
+            p.canvas->fillScreen(0); // Grayscale palette: 0 is black and 1 is white.
+            paint_face(*p.canvas, fcx - p.x, fcy - p.y, eyes, mood, blinking, mouth_open, 1, scale);
+            p.canvas->pushSprite(ox + p.x, oy + p.y);
+        }
+    } else {
+        paint_face(M5.Display, ox + fcx, oy + fcy, eyes, mood, blinking, mouth_open, TFT_WHITE, scale);
+    }
+    M5.Display.endWrite();
+}
+#else
 static void draw_face(bool force = false)
 {
     const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
@@ -139,6 +273,7 @@ static void draw_face(bool force = false)
     }
     M5.Display.endWrite();
 }
+#endif
 
 // ---- 起動時のメモリの空きのログ ----
 #include "esp_heap_caps.h"
@@ -215,6 +350,102 @@ static int64_t s_bar_us = 0;     // 描画に使った時間の合計
 static int s_bar_draws = 0;
 static int s_bar_last_pct = -1;
 
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-285: StackChan の起動画面（声の名前・booting・プログレスバー・段の名前）を 320×240 の中央に 2 倍で出す。
+// nonkiai-stackchan-dev 7a4f45d（向こうの DLS-098）の実装のまま（この枝の中は原文）。
+// 配置は AtomS3R の 128×128 の座標で書き、画面の中央を基準に倍率をかけて写す。StackChan（320×240）は 2 倍（文字も 2 倍）。
+// AtomS3R・EchoS3R の既定のビルドはこの枝を持たず、下の #else の今までの描き方（128 幅の座標のまま）で組まれる。
+namespace {
+struct BootLayout {
+    int s, cx, cy;
+    BootLayout() {
+        const int w = M5.Display.width(), h = M5.Display.height();
+        s = std::min(w, h) >= 200 ? 2 : 1;
+        cx = w / 2;
+        cy = h / 2;
+    }
+    int x(int v) const { return cx + (v - 64) * s; }
+    int y(int v) const { return cy + (v - 64) * s; }
+    int len(int v) const { return v * s; }
+};
+}  // namespace
+
+extern "C" void nk_boot_progress(const char *label, int pct)
+{
+    const int64_t t0 = esp_timer_get_time();
+    ESP_LOGI(kTag, "[BOOT] %-12s %3d%% (t=%lld ms)", label, pct, (long long)(t0 / 1000));
+    if (!nk_board_has_display()) return;  // 画面のない機種はログだけ
+    constexpr int kX = 14, kW = 100, kY = 62, kH = 10;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (!s_bar_inited) {
+        s_bar_inited = true;
+        M5.Display.setRotation(1);
+        M5.Display.fillScreen(TFT_BLACK);
+    }
+    const BootLayout L;
+    M5.Display.setTextSize(L.s);
+    M5.Display.setTextDatum(middle_center);
+    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+    if (s_bar_last_pct < 0) {
+        M5.Display.drawRect(L.x(kX - 2), L.y(kY - 2), L.len(kW + 4), L.len(kH + 4), TFT_WHITE);
+        M5.Display.drawString("booting", L.x(64), L.y(44));
+    }
+    // 進んだ分だけ塗る（巻き戻しは無い）
+    const int from = s_bar_last_pct < 0 ? 0 : L.len(kW) * s_bar_last_pct / 100;
+    const int to = L.len(kW) * pct / 100;
+    if (to > from) M5.Display.fillRect(L.x(kX) + from, L.y(kY), to - from, L.len(kH), TFT_GREEN);
+    s_bar_last_pct = pct;
+    M5.Display.fillRect(L.x(0), L.y(80), L.len(128), L.len(16), TFT_BLACK);
+    M5.Display.drawString(label, L.x(64), L.y(88));
+    M5.Display.setTextSize(1);
+    s_bar_us += esp_timer_get_time() - t0;
+    ++s_bar_draws;
+}
+
+extern "C" void nk_boot_voice_name(const char *text)
+{
+    ESP_LOGI(kTag, "[BOOT] %s", text);
+    if (!nk_board_has_display()) return;  // 画面のない機種はログだけ
+    const BootLayout L;
+    const int max_w = L.len(124);
+    M5.Display.setTextSize(L.s);
+    M5.Display.setTextDatum(middle_center);
+    char lines[2][128] = {};
+    const char *next = text;
+    for (auto &line : lines) {
+        size_t n = 0;
+        while (*next) {
+            size_t bytes = 1;
+            while (next[bytes] && (static_cast<unsigned char>(next[bytes]) & 0xc0) == 0x80) ++bytes;
+            if (n + bytes >= sizeof line - 1) break;
+            std::memcpy(line + n, next, bytes);
+            line[n + bytes] = 0;
+            if (M5.Display.textWidth(line) > max_w) {
+                line[n] = 0;
+                break;
+            }
+            n += bytes;
+            next += bytes;
+        }
+    }
+    if (*next) {
+        char *line = lines[1];
+        size_t n = std::strlen(line);
+        for (;;) {
+            line[n] = '~';
+            line[n + 1] = 0;
+            if (M5.Display.textWidth(line) <= max_w || n == 0) break;
+            do { --n; } while (n && (static_cast<unsigned char>(line[n]) & 0xc0) == 0x80);
+        }
+    }
+    M5.Display.fillRect(L.x(0), L.y(13), L.len(128), L.len(20), TFT_BLACK);
+    M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+    M5.Display.drawString(lines[0], L.x(64), L.y(18));
+    M5.Display.drawString(lines[1], L.x(64), L.y(28));
+    M5.Display.setTextSize(1);
+}
+#else
 extern "C" void nk_boot_progress(const char *label, int pct)
 {
     const int64_t t0 = esp_timer_get_time();
@@ -283,6 +514,7 @@ extern "C" void nk_boot_voice_name(const char *text)
     M5.Display.drawString(lines[0], 64, 18);
     M5.Display.drawString(lines[1], 64, 28);
 }
+#endif  // CONFIG_NK_BOARD_STACKCHAN
 
 // DLS-238: 画面ボタン（BtnA）の試験の発話で、名前から文を組み立てられないときの文。名前を保存していない端末が話す文
 // （既定の名前「のんきちゃん」）で、今までの固定の文と同じ（同じ文になることは tools/test_button_speech.py が確かめる）。
@@ -360,8 +592,15 @@ extern "C" void app_main(void)
     nk_board_init();
     nk_boot_progress("M5 ok", 5);
 
+#if !CONFIG_NK_BOARD_STACKCHAN
     const esp_err_t ir_err = nk_ir_init();
     if (ir_err != ESP_OK) ESP_LOGW(kTag, "IR unavailable: %s", esp_err_to_name(ir_err));
+#else
+    // DLS-281: IR の送信（AtomS3R の GPIO47 と、Grove の GPIO2 の RMT）は AtomS3R 専用で、StackChan では止める（nonkiai-stackchan-dev DLS-004。向こうの main.cpp も nk_ir_init を持たない）。
+    // GPIO2 は、M5Unified の StackChan の外付け I2C（Port A）の SDA（M5Unified.cpp の _pin_table_i2c_ex_in）で、ここで出力にして RMT をつなぐと、その線を奪う。
+    // 初期化しなければ nk_ir_request* は ESP_ERR_INVALID_STATE を返し、IR の送信は起きない。
+    ESP_LOGI(kTag, "IR なし（StackChan）: nk_ir_init を呼ばない");
+#endif
 
     // IMU の無い機種 (EchoS3R) は nk_imu_init() を呼ばない。想定どおりなのでエラーにはしない
     // (IMU があるはずの機種で失敗したときだけエラー)。サンプラのタスクはどちらでも起こす (下)。
@@ -383,6 +622,11 @@ extern "C" void app_main(void)
     // DLS-250: このロードが NVS の設定を読み終えると、サーボが有効なら初期位置 65° へ動かす（nk_servo_apply_config。無効なら GPIO2 に触れない）。
     // 外付け IR の RMT（上の nk_ir_init）が先に GPIO2 を持ち、サーボが有効ならそれを LEDC が上書きする（無効にすると RMT がつなぎ直す）。
     nk_voice_config_init();
+#if CONFIG_NK_BOARD_STACKCHAN
+    // DLS-083 / DLS-084: StackChan の首（2軸のサーボ）。設定（首の入り切り）を読んだ後に始め、起動のあいさつの前に正面へ寄せる。
+    nk_head_init();
+    const bool head_touch = nk_head_touch_init();  // DLS-097: 頭のタッチで声を止める（センサーが応えなければ false）
+#endif
     nk::event_mode(nk_voice_config_get_listen_mode());
     voice_player_set_volume(nk_voice_config_get_volume());
     voice_player_apply_dsp_config();  // DLS-221: NVS の声のリミッタ・EQ の設定（キーが無ければ切）。最初の発話（起動の挨拶）の頭から効く
@@ -401,6 +645,10 @@ extern "C" void app_main(void)
     if (v_err != ESP_OK) {
         ESP_LOGE(kTag, "voice_player_init failed: %s", esp_err_to_name(v_err));
     }
+    // DLS-310: 声の言語が前回の起動と違えば、書き換えられる文と名前をその言語の既定に戻す（起動のあいさつ〔下の boot_speech_task〕より前）。
+    // 重みを開けず言語が決まらない起動では何もしない（英語の端末の文を日本語の既定で消さない）
+    if (nk_tts_is_ready()) nk_voice_config_sync_lang(nk_tts_lang_en());
+    nk_ble_notify_lang();   // DLS-315: TTS の初期化より先に購読した画面へ、決まった言語を送る（購読していなければ送らない）
     // DLS-159: USB シリアルから say <文> で喋らせる入口（失敗しても他の機能は続ける）
     const esp_err_t say_err = nk_serial_say_init();
     if (say_err != ESP_OK) ESP_LOGW(kTag, "nk_serial_say_init failed: %s", esp_err_to_name(say_err));
@@ -417,6 +665,9 @@ extern "C" void app_main(void)
     if (has_display) {
         M5.Display.setRotation(1);
         M5.Display.fillScreen(TFT_BLACK);
+#if CONFIG_NK_BOARD_STACKCHAN
+        nk_subtitle_init();   // DLS-093: font 区画があれば字幕を出す
+#endif
     }
     // HTS synthesis runs at priority 3 on core 0. The default main priority
     // is 1, which leaves the face frozen throughout the lead filler.
@@ -440,6 +691,9 @@ extern "C" void app_main(void)
     uint8_t style = nk_voice_config_get_display_style();
     bool force_redraw = true;
     uint32_t last_draw_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
+#if CONFIG_NK_BOARD_STACKCHAN
+    uint32_t last_head_touch_ms = last_draw_ms;
+#endif
     bool sing_stop_press = false;      // 歌を止めた押し（離すまで）
     for (;;) {
         M5.update();
@@ -469,6 +723,22 @@ extern "C" void app_main(void)
             say_button_speech();
         }
         if (M5.BtnA.wasReleased()) { nk_imu_note_button(button_ms, false); sing_stop_press = false; }
+#if CONFIG_NK_BOARD_STACKCHAN
+        // DLS-091: 画面のどこかをタップしたら、話している・歌っている声を止める。StackChan（CoreS3 系）の BtnA は画面の下の外の
+        // 帯（_touch_button_height、既定 0）にしか割り当たらず押せないので、タッチの点を直接見る。何も話していなければ何もしない。
+        if (has_display && M5.Touch.isEnabled()) {
+            bool tapped = false;
+            for (int i = 0, n = M5.Touch.getCount(); i < n; ++i) {
+                if (M5.Touch.getDetail(i).wasPressed()) tapped = true;
+            }
+            if (tapped && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
+        }
+        // DLS-097: 頭のタッチセンサーに触れたら、画面のタップと同じく声を止める。I2C を 50 ms ごとに読む（公式の周期と同じ）
+        if (head_touch && button_ms - last_head_touch_ms >= 50) {
+            last_head_touch_ms = button_ms;
+            if (nk_head_touch_poll() && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] 頭のタッチ -> 声を止める");
+        }
+#endif
         if (button_ms - last_draw_ms < 50) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
@@ -488,13 +758,23 @@ extern "C" void app_main(void)
         }
         bool draw_fallback = false;
         if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
+#if CONFIG_NK_BOARD_STACKCHAN
+            if (force_redraw) M5.Display.fillScreen(TFT_BLACK);
+#endif
             if (!nk_display_orb_draw(button_ms, mood.asleep, mood.happy, voice_player_mouth_open(),
                     nk::orb_state(voice_player_is_playing(), nk_voice_listen_sampling(), nk_voice_listen_capturing()),
                     nk_imu_posture_state(), nk_imu_posture_angle_cdeg())) {
                 draw_fallback = true;
             }
         }
+#if CONFIG_NK_BOARD_STACKCHAN
+        if (has_display && (nk_display_style_is_face(style) || draw_fallback)) {
+            draw_face(force_redraw);
+            nk_subtitle_draw(force_redraw);   // DLS-093: 顔の下の帯に字幕
+        }
+#else
         if (has_display && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
+#endif
         force_redraw = false;
         if (first_face) {
             first_face = false;

@@ -4,6 +4,23 @@
 // 動きの規則は部品側（ホスト試験は tools/test_servo_motion.py）、ここの接着は tools/test_servo_option.py が FreeRTOS の stub で動かす。
 #include "servo_option.h"
 
+// DLS-284: CONFIG_NK_BOARD_STACKCHAN。ホスト試験（tools/test_servo_option.py）は sdkconfig.h を持たない（未定義 = SG90 のコードを動かす既定のビルドの枝）ので、あるときだけ読む
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-284（nonkiai-stackchan-dev の servo_option.cpp と同じ）: StackChan に SG90 は付いていない。Grove の GPIO2 は StackChan の外付け I2C（Port A）の SDA なので、
+// SG90 の LEDC（sg90_servo）がその線を奪わないよう、PWM は出さない（付け外しも、動きのタスクも作らない）。
+// 設定の画面の「サーボで動く」のスイッチ（nk_voice_config_get_servo_enabled。CTRL 0x29 / STATUS 0xA0）は、StackChan では首（stackchan_head.cpp）の入り切りに使う。
+// 首のタスクが毎周期その設定を読むので、ここですることは無い（SG90 のための排他の判定も要らない: StackChan は外付け IR を初期化しない）。
+esp_err_t nk_servo_apply_config(void) { return ESP_OK; }
+void nk_servo_apply_blink_config(void) {}
+bool nk_servo_enable_blocked(void) { return false; }
+bool nk_servo_active(void) { return false; }
+bool nk_servo_goto(uint8_t) { return false; }
+#else
+
 #include "blink_schedule.h"
 #include "direction_ir.h"
 #include "esp_log.h"
@@ -186,3 +203,4 @@ bool nk_servo_goto(uint8_t deg)
     xSemaphoreGive(s.lock);
     return accepted;
 }
+#endif  // CONFIG_NK_BOARD_STACKCHAN

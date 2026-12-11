@@ -1,19 +1,14 @@
-/* nk_sing.h の実装。PC の試作 server/tools/nonki/nonki_sing.py（plan / level）と server/song.py・kana.py を C に移したもの。
- * どちらかを変えたら、もう片方も直す（PC の道具 sing_host で、python の版と同じ音になることを確かめる）。 */
+/* nk_sing.h の実装。sing32 の PC の試作 server/tools/nonki/nonki_sing.py（plan / level）と server/song.py・kana.py（sing32 e4b9f2f）を C に移したもの。
+ * 以後はこの C が正本（python の試作は sing32 で凍結してあり、この木には写していない）。 */
 #include "nk_sing.h"
+#include "en_front.h"          /* 英語の曲の記号の表（en_symbol_ids。DLS-584） */
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* nonkiTTS のコアに patch_core.py が足す入口 */
-extern const float *nonki_sing_f0; extern int32_t nonki_sing_f0_n;
-extern int32_t nonki_sing_pos_hold, nonki_sing_pos_lo;
-extern void (*nonki_sing_plan_cb)(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d_hat); extern void *nonki_sing_plan_ctx;
-extern const nonki_mora_f0 *nonki_sing_mora; extern int nonki_sing_mora_n;
-
-#define SEG_SR 16000.0            /* server/song.py と同じ刻み（長さを 1/16000 秒に丸める） */
+#define SEG_SR 16000.0            /* sing32 の server/song.py と同じ刻み（長さを 1/16000 秒に丸める） */
 #define TAIL_FRAC 0.25
 #define TAIL_MAX_S 0.15
 #define FR ((double)NONKI_HOP / (double)NONKI_SR)
@@ -56,6 +51,34 @@ static int note_to_midi(const char *s, size_t n, int *midi) {
     return 1;
 }
 
+/* 英語の譜の記号 1 つ: -1 = 読めない / 0 = 境目・休止・疑問（| _ ?）/ 1 = 子音 / 2 = 母音。ids を out に（n_out 個） */
+static int en_sym(const char *s, size_t n, int32_t out[2], int *n_out) {
+    *n_out = 0;
+    if (n == 1 && (s[0] == '|' || s[0] == '_' || s[0] == '?')) {
+        out[0] = s[0] == '|' ? EN_FRONT_WB : s[0] == '?' ? 3 : 0; *n_out = 1;
+        return 0;
+    }
+    const int k = en_symbol_ids(s, n, out);
+    if (k <= 0) return -1;
+    *n_out = k;
+    return out[k - 1] >= 67 ? 2 : 1;          /* 67..81 = 母音（csrc/mora_f0.c の nonki_build_syllables_en と同じ区分） */
+}
+
+/* 英語の音符の歌詞（記号を . でつないだもの）を確かめる。母音がちょうど 1 つなら 1 */
+static int en_note_ok(const char *a, const char *e) {
+    int vow = 0;
+    while (a < e) {
+        const char *d = a; while (d < e && *d != '.') ++d;
+        int32_t ids[2]; int k;
+        const int c = en_sym(a, (size_t)(d - a), ids, &k);
+        if (c < 0) return 0;
+        if (c == 2) ++vow;
+        a = d < e ? d + 1 : d;
+        if (d < e && a == e) return 0;           /* 末尾の . */
+    }
+    return vow == 1;
+}
+
 /* 句を閉じる。開いていなければ何もしない */
 static void close_phrase(nk_sing_song *g, int *open) {
     if (!*open) return;
@@ -83,6 +106,12 @@ int nk_sing_parse(const char *score, int key, nk_sing_song *g, char *err, size_t
             if (!(g->bpm >= 20.0f && g->bpm <= 400.0f)) return fail(err, err_n, "bpm は 20〜400", line_no);
         } else if (ce - q >= 10 && strncmp(q, "transpose=", 10) == 0) {
             g->transpose = atoi(q + 10);
+        } else if (ce - q >= 5 && strncmp(q, "lang=", 5) == 0) {
+            if (g->n_units) return fail(err, err_n, "lang= は音符より前に書いてください", line_no);
+            const char *v = q + 5, *ve = ce; while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r')) --ve;
+            if (ve - v == 2 && strncmp(v, "en", 2) == 0) g->lang = NK_SING_LANG_EN;
+            else if (ve - v == 2 && strncmp(v, "ja", 2) == 0) g->lang = NK_SING_LANG_JA;
+            else return fail(err, err_n, "lang は en か ja", line_no);
         } else if (ce - q >= 6 && strncmp(q, "title=", 6) == 0) {
             /* 曲名。歌には使わない（nk_sing_title が読む） */
         } else if (ce - q >= 4 && strncmp(q, "key=", 4) == 0) {
@@ -115,9 +144,14 @@ int nk_sing_parse(const char *score, int key, nk_sing_song *g, char *err, size_t
                 int midi;
                 if (!note_to_midi(c1 + 1, (size_t)(c2 - c1 - 1), &midi)) return fail(err, err_n, "音名が読めません", line_no);
                 const float hz = (float)(440.0 * pow(2.0, ((double)(midi + g->transpose + g->key) - 69.0) / 12.0));
-                /* 歌詞を単位に分ける（server/kana.py の split_units）。単位 = かな 1 字、または かな＋小書き。「っ」は休みの単位 */
+                /* 歌詞を単位に分ける（sing32 の server/kana.py の split_units）。単位 = かな 1 字、または かな＋小書き。「っ」は休みの単位 */
                 uint32_t ucp[16][2]; int ulen[16], urest[16], nu = 0;
-                for (const char *lp = q; lp < c1;) {
+                const int en = g->lang == NK_SING_LANG_EN;
+                if (en) {                                                       /* 英語: 1 音符 = 1 音節（記号は PC の前処理が書いた音素） */
+                    if (!en_note_ok(q, c1)) return fail(err, err_n, "英語の歌詞は音素の記号を . でつなぎ、母音を 1 つにしてください（tools/sing/meta/en_score.py で書き出す）", line_no);
+                    ulen[0] = 0; urest[0] = 0; nu = 1;
+                }
+                for (const char *lp = q; !en && lp < c1;) {
                     uint32_t cp;
                     if (!u8_next(&lp, c1, &cp)) return fail(err, err_n, "歌詞が読めません（UTF-8 のかなで書いてください）", line_no);
                     if (cp >= 0x30A1 && cp <= 0x30F6) cp -= 0x60;               /* カタカナ → ひらがな */
@@ -139,7 +173,7 @@ int nk_sing_parse(const char *score, int key, nk_sing_song *g, char *err, size_t
                 for (int k = 0; k < nu; ++k) {
                     const long n16 = lround((k == 0 ? head_s : tail_s) * SEG_SR);
                     if (urest[k]) { close_phrase(g, &open); t16 += n16; continue; }
-                    if (g->n_units >= NK_SING_MAX_UNITS || g->text_used + 8 >= NK_SING_TEXT_BYTES) {
+                    if (g->n_units >= NK_SING_MAX_UNITS || g->text_used + (en ? (int)(c1 - q) + 2 : 8) >= NK_SING_TEXT_BYTES) {
                         if (err && err_n) snprintf(err, err_n, "曲が長すぎます（%d 単位まで）", NK_SING_MAX_UNITS);
                         return NK_SING_ERR_TOO_BIG;
                     }
@@ -151,6 +185,10 @@ int nk_sing_parse(const char *score, int key, nk_sing_song *g, char *err, size_t
                     }
                     nk_sing_phrase *ph = &g->phrase[g->n_phrases];
                     if (ph->count >= NK_SING_MAX_MORAS) { if (err && err_n) snprintf(err, err_n, "%d 行目: 休符なしで続く歌詞が長すぎます（%d 音まで）", line_no, NK_SING_MAX_MORAS); return NK_SING_ERR_TOO_BIG; }
+                    if (en) {                                                   /* 句の記号は音符ごとに空白で区切って並べる */
+                        if (ph->count) g->text[g->text_used++] = ' ';
+                        memcpy(g->text + g->text_used, q, (size_t)(c1 - q)); g->text_used += (int)(c1 - q);
+                    }
                     for (int j = 0; j < ulen[k]; ++j) { u8_put3(g->text + g->text_used, ucp[k][j]); g->text_used += 3; }
                     nk_sing_unit *u = &g->unit[g->n_units++];
                     u->hz = hz; u->t0 = (float)((double)t16 / SEG_SR); u->dur = (float)((double)n16 / SEG_SR);
@@ -166,6 +204,19 @@ int nk_sing_parse(const char *score, int key, nk_sing_song *g, char *err, size_t
     g->total_s = (float)((double)t16 / SEG_SR);
     if (!g->n_units) { if (err && err_n) snprintf(err, err_n, "楽譜が空です"); return NK_SING_ERR_SYNTAX; }
     return 0;
+}
+
+void nk_sing_adapt_voice(nk_sing_song *g, const nk_sing_voice *voice) {
+    static const nk_sing_voice ref = NK_SING_VOICE_FEMALE2PF;
+    int shift = voice->key - ref.key;
+    if (g->key + shift > 24) shift = 24 - g->key;
+    else if (g->key + shift < -24) shift = -24 - g->key;
+    if (shift != 0) {
+        const float f = (float)pow(2.0, (double)shift / 12.0);
+        for (int i = 0; i < g->n_units; ++i) g->unit[i].hz *= f;
+        g->key += shift;
+    }
+    if (g->hold == ref.pos_hold && voice->pos_hold != ref.pos_hold) g->hold = -1;
 }
 
 int nk_sing_title(const char *score, char *out, size_t out_n) {
@@ -187,17 +238,43 @@ int nk_sing_title(const char *score, char *out, size_t out_n) {
     return 0;
 }
 
+int nk_sing_check_weights(const nk_sing_song *g, const nonki_weights *w) {
+    const int w_en = nonki_weights_vocab(w) == NONKI_VOCAB_EN;
+    return w_en == (g->lang == NK_SING_LANG_EN) ? 0 : NK_SING_ERR_LANG;
+}
+
+int nk_sing_phrase_ids(const nk_sing_song *g, int p, int32_t *ids, int32_t cap, int32_t *n_ids) {
+    *n_ids = 0;
+    if (g->lang != NK_SING_LANG_EN) return NK_SING_ERR_LANG;
+    if (p < 0 || p >= g->n_phrases) return NK_SING_ERR_SYNTAX;
+    int32_t n = 0;
+    #define PUT(v) do { if (n >= cap) return NK_SING_ERR_TOO_BIG; ids[n++] = (v); } while (0)
+    PUT(1); PUT(0);                                              /* ^ PAD */
+    for (const char *a = g->text + g->phrase[p].text_off; *a;) {
+        const char *d = a; while (*d && *d != '.' && *d != ' ') ++d;
+        int32_t v[2]; int k;
+        if (en_sym(a, (size_t)(d - a), v, &k) < 0) return NK_SING_ERR_SYNTAX;
+        for (int i = 0; i < k; ++i) { PUT(v[i]); if (v[i] != 0) PUT(0); }   /* intersperse PAD（_ は PAD 1 つ = 前の PAD と並んで休止） */
+        a = *d ? d + 1 : d;
+    }
+    PUT(2);                                                      /* $ */
+    #undef PUT
+    *n_ids = n;
+    return 0;
+}
+
 static long sum_d(const int32_t *d, int a, int b) { long s = 0; for (int i = a; i < b; ++i) s += d[i]; return s; }
 
-/* nonki_stream_init の中（長さの予測の直後）で呼ばれる。d_hat を音符に合わせて書き換え、高さとモーラの入力を作る。
- * server/tools/nonki/nonki_sing.py の plan と同じ計算。 */
+/* nonki_stream_init_sing の中（長さの予測の直後）で呼ばれる（w->ctl.plan_cb）。d_hat を音符に合わせて書き換え、高さとモーラの入力を作る。
+ * sing32 の server/tools/nonki/nonki_sing.py の plan と同じ計算。 */
 static void plan_cb(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d) {
     nk_sing_work *w = (nk_sing_work *)ctx;
     const nk_sing_unit *u = w->u;
     const int n = w->n;
     w->status = NK_SING_ERR_TOO_BIG;
     if (n_ids > NK_SING_MAX_IDS || n > NK_SING_MAX_MORAS) return;
-    const int M = nonki_build_moras(ids, (int)n_ids, w->mo, NK_SING_MAX_MORAS, NULL);
+    const int M = w->lang == NK_SING_LANG_EN ? nonki_build_syllables_en(ids, (int)n_ids, w->mo, NK_SING_MAX_MORAS, NULL)
+                                             : nonki_build_moras(ids, (int)n_ids, w->mo, NK_SING_MAX_MORAS, NULL);
     if (M != n) { w->status = NK_SING_ERR_MORA; w->n_mora = M; return; }
     const nonki_mora *mo = w->mo;
     const double t0 = u[0].t0;
@@ -221,8 +298,10 @@ static void plan_cb(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d) {
     for (int k = 0; k < n; ++k) {
         const int has_next = k + 1 < n;
         const long end = BEAT(k + 1) - (has_next ? (long)w->gx[k + 1] : 0);
-        const int tail_to = has_next ? mo[k + 1].a : mo[k].b + 1;
-        const long tail = sum_d(d, mo[k].b + 1, tail_to);      /* 母音の後ろの PAD */
+        /* 母音の後ろ（PAD、英語は語の末尾の子音と境目も）。英語の句の最後の音符は、句の終わりまでの子音を音符の中に収める
+         * （休符に食い込ませない、DLS-584）。日本語の句の最後は今までどおり 0 */
+        const int tail_to = has_next ? mo[k + 1].a : (w->lang == NK_SING_LANG_EN ? (int)n_ids : mo[k].b + 1);
+        const long tail = sum_d(d, mo[k].b + 1, tail_to);
         const long v = end - BEAT(k) - tail;
         d[mo[k].b] = (int32_t)(v < 1 ? 1 : v);
     }
@@ -254,9 +333,9 @@ static void plan_cb(void *ctx, const int32_t *ids, int32_t n_ids, int32_t *d) {
     }
     memcpy(w->d, d, sizeof(int32_t) * (size_t)n_ids);
     w->n_ids = (int)n_ids; w->n_mora = M; w->n_frames = (int)total;
-    nonki_sing_f0 = w->f0; nonki_sing_f0_n = (int32_t)total;
-    nonki_sing_mora = w->mf; nonki_sing_mora_n = M;
-    nonki_sing_pos_hold = w->voice.pos_hold; nonki_sing_pos_lo = 0;
+    w->ctl.f0 = w->f0; w->ctl.f0_n = (int32_t)total;
+    w->ctl.mora = w->mf; w->ctl.mora_n = M;
+    w->ctl.pos_hold = w->voice.pos_hold; w->ctl.pos_lo = 0;
     w->status = 0;
 }
 
@@ -264,23 +343,18 @@ void nk_sing_arm(nk_sing_work *w, const nk_sing_song *song, int p, const nk_sing
     w->u = &song->unit[song->phrase[p].first];
     w->n = song->phrase[p].count;
     w->voice = *voice;
+    w->lang = song->lang;
     if (song->hold >= 0) w->voice.pos_hold = song->hold;
     w->n_quiet = 0;
     w->status = NK_SING_ERR_SYNTAX; w->n_ids = w->n_mora = w->n_frames = w->lead = 0;
-    nonki_sing_f0 = NULL; nonki_sing_f0_n = 0; nonki_sing_mora = NULL; nonki_sing_mora_n = 0; nonki_sing_pos_hold = 0; nonki_sing_pos_lo = 0;
-    nonki_sing_plan_ctx = w; nonki_sing_plan_cb = plan_cb;
-}
-
-void nk_sing_disarm(void) {
-    nonki_sing_plan_cb = NULL; nonki_sing_plan_ctx = NULL;
-    nonki_sing_f0 = NULL; nonki_sing_f0_n = 0; nonki_sing_mora = NULL; nonki_sing_mora_n = 0;
-    nonki_sing_pos_hold = 0; nonki_sing_pos_lo = 0;
+    memset(&w->ctl, 0, sizeof w->ctl);            /* 歌の入口は全部外した状態から（前の句の f0・mora は残さない） */
+    w->ctl.plan_ctx = w; w->ctl.plan_cb = plan_cb;
 }
 
 static int cmp_f(const void *a, const void *b) { const float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 
 /* 母音ごとの大きさ（フレームの RMS の中央）を測り、句の中央の LEVEL_FLOOR 倍より小さい音をそこまで持ち上げる（上限 LEVEL_MAX 倍）。
- * 倍率は母音の真ん中どうしを直線でつなぐ。server/tools/nonki/nonki_sing.py の level と同じ計算。 */
+ * 倍率は母音の真ん中どうしを直線でつなぐ。sing32 の server/tools/nonki/nonki_sing.py の level と同じ計算。 */
 void nk_sing_level(nk_sing_work *w, int16_t *pcm, size_t n) {
     w->n_quiet = 0;
     if (w->status != 0) return;

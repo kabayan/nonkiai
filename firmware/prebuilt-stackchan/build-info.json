@@ -1,0 +1,48 @@
+{
+  "sourceCommit": "f576fc63722f6b3d1d4692204eeb8b032f281375",
+  "sourceDirty": false,
+  "files": [
+    {
+      "name": "bootloader.bin",
+      "address": "0x0",
+      "bytes": 22368,
+      "sha256": "1abb133116bfd8ed737463c5f5be0dd77d5a1a441a0d52bd15f597e03be7cfe2"
+    },
+    {
+      "name": "nonkiact2_sampler.bin",
+      "address": "0x10000",
+      "bytes": 1551616,
+      "sha256": "15110097a4a1a9538793d2182370ca41005f88a10b9283b94ca5467604dc91f7"
+    },
+    {
+      "name": "partition-table.bin",
+      "address": "0x8000",
+      "bytes": 3072,
+      "sha256": "ece2ffee949fd44b5d8c2d26762c09441873bf82cb71164a2f5e16a8e2cb0f5c"
+    },
+    {
+      "name": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
+      "address": "0x1d7000",
+      "bytes": 1255088,
+      "sha256": "9bae4f8507c13ba9a6f398d55a44ef30515021accf89f3db5f4ef2d997ba3111"
+    },
+    {
+      "name": "../data/sanotts/k1_dict_4mb.bin",
+      "address": "0x321000",
+      "bytes": 3013752,
+      "sha256": "b7bb311bd99d5a67e24ccd4c40e927f8bf4e13dc79ed786c7b67c865f6dc73ac"
+    },
+    {
+      "name": "../data/stt32/sing/weights_partition.bin",
+      "address": "0x601000",
+      "bytes": 1653888,
+      "sha256": "706177f19cd1ca2eb9543677579a8849db5e91a8ca170e698cc9eb176a7c70cd"
+    },
+    {
+      "name": "../data/fonts/japan_gothic_p_32.u8g2",
+      "address": "0x800000",
+      "bytes": 398291,
+      "sha256": "3520779c27efb52faada2eb2a5f9986faf60f2048122aec7d7842943deb3cd9e"
+    }
+  ]
+}

@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "nonkikws.h"
 #include "nonkikws_wakehubert.h"
 
@@ -22,8 +23,10 @@
 #include "device_weather.h"
 #include "imu_sampler.h"
 #include "listen_messages.h"
+#include "nk_tts.h"
 #include "direction_ir_policy.h"
 #include "voice_config.h"
+#include "mic_gain.h"
 #include "song_store.h"
 #include "voice_player.h"
 #include "task_stack_sizes.h"
@@ -63,6 +66,7 @@ std::atomic<uint32_t> s_wake_infers{0}, s_wake_busy_max_us{0};
 QueueHandle_t s_results = nullptr;
 int8_t s_previous_ir_request[4] = {-1, -1, -1, -1};
 int8_t s_previous_greeting[2] = {-1, -1};
+int8_t s_previous_story = -1;  // DLS-335: 物語は直前と違う 1 話
 int8_t s_previous_conversation[2][5] = {{-1, -1, -1, -1, -1}, {-1, -1, -1, -1, -1}};
 uint8_t s_event;
 uint32_t s_seq;
@@ -97,8 +101,46 @@ static bool cue(bool start)
     return wait_speaker(1500) && ok;
 }
 
+// M5Unified の Mic の増幅（over_sampling 1 で 2 が等倍）。DLS-331: StackChan は設定の画面で選んだ段（mic_gain.h）の値、ほかは等倍。
+static uint8_t mic_magnification()
+{
+#if CONFIG_NK_BOARD_STACKCHAN
+    return nk_mic_gain_step(nk_voice_config_get_mic_gain()).magnification;
+#else
+    return 2;
+#endif
+}
+
 static bool configure_codec()
 {
+#if CONFIG_NK_BOARD_STACKCHAN
+    // DLS-281: StackChan のマイクは ES7210 で、M5Unified の Mic が設定する（ES8311 は無い）。
+    // DLS-331: M5Unified はマイクを開くたびに MIC1・MIC2 の増幅を 33 dB（0x1B）に戻す。StackChan の声は AtomS3R より約 10 dB 小さく入り、
+    // 弱いクラス（物語）が「上」「下」に負けるので、開いた後に設定の画面で選んだ段（mic_gain.h。既定は上限の 37.5 dB = 0x1E）へ書き直す。
+    // 残りはデジタルの増幅（mic_magnification）で足す。ES7210 は内部の I2C（M5Unified の In_I2C、アドレス 0x40）にある。
+    const nk_mic_gain_step_t step = nk_mic_gain_step(nk_voice_config_get_mic_gain());
+    constexpr uint8_t kEs7210 = 0x40;
+    const uint8_t kGain = step.es7210_gain;
+    bool ok = true;
+    for (const uint8_t reg : {uint8_t{0x43}, uint8_t{0x44}}) {
+        uint8_t actual = 0;
+        if (!m5::In_I2C.writeRegister8(kEs7210, reg, kGain, 400000)
+            || !m5::In_I2C.readRegister(kEs7210, reg, &actual, 1, 400000)
+            || actual != kGain) {
+            ESP_LOGE(kTag, "ES7210 register 0x%02x failed (read=0x%02x)", reg, actual);
+            ok = false;
+            break;
+        }
+    }
+    // 段が替わったときと、起動あたり最初の 1 回だけ記録する（毎回出すと聞き取りのたびに増える）
+    static int s_logged_db = -1;
+    if (ok && s_logged_db != step.db_x10) {
+        s_logged_db = step.db_x10;
+        ESP_LOGI(kTag, "mic gain +%u.%u dB (ES7210 0x%02X, magnification %u)", (unsigned)step.db_x10 / 10, (unsigned)step.db_x10 % 10,
+                 (unsigned)step.es7210_gain, (unsigned)step.magnification);
+    }
+    return ok;
+#else
     // Both Mic/Speaker callbacks and these registers remap the shared I2C port.
     // ES8311 のあるバスは機種で違う (Echo Base は外部 38/39、EchoS3R は内部 45/0。同じピンなら何もしない)。
     m5gfx::i2c::i2c_temporary_switcher_t bus(1, nk_board_codec_sda(), nk_board_codec_scl());
@@ -122,6 +164,7 @@ static bool configure_codec()
         ESP_LOGI(kTag, "ES8311 capture registers ok (I2C SDA%d/SCL%d)", nk_board_codec_sda(), nk_board_codec_scl());
     }
     return ok;
+#endif
 }
 
 static esp_err_t read_pcm(void *, int16_t *samples, size_t count)
@@ -279,7 +322,7 @@ static void listen_task(void *)
         mic.sample_rate = kSampleRate;
         mic.input_channel = m5::input_only_left;
         mic.over_sampling = 1;
-        mic.magnification = 2; // M5Unified gain/(oversampling*2): unity.
+        mic.magnification = mic_magnification(); // M5Unified gain/(oversampling*2): 2 = unity.
         mic.noise_filter_level = 0;
         mic.task_pinned_core = 0;
         // 聞き取りも推論（core 0、優先度 5、約 320 ms）の最中に録り続ける。
@@ -432,10 +475,12 @@ static void listen_task(void *)
     char greeting[NK_VOICE_TEXT_MAX_LEN] = {};
     if (intent == NK_LISTEN_NAME) nk_voice_config_build_greeting(greeting, sizeof(greeting));
     const bool send_ir = nk_listen_mode_sends_ir(mode);
+    const bool en = nk_tts_lang_en();   // DLS-311: 英語の声の端末は英語で返事する（聞き取る命令の語は日本語のまま）
+    int story_index = 0;   // DLS-338: 物語の番号（直前と違う 1 話）
     char reply[kListenReplyBytes] = {};  // DLS-222: 天気の文（東京で約 210 B、最長 381 B）が収まる大きさ
     bool reply_built;
     const char *configured = send_ir ? nk_voice_config_get_listen_reply(intent) : nullptr;
-    if (configured && std::strcmp(configured, kListenIrRequestReplies[intent][0]) != 0) {
+    if (configured && std::strcmp(configured, nk_listen_ir_request(intent, 0, en)) != 0) {
         const int written = snprintf(reply, sizeof(reply), "%s", configured);
         reply_built = written >= 0 && static_cast<size_t>(written) < sizeof(reply);
     } else if (send_ir && intent <= NK_LISTEN_LEFT) {
@@ -443,7 +488,7 @@ static void listen_task(void *)
         do {
             index = nk_listen_choose_ir_request_index(intent, esp_random(), s_previous_ir_request[intent]);
         } while (index < 0);
-        const int written = snprintf(reply, sizeof(reply), "%s", kListenIrRequestReplies[intent][index]);
+        const int written = snprintf(reply, sizeof(reply), "%s", nk_listen_ir_request(intent, index, en));
         reply_built = written >= 0 && static_cast<size_t>(written) < sizeof(reply);
         if (reply_built) s_previous_ir_request[intent] = static_cast<int8_t>(index);
     } else if (mode == NK_LISTEN_MODE_PLUSH && (intent == NK_LISTEN_UP || intent == NK_LISTEN_DOWN)) {
@@ -455,7 +500,7 @@ static void listen_task(void *)
         if (save_err != ESP_OK) ESP_LOGW(kTag, "volume save failed: %d", static_cast<int>(save_err));
         nk_ble_notify_voice_volume(volume);
         ESP_LOGI(kTag, "listen volume %u -> %u", static_cast<unsigned>(old_volume), static_cast<unsigned>(volume));
-        reply_built = nk_listen_build_volume_reply(volume, reply, sizeof(reply));
+        reply_built = nk_listen_build_volume_reply(volume, reply, sizeof(reply), en);
     } else {
         int index = 0;
         const int conversation_row = nk_listen_conversation_row(intent);
@@ -464,6 +509,11 @@ static void listen_task(void *)
         if (varied) {
             do {
                 index = nk_listen_choose_greeting_index(intent, esp_random(), s_previous_greeting[intent - NK_LISTEN_MORNING]);
+            } while (index < 0);
+        }
+        if (intent == NK_LISTEN_STORY) {
+            do {
+                index = nk_listen_choose_story_index(esp_random(), s_previous_story);
             } while (index < 0);
         }
         if (conversation_row >= 0) {
@@ -475,16 +525,21 @@ static void listen_task(void *)
         nk_weather_snapshot_t weather = {};
         if (intent == NK_LISTEN_WEATHER) nk_weather_get_current(&weather);
         reply_built = nk_listen_build_reply(intent, nk_clock_now_local_ms(), &weather,
-                                            greeting, reply, sizeof(reply), index);
+                                            greeting, reply, sizeof(reply), index, en);
         if (conversation_row >= 0 && reply_built) s_previous_conversation[history_mode][conversation_row] = static_cast<int8_t>(index);
         if (varied && reply_built) s_previous_greeting[intent - NK_LISTEN_MORNING] = static_cast<int8_t>(index);
+        if (intent == NK_LISTEN_STORY && reply_built) {
+            s_previous_story = static_cast<int8_t>(index);
+            story_index = index;
+            reply[0] = '\0';   // DLS-338: 物語は前置き・題名・本文を話す側（voice_player_tell_story）が話す。ここでは返事を話さない
+        }
     }
-    if (!reply_built) std::strcpy(reply, kListenRetry);
+    if (!reply_built) std::strcpy(reply, nk_listen_retry(en));
     // No runner-up id is exposed by stt32. Keep the 14-byte BLE packet, use
     // the accepted product id as raw1 and leave raw2 unavailable.
     nk_ble_notify_intent(s_event, s_seq, intent, reason, intent, 255, result.semantic_score, 0);
     bool accepted = false;
-    bool silent = reply_built && !reply[0] && (configured || intent == NK_LISTEN_SING);
+    bool silent = reply_built && !reply[0] && (configured || intent == NK_LISTEN_SING || intent == NK_LISTEN_STORY);
     if (speaker_ok && silent) {
         voice_player_listen_release();
         accepted = true;
@@ -493,10 +548,16 @@ static void listen_task(void *)
             // 歌う命令は、聞き取りの持ち主を手放した後でないと受け付けられない。state を最後に決める（この下の store）ので、待受はその間に割り込まない。
             // 歌い出せなかったとき（声が使えない・歌っている最中・曲を読めない）は、ほかの聞き取りの失敗と同じ「もう一回、お話して」を話す（持ち主は手放し済みなので、持ち主を取り直さない通常の返事）。
             if (!nk_song_sing_random()) {
-                std::snprintf(reply, sizeof(reply), "%s", kListenRetry);
+                // DLS-314: 声の言語の曲が無くて歌えないときは、聞き直しではなく、その言語の歌はまだ歌えないと言う
+                std::snprintf(reply, sizeof(reply), "%s", nk_song_voice_language_missing() ? nk_listen_no_song(en) : nk_listen_retry(en));
                 accepted = voice_player_say_tracked(reply, true);
                 silent = false;
             }
+        } else if (intent == NK_LISTEN_STORY && voice_player_tell_story(static_cast<uint8_t>(story_index)) != NK_SAY_OK) {
+            // DLS-338: 話し出せなかったとき（声が使えない・発話中）は「もう一回、お話して」（歌と同じ）
+            std::snprintf(reply, sizeof(reply), "%s", nk_listen_retry(en));
+            accepted = voice_player_say_tracked(reply, true);
+            silent = false;
         }
     } else if (speaker_ok) accepted = voice_player_listen_reply(reply);
     else if (s_ready.load()) voice_player_listen_release();
@@ -565,7 +626,7 @@ static bool standby_enter()
         mic.sample_rate = kSampleRate;
         mic.input_channel = m5::input_only_left;
         mic.over_sampling = 1;
-        mic.magnification = 2;
+        mic.magnification = mic_magnification();
         mic.noise_filter_level = 0;
         mic.task_pinned_core = 0;
         // 待受は推論（core 0、優先度 5）の最中も録り続ける。Mic の DMA タスクが推論より低い優先度（2）だと飢えて
@@ -803,6 +864,10 @@ bool nk_voice_listen_start(uint8_t event, uint32_t seq)
         voice_player_listen_release();
         nk_imu_resume();
         s_state.store(ListenState::Idle);
+        ESP_LOGE(kTag, "nk_listen task create failed (stack %u B, internal free=%u largest=%u)",
+                 (unsigned)nk::kListenStackBytes,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         nk::event_state("idle", "task-create-failed");
         return false;
     }
@@ -854,7 +919,15 @@ esp_err_t nk_voice_listen_start_standby(void)
 {
     if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
     s_sb.not_before_us = esp_timer_get_time() + 3000000; // let the boot speech start first
-    if (xTaskCreatePinnedToCore(standby_task, "nk_wake", nk::kWakeStackBytes, nullptr, 2, nullptr, 0) != pdPASS) {
+#if CONFIG_NK_BOARD_STACKCHAN
+    // StackChan は D-cache 64 KiB の分だけ内部 SRAM が狭く、待受の 8 KB を内部に置くと、起動語の後の nk_listen（16 KB）が
+    // 取れず task-create-failed で「もう一回、お話して」になる。待受は終わらず、フラッシュに書かない（NVS の保存は nk_listen 側）ので、スタックを PSRAM に置く。
+    const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(standby_task, "nk_wake", nk::kWakeStackBytes, nullptr, 2,
+                                                               nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t created = xTaskCreatePinnedToCore(standby_task, "nk_wake", nk::kWakeStackBytes, nullptr, 2, nullptr, 0);
+#endif
+    if (created != pdPASS) {
         ESP_LOGE(kTag, "nk_wake task create failed (stack %u B)", (unsigned)nk::kWakeStackBytes);
         return ESP_ERR_NO_MEM;
     }

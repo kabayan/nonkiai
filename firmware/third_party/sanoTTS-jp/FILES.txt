@@ -3,6 +3,8 @@ NOTICE.md
 csrc/accent.c
 csrc/accent.h
 csrc/dan_table.h
+csrc/en_front.c
+csrc/en_front.h
 csrc/erf_table.h
 csrc/exc_sin_table.h
 csrc/fft.c

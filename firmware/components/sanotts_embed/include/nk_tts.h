@@ -10,8 +10,12 @@
 extern "C" {
 #endif
 
+// ESP_ERR_INVALID_VERSION = model の重みの復号器の頭の幅（decoder.hdown の出力・decoder.hout の入力）がアプリの NONKI_DEC_HEAD と違う（DLS-278。nk_dec_head.h）。
+// 期待幅と実測幅をログに出して初期化を止める（nk_tts_is_ready() は false のまま。声は出ないが、呼び手の他の機能は動き続ける）。
 esp_err_t nk_tts_init(void);
 bool nk_tts_is_ready(void);
+// DLS-305: 書き込まれた重みが英語の声（語彙 85）か。nk_tts_init の後に決まる（初期化を止めた端末でも重みが開けていれば決まる）。
+bool nk_tts_lang_en(void);
 typedef struct {
     int dec_head, g_excite, phrase_rule_sbv2, tail_pause, int8_act;
 } nk_model_flags_t;
@@ -57,6 +61,19 @@ void nk_tts_set_boundary_cb(nk_tts_boundary_cb_t cb);
 typedef struct { int32_t tail_samples, lead_samples; } nk_boundary_info_t;
 nk_boundary_info_t nk_boundary_info(void);
 
+// ---- 次の 5 つは StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281）だけが定義する（DLS-284。nonkiai-stackchan-dev ab4668f の移し）。
+// 宣言はどのビルドでも見えるが、AtomS3R・EchoS3R の既定のビルドは定義を持たず、呼びもしない（nk_tts.c の `#if CONFIG_NK_BOARD_STACKCHAN` の中）。
+// DLS-093: いま合成している区間（1 回で合成する文なら文全体）の音の長さ（標本数）。区間の初期化の後、最初の pull の前に決まる（字幕の区間の長さ）
+uint32_t nk_tts_segment_samples(void);
+// 文を区間に分けると決めたとき、最初の区間を合成し始める前に 1 回だけ呼ぶ（分割する長い文の頭にフィラーを鳴らす場所。nonkiai-stackchan-dev DLS-087）。
+typedef void (*nk_tts_split_cb_t)(void *user_ctx);
+void nk_tts_set_split_cb(nk_tts_split_cb_t cb);
+// DLS-332: いま分けている発話が、長さでなく区間の頭の発話時コマンド `###` で分けたものなら true（split_cb の中で読む）。
+// そのときの split_cb は字幕を文ごとにするだけで、長い返事の頭のフィラーは鳴らさない（短い文に相づちを入れない）
+bool nk_tts_split_by_command(void);
+// 直前の発話の PCM の末尾の無音の標本数（|x| が無音の閾値以下の連続）。曲名の発声の終わり（= 音の終わり − 末尾の無音）を知るのに使う
+uint32_t nk_tts_last_tail_samples(void);
+
 // 直近の nk_tts_synthesize_text_stream 1 本（= 1 発話）の計測（シリアルの `say` のログ用。DLS-159）。
 // 数え方: nk_tts.c の「発話ごとの計測」のコメント（sanoTTS-jp-2 の main.c の synth_once と同じ）。
 typedef struct {
@@ -89,11 +106,15 @@ void nk_tts_set_progress_cb(nk_tts_progress_cb_t cb);
 
 // ---- 歌（sing32 DLS-010）-------------------------------------------------------------------------------------
 // 曲のテキスト（かな:音名:拍。nk_sing.h）を全曲ぶん合成して、PSRAM に確保した 22.05 kHz の int16 に入れて返す。
-// key は全体に足す半音（声の高さに合わせる移調）。*pcm は呼び出し側が heap_caps_free で返す。
+// key は全体に足す半音（声の高さに合わせる移調）。曲に key= が無いときの既定で、基準の声 female2pf で歌うときの値（どの声でも 5。
+// 別の声の既定は、書き込まれた声の記録の NKVS（歌い方の値。voice_params.h）の移調との差が足されて直る。nk_sing.h の nk_sing_adapt_voice。DLS-290 / DLS-291）。
+// 歌う値（高さの直線・止める位置・既定の移調）は、起動時に記録の NKVS から読んだもの。記録に NKVS が無い・壊れている声は女性の声 female2pf の値（今までと同じ）。
+// *pcm は呼び出し側が heap_caps_free で返す。
 // should_abort が true を返したら句の境で止めて ESP_ERR_INVALID_STATE を返す（NULL 可）。
 // ふつうの発話と同じ arena を使うので、発話・聞き取りと同時には呼ばない（nk_voice のタスクから呼ぶ）。
 typedef struct {
     int phrases, units;          // 句の数・音（モーラ）の数
+    int key;                     // 実際に使った移調（曲の key= か既定に、声の差を足した値。DLS-290）
     uint32_t audio_ms;           // 曲の長さ
     uint32_t synth_ms;           // 合成に掛かった時間（init + pull の合計）
     uint32_t worst_x1000;        // 句ごとの（合成の時間 / その句の音の長さ）の最大 × 1000
@@ -108,6 +129,11 @@ typedef void (*nk_sing_ready_cb_t)(void *ctx, const int16_t *pcm, size_t total, 
 esp_err_t nk_tts_sing_render(const char *score, int key, int16_t **pcm, size_t *n_samples,
                              bool (*should_abort)(void), nk_sing_report_t *report,
                              nk_sing_ready_cb_t on_ready, void *ready_ctx);
+// DLS-320: 英字の歌詞の英語の曲（nk_en_lyrics_needed）を音素の譜にする。英語の声で前処理が開いているときだけ。
+// 戻り値は PSRAM の音素の譜（nk_tts_sing_en_free で返す）。NULL で err[0] == 0 は「今は変換できない」（日本語の声・起動の途中）、
+// NULL で err に理由があれば歌詞が合わない（「N 行目: 「fire」は 2 音節、…」）
+char *nk_tts_sing_en_score(const char *score, char *err, size_t err_n);
+void nk_tts_sing_en_free(char *phonemes);
 // 曲のテキストの title= の行（曲名）を out に写す。無ければ false
 bool nk_tts_sing_title(const char *score, char *out, size_t out_n);
 

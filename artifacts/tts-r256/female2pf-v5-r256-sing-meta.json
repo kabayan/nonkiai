@@ -1,0 +1,52 @@
+{
+  "vSlope": 3.959859,
+  "vIcpt": -23.690632,
+  "posHold": 3,
+  "vibrato": 1,
+  "level": 1,
+  "keyAuto": 5,
+  "key": 5,
+  "keyByEar": false,
+  "measure": {
+    "text": "S01+S02+S03",
+    "r": 0.9689,
+    "centerHz": 440.21,
+    "quietByPos": {
+      "S01": [
+        7,
+        2,
+        0,
+        0,
+        2,
+        1,
+        1,
+        1,
+        2
+      ],
+      "S02": [
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        19,
+        0
+      ],
+      "S03": [
+        5,
+        2,
+        0,
+        0,
+        1,
+        0,
+        0,
+        16,
+        3
+      ]
+    },
+    "sing32": "394f16c2e886+dirty",
+    "blobSha256": "9bae4f8507c13ba9a6f398d55a44ef30515021accf89f3db5f4ef2d997ba3111"
+  }
+}

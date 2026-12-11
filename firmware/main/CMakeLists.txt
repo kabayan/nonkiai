@@ -1,3 +1,10 @@
+# StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281）だけが持つ機能のソース（DLS-284）: 字幕（subtitle.cpp）と首・頭のタッチ（stackchan_head.cpp）。
+# 既定のビルド（AtomS3R・EchoS3R）はソースごと入れない（呼び出し側も `#if CONFIG_NK_BOARD_STACKCHAN` の中だけ）ので、リンクマップに記号が出ない。
+set(NK_STACKCHAN_ONLY_SRCS "")
+if(CONFIG_NK_BOARD_STACKCHAN)
+    list(APPEND NK_STACKCHAN_ONLY_SRCS "subtitle.cpp" "stackchan_head.cpp")
+endif()
+
 idf_component_register(
     SRCS
         "main.cpp"
@@ -25,12 +32,15 @@ idf_component_register(
         "voice_config.cpp"
         "song_store.cpp"
         "app_stt32_layout.c"
+        "app_board_kind.c"
+        ${NK_STACKCHAN_ONLY_SRCS}
     INCLUDE_DIRS "." "../third_party/Fusion"
     REQUIRES
         bt
         esp_timer
         esp_driver_rmt
         esp_driver_gpio
+        esp_driver_uart
         sg90_servo
         nvs_flash
         m5stack__m5unified
@@ -48,6 +58,9 @@ idf_component_register(
         "../data/songs/S01_jingle_bells_ja.txt"
         "../data/songs/S02_donguri_korokoro.txt"
         "../data/songs/S03_haru_yo_koi.txt"
+        "../data/songs/E01_jingle_bells_en.txt"
+        "../data/songs/E02_twinkle_twinkle_en.txt"
+        "../data/songs/E03_mary_had_a_little_lamb_en.txt"
 )
 
 # Match FusionMath inline normalization in the public wrapper header.
@@ -97,7 +110,7 @@ file(STRINGS "${NK_STT32_NONKIKWS_H}" NK_STT32_MAX_LINES REGEX "^#define NONKIKW
 file(STRINGS "${NK_STT32_INTENTS_H}" NK_STT32_INTENT_LINES REGEX "NONKIKWS_INTENT_COUNT = [0-9]+")
 if(NOT NK_STT32_ENC_LINES OR NOT NK_STT32_MIN_LINES OR NOT NK_STT32_MAX_REF_LINES OR NOT NK_STT32_MAX_LINES OR NOT NK_STT32_INTENT_LINES)
     message(FATAL_ERROR "main: nonkikws headers do not expose variable-NC constants (NONKIKWS_WH_ENCODER_LAYOUT_VERSION / MIN_CLASSES / MAX_CLASSES / INTENT_COUNT). "
-                        "Sync nonkiKWS-dev 9f04b3e8 or later (tools/sync_stt32.py).")
+                        "Sync nonkiKWS-dev 03f058d8 or later (tools/sync_stt32.py).")
 endif()
 string(REGEX MATCH "[0-9]+" NK_STT32_VAR_NC_ENC "${NK_STT32_ENC_LINES}")
 string(REGEX MATCH "[0-9]+" NK_STT32_VAR_NC_MIN "${NK_STT32_MIN_LINES}")
@@ -115,6 +128,14 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     NK_STT32_APP_INTENTS=${NK_STT32_APP_INTENTS})
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NK_STT32_WAKEHUBERT_H}" "${NK_STT32_NONKIKWS_H}" "${NK_STT32_INTENTS_H}")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_stt32_wake_var_nc")
+
+# アプリが想定する機種の族の目印 NKBOARD1<kind>（app_board_kind.c。DLS-280）。参照されない目印もリンカの節の削除で落とさない（上の NKSTT32* と同じ）。
+# kind は app_board_kind.c の既定（atoms3r。AtomS3R と EchoS3R で同じアプリ）。StackChan のビルド（Kconfig の NK_BOARD_STACKCHAN。DLS-281）は stackchan にする。
+# 書き込み画面が、書く前に別の機種向けのアプリを断るのに読む。
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_board_kind")
+if(CONFIG_NK_BOARD_STACKCHAN)
+    set_source_files_properties("app_board_kind.c" PROPERTIES COMPILE_DEFINITIONS "NK_BOARD_KIND=\"stackchan\"")
+endif()
 
 option(NONKI_LISTEN_DIAGNOSTICS "Enable developer-only listen/PCM diagnostic CTRL" OFF)
 if(NONKI_LISTEN_DIAGNOSTICS)

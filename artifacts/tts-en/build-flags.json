@@ -1,0 +1,45 @@
+{
+  "run": "female2-en-r256",
+  "label": "female2 (EN)",
+  "route": "v5-en",
+  "language": "en",
+  "decR": 256,
+  "blobSha256": "8bba9b7f9aa1a4e991c7aee793b551865885ad2ccd84a09bdeccf555dcf57b13",
+  "blobBytes": 1203648,
+  "weightsVocab": 85,
+  "model": {
+    "NONKI_DEC_HEAD": "256",
+    "NONKI_TAIL_PAUSE": "0",
+    "NONKI_S_V": "1.04f",
+    "NONKI_G_EXCITE": "1",
+    "NONKI_INT8_ACT": "1"
+  },
+  "predictor": {
+    "int8": true
+  },
+  "voice": {
+    "vnoise": 0.03
+  },
+  "englishFront": {
+    "dict": {
+      "file": "en_dict.bin",
+      "magic": "END1",
+      "sha256": "7077db1d011cdc47b262d759fb1de5c47c1159496457797386844bc9d61521ba",
+      "bytes": 1706514
+    },
+    "g2p": {
+      "file": "en_g2p.bin",
+      "magic": "EG2P",
+      "sha256": "db6382f1769e4f3a21464953a9b78ef50a4a1e18a7d7963f57a691a63f1ecbcb",
+      "bytes": 857340
+    },
+    "note": "端末の英語の前処理（csrc/en_front.c）が読む辞書と G2P。学習の ids はこの 2 本で作った。別の版を載せると ids が変わって別の音になる。nonkiai-dev の写しは firmware/data/sanotts/en/。"
+  },
+  "dictionary": null,
+  "userdict": null,
+  "cmdline": {
+    "idf": "-DNONKI_DEC_HEAD=256 -DNONKI_TAIL_PAUSE=0 -DNONKI_S_V=1.04f -DNONKI_G_EXCITE=1 -DNONKI_INT8_ACT=1",
+    "host": "-DNONKI_DEC_HEAD=256 -DNONKI_TAIL_PAUSE=0 -DNONKI_S_V=1.04f -DNONKI_G_EXCITE=1 -DNONKI_INT8_ACT=1"
+  },
+  "note": "model のフラグは、このモデルを鳴らすファーム・ホスト合成で必ずそろえてください。食い違ってもエラーは出ずに、別の音になります。"
+}

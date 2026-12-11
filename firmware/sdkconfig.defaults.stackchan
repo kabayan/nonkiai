@@ -1,0 +1,19 @@
+# StackChan（M5Stack StackChan。ESP32-S3、フラッシュ 16 MB、Quad PSRAM）のビルドの種類（DLS-281）。
+# sdkconfig.defaults のあとに足す。AtomS3R の既定のビルドとは、別の SDKCONFIG と別のビルド先で分ける（同じ build / sdkconfig を使い回さない）:
+#   cd firmware
+#   idf.py -B build_stackchan -D SDKCONFIG=sdkconfig.stackchan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stackchan" build
+#   idf.py -B build_stackchan -D SDKCONFIG=sdkconfig.stackchan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stackchan" -p <ポート> flash
+# 変わるのは次の 5 つだけ。ほかの設定（NimBLE・タスク WDT・D-cache の行 64 B など）は sdkconfig.defaults のまま。
+# 合成のコアは、AtomS3R と同じ third_party/sanoTTS-jp（nonkiTTS-dev f624d1a = aee3d70 + DLS-540 の名前付きのフラグ）を使い、StackChan のビルドだけが
+# firmware/CMakeLists.txt でコアにフラグを渡す（cmake/nk_core_flags.cmake。DLS-283）。
+# D-cache は 64 KiB（AtomS3R の既定は 32 KiB）。長文の合成が速くなる（nonkiai-stackchan-dev DLS-043・056）。向こうの StackChan で 64 KiB のとき PIE の積和が壊れた
+# （広幅の内積の loopnez が落ち、80 レーンの重み常駐の経路で ACCX がずれた。DLS-054・055）が、その回避（NONKI_PIE_DOT_BRANCH_LOOP・NONKI_PIE_WS80_SPLIT）は、
+# このビルドがコアに渡すフラグに入っているので、64 KiB にしてよい（DLS-283）。⚠️ このうち D-cache の 64 KiB だけは、フラグ（コア）と組でないと正しくない。
+# ⚠️ 64 KiB の D-cache は、内蔵 SRAM のヒープを 32 KiB 減らす（その 32 KiB がキャッシュに回る。esp-idf の heap/port/esp32s3/memory_layout.c）。
+# ⚠️ sdkconfig.stackchan が既にあると、そこに残る値が、この上書きより優先される。ここを変えたら sdkconfig.stackchan を消して configure し直す。
+# D-cache の大きさはアプリ側の設定（cpu_start.c が起動時に決める）で、ブートローダーは使わない。区画表も変わらないので、すでに 16 MB の全体を書いた端末へは app-flash だけでよい。
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_stackchan.csv"
+CONFIG_NK_BOARD_STACKCHAN=y

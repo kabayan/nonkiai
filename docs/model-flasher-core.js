@@ -31,14 +31,14 @@
   // firmware/cmake/check_voice_flags.py の weights_vocab / required_flags、ファームの saan_weights_vocab と同じ規則
   // （tools/test_voice_flags_js.py が 4 つの実際の blob と壊し方で Python と一致を確かめる）。
   const SAAN_HDR_ENT = 64 + 4 + 4 + 16 + 8 + 8;   // saanotts.c の HDR_ENT（表の 1 個 104 B）
-  const VOCAB_V4 = 57, VOCAB_CAP = 64;
+  const VOCAB_V4 = 57, VOCAB_CAP = 96, VOCAB_EN = 85;   // VOCAB_CAP・VOCAB_EN はコアの NONKI_VOCAB_CAP・NONKI_VOCAB_EN（DLS-306）
   const asciiName = (data, start, length) => {
     let out = '';
     for (let i = 0; i < length && data[start + i] !== 0; i++) out += data[start + i] < 0x80 ? String.fromCharCode(data[start + i]) : '\ufffd';
     return out;
   };
   // 戻り値 = 語彙の行数。duration.emb.weight と acoustic.emb.weight の行数の小さい方。
-  // 表が無い・fp32 でない・行数が [57, 64] の外・大きさが合わない、のどれかなら 57。先頭（SAAN・版・表の大きさ）が読めなければ例外。
+  // 表が無い・fp32 でない・行数が [57, 96] の外・大きさが合わない、のどれかなら 57。先頭（SAAN・版・表の大きさ）が読めなければ例外。
   function weightsVocab(input) {
     const data = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (data.length < 16 || asciiName(data, 0, 4) !== 'SAAN') throw new Error('先頭が SAAN でない（重みの blob ではない）');
@@ -62,9 +62,12 @@
     return vocab;
   }
   // この語彙の声に要る PHRASE / TAIL の組（S_V はフラグの目印に無いので、画面では見ない）。
+  // 語彙 85 は英語の声（フラグは v5 と同じ）。英語の声は dict 区画に英語の前処理のイメージ（NKEN）が要る（DLS-306。langOfVocab）。
   function requiredFlags(vocab) {
+    if (vocab === VOCAB_EN) return {family:'英語（v5、語彙 85）', phrase:0, tail:0};
     return vocab > VOCAB_V4 ? {family:'案 c（v5）', phrase:0, tail:0} : {family:'v2-excite の系統', phrase:1, tail:1};
   }
+  const langOfVocab = vocab => vocab === VOCAB_EN ? 'en' : 'ja';
   // 重みの語彙と bundle のフラグの組を照らす。読めない重み（先頭が SAAN でない・版が違う）は照合できないので problem は null
   // （そのような重みはファームが開けず、SHA-256 の一致は bundle の側が保証している）。
   function checkVoiceFlags(weights, modelFlags) {
@@ -77,17 +80,92 @@
       `bundle のフラグは ${phrase ?? '不明'}・${tail ?? '不明'} です。食い違った組で書くと、止まらずに ids の作り方・間の取り方が学習と変わり、音が黙って変わるので書きません`};
   }
   const voiceFlagsProblem = (weights, modelFlags) => checkVoiceFlags(weights, modelFlags).problem;
+  // ---- 幅 256 の声だけを書く（DLS-278）----
+  // 幅 = 復号器 G の出力の頭の幅 = decoder.hdown.weight の出力数（d0）= decoder.hout.weight の入力数（d1）。ファームの NONKI_DEC_HEAD（bundle・アプリの目印の名前は SAAN_DEC_HEAD）。
+  // この画面が書ける声は幅 256 だけ。bundle の宣言（SAAN_DEC_HEAD）でもアプリの目印でもなく、重みの表にある実際のテンソルの形で測る。
+  // 表の読み方はファームの nonki_tensor（nonkitts.c）と nonki_w_named（nonkitts_int8.c）に合わせる（寸法が 0 でない・上限内・int8 の大きさが [cout][k][cinp] と合う・中身が blob の中にある）。
+  // ファームは同じ名前の最初の 1 個を使うので、表に 2 個以上ある重みは、どちらが効くかを決められずに断る。tools/test_voice_flags_js.py が、本物の blob と壊し方で Python（local_bundles.py）と一致を確かめる。
+  const DEC_HEAD_WRITABLE = 256;
+  const DEC_HEAD_DOWN = 'decoder.hdown.weight', DEC_HEAD_OUT = 'decoder.hout.weight';
+  const SHP_MAX = {co:2047, ci:2047, k:1023};                      // nonkitts_internal.h の NONKI_SHP_MAX_CO / _CI / _K
+  const packedStride = cin => cin === 1 ? 1 : Math.ceil(cin / 16) * 16;   // nonkitts_int8.h の NONKI_W_STRIDE（int8 の重みは cin を 16 の倍数に詰める）
+  // 戻り値 = {width, down, out, problem}。測れたとき width = down = out・problem は null。測れないとき width は null で problem に理由
+  // （hdown の出力数と hout の入力数が食い違うときは、down・out にその 2 つの値が入る）。limit = blob の大きさ（既定は入力の長さ。端末の model から表だけを読んだときは、枠の大きさを渡す）。
+  function weightsDecHead(input, limit) {
+    const data = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const fail = (problem, down = null, out = null) => ({width:null, down, out, problem});
+    if (data.length < 16 || asciiName(data, 0, 4) !== 'SAAN') return fail('先頭が SAAN でない（重みの blob ではない）');
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const version = view.getUint32(4, true), count = view.getUint32(8, true);
+    if (version !== 1 && version !== 2) return fail(`重みの版 ${version} に対応していない`);
+    if (16 + count * SAAN_HDR_ENT > data.length) return fail('テンソルの表が blob より大きい');
+    const entries = new Map([[DEC_HEAD_DOWN, []], [DEC_HEAD_OUT, []]]);
+    for (let i = 0; i < count; i++) entries.get(asciiName(data, 16 + i * SAAN_HDR_ENT, 64))?.push(16 + i * SAAN_HDR_ENT);
+    const bound = BigInt(limit ?? data.length);
+    const tensor = name => {
+      const found = entries.get(name);
+      if (!found.length) return {problem:`${name} が表にありません`};
+      if (found.length > 1) return {problem:`${name} が表に ${found.length} 個あります（ファームは最初の 1 個を使うので、どれが効くか決められません）`};
+      const at = found[0], t = {dtype:view.getUint32(at + 64, true), d0:view.getUint32(at + 72, true), d1:view.getUint32(at + 76, true),
+        d2:view.getUint32(at + 80, true), offset:view.getBigUint64(at + 88, true), nbytes:view.getBigUint64(at + 96, true)};
+      if (t.offset + t.nbytes > bound) return {problem:`${name} の中身が blob の外にあります`};
+      if (!t.d0 || !t.d1 || !t.d2 || t.d0 > SHP_MAX.co || t.d1 > SHP_MAX.ci || t.d2 > SHP_MAX.k) return {problem:`${name} の形（${t.d0}, ${t.d1}, ${t.d2}）が不正です`};
+      const want = t.dtype === 0 ? BigInt(t.d0) * BigInt(t.d1) * BigInt(t.d2) * 4n
+        : t.dtype === 1 ? BigInt(t.d0) * BigInt(t.d2) * BigInt(packedStride(t.d1)) : null;
+      if (want === null) return {problem:`${name} の dtype（${t.dtype}）が重みではありません`};
+      if (t.nbytes !== want) return {problem:`${name} の大きさ（${t.nbytes} B）が形（${t.d0}, ${t.d1}, ${t.d2}）と合いません（${want} B のはずです）`};
+      return t;
+    };
+    const down = tensor(DEC_HEAD_DOWN), out = tensor(DEC_HEAD_OUT);
+    if (down.problem || out.problem) return fail(down.problem || out.problem);
+    if (down.d0 !== out.d1) return fail(`${DEC_HEAD_DOWN} の出力数（${down.d0}）と ${DEC_HEAD_OUT} の入力数（${out.d1}）が食い違います`, down.d0, out.d1);
+    return {width:down.d0, down:down.d0, out:out.d1, problem:null};
+  }
+  // 書けるか。戻り値 = {width, problem}（width は測れたときだけ）。problem = 書いてはいけない理由（書けるなら null）。
+  // declared = bundle の SAAN_DEC_HEAD（照らすときだけ渡す。undefined なら照らさない）。順に: 測れない → 申告と実測が違う → 256 でない。
+  function checkDecHead(weights, declared, limit) {
+    const measured = weightsDecHead(weights, limit);
+    if (measured.problem) return {width:null, problem:`重みの出力頭の幅（${DEC_HEAD_DOWN} の出力数 = ${DEC_HEAD_OUT} の入力数）を測れません：${measured.problem}。` +
+      `幅 ${DEC_HEAD_WRITABLE} の声だと確かめられないので書きません`};
+    const {width} = measured;
+    if (declared !== undefined && numberFlag(declared) !== String(width))
+      return {width, problem:`bundle のフラグ（SAAN_DEC_HEAD=${numberFlag(declared) ?? '不明'}）と、重みの実際の出力頭の幅（${width}）が食い違います。申告と中身が違う重みは書きません`};
+    if (width !== DEC_HEAD_WRITABLE)
+      return {width, problem:`この書き込み画面が書ける声は、出力頭の幅が ${DEC_HEAD_WRITABLE} のものだけです。この重みは幅 ${width} です（幅 ${width} の声は書けません）。幅 ${DEC_HEAD_WRITABLE} に作り直した声を選んでください`};
+    return {width, problem:null};
+  }
+  const decHeadProblem = (weights, declared, limit) => checkDecHead(weights, declared, limit).problem;
+  // Bluetooth で声だけを書くときの幅の検査（Transfer.run と BLE の画面が使う）。書く声が書ける（実テンソルの幅が 256 で、bundle の申告と同じ）うえで、つないだ端末のアプリの幅
+  // （BLE のモデル情報の SAAN_DEC_HEAD。deviceModel = decodeModelInfo の model）が同じでなければ断る。Bluetooth は区画表もアプリも書けないので、幅 512 などの端末は USB で移す。
+  function bleWidthProblem(weights, declared, deviceModel) {
+    const own = checkDecHead(weights, declared);
+    if (own.problem) return own.problem;
+    return decHeadPairProblem(deviceModel?.SAAN_DEC_HEAD, own.width, {app:'端末のアプリ', model:`書く声（幅 ${own.width}）`,
+      fix:`Bluetooth では幅 ${own.width} の声だけを書いても組になりません。USB の画面で、幅 ${DEC_HEAD_WRITABLE} のアプリと幅 ${DEC_HEAD_WRITABLE} の声を組にして書いて移してください（「全体を書く」か、アプリとモデルをいっしょに書く）`});
+  }
+  // アプリ側（端末のアプリ・書くアプリ）の幅と、声の幅の組。同じなら null。違えば（どちらかが不明でも）、書くと声が鳴らない組なので理由を返す。
+  // app・model は文中の呼び名、fix は直し方（文末）。幅が同じことだけを見る（256 かどうかは checkDecHead が声の側で見る）。
+  function decHeadPairProblem(appWidth, modelWidth, {app = 'アプリ', model = '声', fix = ''} = {}) {
+    const a = numberFlag(appWidth), m = numberFlag(modelWidth);
+    if (a !== null && m !== null && a === m) return null;
+    return `${app}の出力頭の幅（SAAN_DEC_HEAD）は ${a ?? '不明'}、${model}は ${m ?? '不明'} で、組になりません。幅が違うアプリと声は、書いても声が鳴りません（声の読み込みに失敗します）。${fix}`;
+  }
   // ---- model 枠に重みが入るか ----
   // 旧い区画表（factory 0x1C0000 / model 0x1D0000 / 0x170000）の model 枠から、末尾の記録 4 KB を除いた大きさ。v5 の重み（1,576,544 B）は入らない。
   // 前の世代（model 0x190000）と DLS-234 の世代（model も 0x190000）では、同じ重みが 57,760 B の余りで入る（枠 1,634,304 B。pf の重み 1,671,600 B は 37,296 B 超えて入らない）。
-  // DLS-247 の世代と今の世代（DLS-268。どちらも model 0x19A000、枠 1,675,264 B）では、pf の重みが 3,664 B の余りで入る。
+  // DLS-247 の世代と DLS-268 の世代（どちらも model 0x19A000、枠 1,675,264 B）では、pf の重みが 3,664 B の余りで入る。
+  // 今の世代（DLS-312。model 0x14A000、枠 1,347,584 B）は幅 256 の重み（最大 1,255,152 B）だけが入り、幅 512 の pf の重みは入らない。
   const LEGACY_MODEL_CAPACITY = 0x170000 - 4096;
+  const CURRENT_MODEL_CAPACITY = 0x14a000 - 4096;   // 今の世代（DLS-312）の model 枠。これを超える重みは、区画表を書き直しても入らない
   // capacity = 重みに使える大きさ（記録の 4 KB を除く）。route = 'usb'（区画表を書ける）か 'ble'（書けない）。
   function slotProblem({capacity, blobBytes, route = 'usb', legacy = capacity === LEGACY_MODEL_CAPACITY}) {
     if (!Number.isFinite(capacity) || !(blobBytes > capacity)) return null;
     const lead = `重み（${fmt(blobBytes)} B）が端末の model 枠（末尾の記録 4 KB を除いて ${fmt(capacity)} B）に収まりません。`;
     const why = legacy ? '端末の区画表が旧い世代（factory 0x1C0000・model 0x1D0000）で、v5 の声は入りません。' : '';
     // 新しい区画表は dict・音声認識の重み・ユーザー辞書の位置も動くので、アプリとモデルだけを書く移行では移れない（DLS-234）。区画表ごとの「全体を書く」だけが移せる。
+    // 今の区画表の model 枠にも入らない重み（幅 512 の声など）は、区画表を書き直しても入らない。「全体を書く」へは案内しない
+    if (blobBytes > CURRENT_MODEL_CAPACITY)
+      return lead + why + `今の区画表の model 枠（${fmt(CURRENT_MODEL_CAPACITY)} B）にも入りません。書けるのは幅 256 の声だけです（幅 512 の声は使いません）`;
     const how = route === 'ble'
       ? 'Bluetooth では区画表を書けません。USB の経路で「全体を書く」（区画表ごと書き直す）を行ってください'
       : 'この区画表のままでは書けません。「全体を書く」で区画表ごと書き直してください';
@@ -274,7 +352,39 @@
   // build-flags.json の数値は number か数値の文字列（loHz / hiHz は文字列で来る）。それ以外は NaN。
   const toNumber = value => typeof value === 'number' ? value :
     typeof value === 'string' && /^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value.trim()) ? Number(value) : NaN;
-  // 声ごとの値。f0Shape が無ければ k=1（整形なし）。励起つきモデルで voice.vnoise が無ければ拒否する。
+  // 歌い方の値（DLS-291）。build-flags.json の voice.sing のうち、声の記録の NKVS に入れる 6 値を検査して返す（keyAuto・keyByEar・measure は記録に入れないので読まない）。
+  // 数値は JSON の数だけ（文字列・真偽は不可）。vSlope・vIcpt は float32 に丸めた値で、0 < vSlope <= 100 / |vIcpt| <= 1000。posHold 0〜16・vibrato 0 か 1・level 0 か 1・key -24〜24 は整数。
+  // voice_params.h の nk_vs_valid と tools/make_voice_record.py の sing_values と同じ検査。検証済みの値をもう一度通しても同じ値になる。
+  const SING_HOLD_MAX = 16, SING_KEY_MAX = 24, SING_SLOPE_MAX = 100, SING_ICPT_MAX = 1000;
+  function validateSing(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('build-flags.json の voice.sing が不正です（オブジェクトではありません）');
+    const number = key => typeof value[key] === 'number' ? value[key] : NaN;
+    const whole = (key, low, high) => {
+      const n = number(key);
+      if (!Number.isInteger(n) || n < low || n > high) throw new Error(`build-flags.json の voice.sing.${key} が不正です（${low}〜${high} の整数）`);
+      return n === 0 ? 0 : n;      // -0 は 0
+    };
+    const vSlope = Math.fround(number('vSlope')), vIcpt = Math.fround(number('vIcpt'));
+    if (!(vSlope > 0 && vSlope <= SING_SLOPE_MAX)) throw new Error(`build-flags.json の voice.sing.vSlope が不正です（0 より大きく ${SING_SLOPE_MAX} 以下）`);
+    if (!(vIcpt >= -SING_ICPT_MAX && vIcpt <= SING_ICPT_MAX)) throw new Error(`build-flags.json の voice.sing.vIcpt が不正です（${-SING_ICPT_MAX}〜${SING_ICPT_MAX}）`);
+    return {vSlope, vIcpt, posHold: whole('posHold', 0, SING_HOLD_MAX), vibrato: whole('vibrato', 0, 1), level: whole('level', 0, 1), key: whole('key', -SING_KEY_MAX, SING_KEY_MAX)};
+  }
+  // 声の記録の NKVS（24 B。セクタの 136〜159）。voice_params.h の nk_vs_encode と tools/make_voice_record.py の sing_record と同じバイト列。
+  //   0 "NKVS" / 4 版 1 / 5 posHold / 6 vibrato / 7 level / 8 key（int8）/ 9〜11 は 0 / 12 vSlope（f32）/ 16 vIcpt（f32）/ 20 CRC-32（0〜19）
+  function singRecord(value) {
+    const sing = validateSing(value), out = new Uint8Array(24), view = new DataView(out.buffer);
+    out.set([78, 75, 86, 83, 1, sing.posHold, sing.vibrato, sing.level]); view.setInt8(8, sing.key);
+    view.setFloat32(12, sing.vSlope, true); view.setFloat32(16, sing.vIcpt, true);
+    view.setUint32(20, crc32(out.subarray(0, 20)), true);
+    return out;
+  }
+  // 歌い方の値（検証済みの voice.sing か undefined）を画面に出す 1 行。
+  function singText(sing) {
+    if (!sing) return 'なし（記録に書かず、端末は女性の声 female2pf の値で歌います）';
+    const sign = n => n > 0 ? `+${n}` : String(n);
+    return `あり（移調 ${sign(sing.key)}・止める位置 ${sing.posHold}・v = ${Number(sing.vSlope.toPrecision(7))}·ln(Hz) ${sign(Number(sing.vIcpt.toPrecision(7)))}。声の記録の NKVS に書きます）`;
+  }
+  // 声ごとの値。f0Shape が無ければ k=1（整形なし）。励起つきモデルで voice.vnoise が無ければ拒否する。voice.sing（歌い方の値）は任意で、あれば検査して sing に入れる（無ければ sing の鍵は付けない）。
   function validateVoice(value) {
     const excite = numberFlag(value.model?.SAAN_G_EXCITE) === '1';
     // 検証済みの manifest（voice に k がある）を再び検証しても同じ値になるようにする。
@@ -298,7 +408,15 @@
       vnoise = toNumber(raw);
       if (!(vnoise > 0 && vnoise <= 1)) throw new Error('build-flags.json の voice.vnoise が不正です（0 より大きく 1 以下）');
     }
-    return {k, centerHz, loHz, hiHz, tauMs, vnoise: Math.fround(vnoise)};
+    const sing = value.voice?.sing;
+    return {k, centerHz, loHz, hiHz, tauMs, vnoise: Math.fround(vnoise), ...(sing === undefined || sing === null ? {} : {sing: validateSing(sing)})};
+  }
+  // 中継サーバの一覧の run（voice は声の名前）を、検証に渡す manifest の形（build-flags.json の形）に戻す。build-flags の voice.vnoise は run.vnoise、voice.sing は run.sing で届く。
+  function runManifest(run) {
+    const voice = {};
+    if (run.vnoise !== undefined) voice.vnoise = run.vnoise;
+    if (run.sing !== undefined) voice.sing = run.sing;
+    return {...run, voice: Object.keys(voice).length ? voice : undefined};
   }
   // 端末のファームの版と、この画面の版が合っているか。合わなければ止める（黙って別の領域へ書かない）。
   function protocolProblem(device) {
@@ -329,12 +447,63 @@
     if (!DICT_VERSIONS.includes(version)) return `辞書の版（${version}）にこの画面は対応していません`;
     return null;
   }
+  // ---- 英語の dict 区画のイメージ（DLS-305・DLS-306。tools/make_en_dict_region.py が作り、ファームの nk_en_front.c が読む）----
+  // 見出し 128 B: +0 "NKEN" / +4 版 u16 = 1 / +6 見出しの大きさ u16 = 128 / +8 辞書の位置・長さ（u32 ×2）/ +16 辞書の SHA-256 /
+  // +48 G2P の位置・長さ / +56 G2P の SHA-256。位置は 16 B 境界で 128 以上。
+  const EN_DICT_HEADER = 128;
+  const hexOf = data => Array.from(data, b => b.toString(16).padStart(2, '0')).join('');
+  // dict 区画（またはその先頭）の言語。'ja' = K1D1（漢字辞書）、'en' = NKEN、null = どちらでもない（空・書きかけ・別物）。
+  function dictLang(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.length < 4) return null;
+    const magic = String.fromCharCode(...bytes.subarray(0, 4));
+    return magic === 'K1D1' ? 'ja' : magic === 'NKEN' ? 'en' : null;
+  }
+  // NKEN の見出しを読む。total を渡すと（イメージ全体のとき）2 本がその中に収まることも確かめる。読めなければ例外。
+  function readEnDictHeader(bytes, total = null) {
+    if (!(bytes instanceof Uint8Array) || bytes.length < EN_DICT_HEADER || dictLang(bytes) !== 'en') throw new Error('英語の辞書のイメージではありません（先頭が NKEN ではありません）');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const version = view.getUint16(4, true), size = view.getUint16(6, true);
+    if (version !== 1 || size !== EN_DICT_HEADER) throw new Error(`英語の辞書のイメージの版（${version}）または見出しの大きさ（${size} B）にこの画面は対応していません`);
+    const part = (at, label) => {
+      const offset = view.getUint32(at, true), length = view.getUint32(at + 4, true);
+      if (offset < EN_DICT_HEADER || offset % 16 || !length || (total !== null && offset + length > total))
+        throw new Error(`英語の辞書のイメージの${label}の位置（${offset}）・長さ（${length}）が不正です`);
+      return {offset, length, sha256:hexOf(bytes.subarray(at + 8, at + 40))};
+    };
+    return {dict:part(8, '辞書'), g2p:part(48, 'G2P')};
+  }
+  // 英語の辞書のイメージ全体として正しいか（見出しと、中の 2 本の先頭の印・SHA-256）。正しければ null、違えば理由。
+  async function enDictProblem(bytes) {
+    let head;
+    try { head = readEnDictHeader(bytes, bytes.length); } catch (error) { return error.message; }
+    for (const [key, magic, label] of [['dict', 'END1', '辞書'], ['g2p', 'EG2P', 'G2P']]) {
+      const blob = bytes.subarray(head[key].offset, head[key].offset + head[key].length);
+      if (String.fromCharCode(...blob.subarray(0, 4)) !== magic) return `英語の辞書のイメージの${label}の先頭が ${magic} ではありません`;
+      if (await sha256(blob) !== head[key].sha256) return `英語の辞書のイメージの${label}の SHA-256 が見出しと合いません`;
+    }
+    return null;
+  }
+  // bundle の build-flags.json の englishFront（英語の声が組にする辞書と G2P）。{dictSha256, g2pSha256} を返す。無ければ null、形が違えば例外。
+  function englishFrontOf(manifest) {
+    const front = manifest?.englishFront;
+    if (front === undefined || front === null) return null;
+    if (typeof front.dictSha256 === 'string' && typeof front.g2pSha256 === 'string' && /^[0-9a-f]{64}$/.test(front.dictSha256) && /^[0-9a-f]{64}$/.test(front.g2pSha256))
+      return {dictSha256:front.dictSha256, g2pSha256:front.g2pSha256};   // validateManifest を通した後の形
+    const low = value => typeof value === 'string' ? value.toLowerCase() : '';
+    const dict = low(front?.dict?.sha256), g2p = low(front?.g2p?.sha256);
+    if (!/^[0-9a-f]{64}$/.test(dict || '') || !/^[0-9a-f]{64}$/.test(g2p || '')) throw new Error('build-flags.json の englishFront（英語の辞書と G2P の SHA-256）が不正です');
+    return {dictSha256:dict, g2pSha256:g2p};
+  }
+  // USB で dict 区画に書くイメージ（漢字辞書か英語の辞書のイメージ）として正しいか。Bluetooth は漢字辞書だけ（dictFormatProblem）。
+  async function usbDictProblem(bytes) {
+    return dictLang(bytes) === 'en' ? enDictProblem(bytes) : dictFormatProblem(bytes);
+  }
   async function prepareDict(input, name) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (!bytes.length || bytes.length > MAX_BYTES) throw new Error('辞書の大きさが不正です');
-    const problem = dictFormatProblem(bytes);
+    const problem = await usbDictProblem(bytes);
     if (problem) throw new Error(problem);
-    return {kind:'dict', bytes, name, manifest:null, sha:await sha256(bytes)};
+    return {kind:'dict', bytes, name, manifest:null, sha:await sha256(bytes), lang:dictLang(bytes)};
   }
   // 端末の dict 領域に収まるか。収まらない辞書は書かない。
   function dictProblem(device, dict) {
@@ -376,7 +545,8 @@
     if (KEYS.some(key => numberFlag(value.model?.[key]) === null))
       throw new Error('build-flags.json の model フラグが不足または不正です');
     return {blobBytes:value.blobBytes, blobSha256:value.blobSha256.toLowerCase(),
-      model:Object.fromEntries(KEYS.map(key => [key, numberFlag(value.model[key])])), voice:validateVoice(value), memo:validateMemo(value.memo)};
+      model:Object.fromEntries(KEYS.map(key => [key, numberFlag(value.model[key])])), voice:validateVoice(value), memo:validateMemo(value.memo),
+      englishFront:englishFrontOf(value)};   // 英語の声が組にする辞書と G2P（DLS-306）。無ければ null
   }
   // 端末が声の値の記録に対応していないのに、bundle が k≠1 か vnoise≠0.03 を持つなら書かない（黙って値を落とさない）。
   function voiceProblem(device, manifest) {
@@ -496,10 +666,19 @@
     const sha = await sha256(bytes);
     if (manifest && (manifest.blobBytes !== bytes.length || manifest.blobSha256 !== sha))
       throw new Error('重みの大きさまたは SHA-256 が build-flags.json と一致しません');
+    // 書けるのは出力頭の幅 256 の声だけ（DLS-278）。申告（bundle の SAAN_DEC_HEAD）でなく、重みの表の実際のテンソルの幅（decoder.hdown.weight の出力数 = decoder.hout.weight の入力数）で、
+    // 測れない・申告と違う・256 でないものを、選んだ時点で断る（一覧・手元の bin / zip・中継サーバの run のどれから来ても、ここを通る。書く側 Transfer.run・serial.createPlan も同じ検査をする）。
     // 重みの語彙（57 行 = v2-excite の系統 / 58 行以上 = v5）と bundle のフラグの組が食い違えば、選んだ時点で断る。
     if (manifest) {
+      const width = decHeadProblem(bytes, manifest.model.SAAN_DEC_HEAD);
+      if (width) throw new Error(width);
       const problem = voiceFlagsProblem(bytes, manifest.model);
       if (problem) throw new Error(problem);
+      // 英語の声（語彙 85）は、組の英語の辞書（englishFront）を bundle が示すものだけを書く（書いた後の dict 区画と照らすため。DLS-306）
+      let vocab = null;
+      try { vocab = weightsVocab(bytes); } catch (_) { /* 読めない重みは上の検査の範囲外 */ }
+      if (langOfVocab(vocab) === 'en' && !manifest.englishFront)
+        throw new Error('英語の声（重みの語彙 85 行）ですが、bundle の build-flags.json に組の英語の辞書と G2P（englishFront）がありません。組の辞書を確かめられないので書きません');
     }
     return {kind:'model', bytes, name, manifest, sha};
   }
@@ -598,6 +777,9 @@
         const slot = slotProblem({capacity:device.partitionBytes, blobBytes:item.bytes.length, route:'ble'});
         if (slot) throw new Error(slot);
         manifest = validateManifest(item.manifest);
+        // 幅 256 の声だけ（実テンソルで測る。DLS-278）。書く声が幅 256 でも、つないだ端末のアプリの幅（BLE のモデル情報の SAAN_DEC_HEAD）が違えば組にならないので、消去の前に断る。
+        const widthProblem = bleWidthProblem(item.bytes, manifest.model.SAAN_DEC_HEAD, device.model);
+        if (widthProblem) throw new Error(widthProblem);
         const differences = compareFlags(device.model, manifest.model);
         const problem = voiceProblem(device, manifest);
         if (problem) throw new Error(problem);
@@ -684,7 +866,7 @@
       }
     }
   }
-  return {KEYS, OP, STATE, TARGET, WIRE_VERSION, ERRORS, LEGACY_MODEL_CAPACITY, compareFlags, validateManifest, validateMemo, memoText, voiceProblem, protocolProblem, decodeModelInfo, dictFormatProblem, dictProblem,
-    weightsVocab, requiredFlags, checkVoiceFlags, voiceFlagsProblem, slotProblem, userdictProblem, prepareUserdict, relayUrl,
-    WAKE_HEADER, WAKE_MIN_NC, WAKE_MAX_NC, calcWakeLayout, hex32, readWakeHeader, wakeText, wakeNamesText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
+  return {KEYS, OP, STATE, TARGET, WIRE_VERSION, ERRORS, LEGACY_MODEL_CAPACITY, CURRENT_MODEL_CAPACITY, compareFlags, validateManifest, validateMemo, memoText, voiceProblem, protocolProblem, decodeModelInfo, dictFormatProblem, dictProblem,
+    weightsVocab, requiredFlags, langOfVocab, VOCAB_EN, EN_DICT_HEADER, dictLang, readEnDictHeader, enDictProblem, englishFrontOf, usbDictProblem, checkVoiceFlags, voiceFlagsProblem, DEC_HEAD_WRITABLE, weightsDecHead, checkDecHead, decHeadProblem, decHeadPairProblem, bleWidthProblem, slotProblem, userdictProblem, prepareUserdict, relayUrl,
+    WAKE_HEADER, WAKE_MIN_NC, WAKE_MAX_NC, calcWakeLayout, hex32, readWakeHeader, wakeText, wakeNamesText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, validateSing, singRecord, singText, runManifest, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
 });

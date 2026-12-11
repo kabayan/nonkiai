@@ -41,6 +41,8 @@ esp_err_t nk_song_store_init(void);
 // 「歌って」: 歌える曲（印の無い本体の曲と、読める保存した曲）から、前に歌った曲以外を 1 曲選んで歌わせる（聞き取りの持ち主は先に手放しておくこと）。
 // 受け付けたら true（相づち・曲名・「3、2、1。」は曲を歌う側が言う）。歌い出せないとき（声が使えない・歌っている最中・曲を読めない・歌える曲が無い）は false。
 bool nk_song_sing_random(void);
+// DLS-314: 歌える曲はあるのに、声の言語の曲が 1 曲も無い（英語の声で日本語の曲しか無いなど）。「歌って」で歌えなかったときの返事を選ぶのに使う。
+bool nk_song_voice_language_missing(void);
 
 // 画面（BLE）の命令。どれも、結果を result に書く（reason = NK_SONG_OK なら成功）。
 void nk_song_clear(nk_song_result_t *result);                               // ためた曲を空にする

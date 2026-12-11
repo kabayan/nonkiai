@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ja">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<head><meta charset="utf-8"><script src="i18n.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>のんきちゃんの設定（モード・発話）</title><style>
   :root {
     color-scheme: light;
@@ -49,18 +49,19 @@
 
 .card { border:1px solid var(--line); border-radius:27px; background:var(--card); box-shadow:var(--shadow); padding:24px; margin:18px 0; }
 h2 { margin:0 0 10px; font-size:20px; } h3 { font-size:17px; }
-a { color:var(--pink-dark); } nav { display:flex; gap:16px; flex-wrap:wrap; }
+a { color:var(--pink-dark); } nav.links { display:flex; gap:16px; flex-wrap:wrap; margin:0 0 16px; }
 input, select { border:1px solid var(--line); border-radius:12px; padding:9px; background:white; color:var(--brown); }
 input[type=text] { width:100%; min-width:0; } .muted, small { color:var(--muted); }
 .table-wrap { overflow-x:auto; } table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:10px 5px; border-bottom:1px solid var(--line); } th { font-size:13px; } td:first-child { width:28%; } td:nth-child(2) { min-width:180px; } small { display:block; } .error { color:var(--error); }
 input[type=range] { flex:1; min-width:0; padding:0; border:0; background:transparent; accent-color:var(--pink); } .servo-angle { display:flex; align-items:center; gap:14px; } .servo-angle output { min-width:3.5em; text-align:right; font-weight:700; } input[type=checkbox] { flex:none; width:18px; height:18px; padding:0; border:0; accent-color:var(--pink); } .check { display:flex; align-items:center; gap:10px; }
 textarea { display:block; width:100%; border:1px solid var(--line); border-radius:12px; padding:9px; background:white; color:var(--brown); font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; resize:vertical; } .song-list { list-style:none; margin:6px 0; padding:0; } .song-list li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 12px; padding:7px 0; border-bottom:1px solid var(--line); } .song-list .actions { display:flex; gap:8px; flex:none; } .song-list li.off .name { color:var(--muted); }
 @media(max-width:640px) { .topbar { align-items:flex-start; flex-direction:column; } .card { padding:16px; } }
-</style></head>
+  .page-version:has(#pageVersion:empty) { display: none; }   /* 画面の版（DLS-298、コミット）。読めなければ場所を取らない */
+</style><script src="page-version.js" defer></script></head>
 <body><main class="page">
-<header class="topbar"><div class="brand"><h1>モード・発話の設定</h1></div><div class="connect-box">
+<header class="topbar"><div class="brand"><div><h1>モード・発話の設定</h1><p class="page-version"><span id="pageVersion"></span></p></div></div><div class="connect-box">
 <button class="btn primary" id="connectButton">つなぐ</button><button class="btn" id="disconnectButton" disabled>切断</button></div></header>
-<nav aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="model-flasher.html">ファームを書き込む</a><a href="record.html">IMU 収録</a></nav>
+<nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="model-flasher.html">ファームを書き込む</a><a href="record.html">IMU 収録</a></nav>
 <p id="connectionState" role="status" aria-live="polite">未接続</p>
 <section class="card"><h2>認識モード</h2><label for="listenModeInput">モード</label>
 <select id="listenModeInput" disabled><option value="">確認中</option><option value="1">おもちゃ</option><option value="0">ぬいぐるみ</option></select>
@@ -75,15 +76,25 @@ textarea { display:block; width:100%; border:1px solid var(--line); border-radiu
 <p><button id="saveButton" class="btn primary" disabled>変更した発話を本体に保存</button></p><p id="configState" role="status" aria-live="polite">本体に接続してください。</p></section>
 <section class="card"><h2>好きな文を試しに話す</h2><label for="sayInput">話す文（UTF-8 で126バイトまで）</label>
 <input type="text" id="sayInput" disabled><small id="sayCount"></small><p><button class="btn soft" id="sayButton" disabled>話す</button></p><p id="sayState" role="status" aria-live="polite"></p></section>
-<section class="card"><h2>サーボ</h2><p>Grove（GPIO2）につないだサーボ（SG90）を、20〜65°の好きな角度へ動かして試します。角度は本体に保存しません。サーボの有効・無効は<a href="index.html">のんきちゃんの画面</a>で選びます。</p>
+<section class="card"><h2>物語を試しに話す</h2><p>「おはなし」と話しかけたとき（ぬいぐるみモード）に話す物語を、聞き取らずに話させます。本体の声の言語（日本語・英語）で話します。今は本番の物語ができるまでのダミーです。</p>
+<p><button class="btn soft" id="storyButton0" disabled>3びきのこぶた</button> <button class="btn soft" id="storyButton1" disabled>うさぎとかめ</button> <button class="btn soft" id="storyButton2" disabled>きたかぜとたいよう</button></p><p id="storyState" role="status" aria-live="polite"></p></section>
+<section class="card" id="servoCard"><h2><span id="servoTitleUnknown">サーボ（AtomS3R の SG90 用）</span><span id="servoTitleKnown" hidden>サーボ（SG90）</span></h2><p><span id="servoIntroUnknown">AtomS3R の Grove（GPIO2）につないだサーボ（SG90）を、20〜65°の好きな角度へ動かして試します。StackChan では使えません（角度を送っても本体が受け付けず、下の瞬きの設定は保存されますが首は動きません）。</span><span id="servoIntroKnown" hidden>Grove（GPIO2）につないだサーボ（SG90）を、20〜65°の好きな角度へ動かして試します。</span>角度は本体に保存しません。サーボの有効・無効は<a href="index.html">のんきちゃんの画面</a>で選びます。</p>
 <label for="servoAngleInput">角度（20〜65°）</label>
 <div class="servo-angle"><input type="range" id="servoAngleInput" min="20" max="65" step="1" value="65" disabled><output id="servoAngleValue" for="servoAngleInput">65°</output></div>
 <p><button class="btn soft" id="servoMoveButton" disabled>この角度へ動かす</button> <button class="btn" id="servoRestButton" disabled>初期位置（65°）へ</button></p>
 <p class="muted">動かすと、その角度で止まります。話している間は往復が続きます。何もしていないときは顔の瞬きに合わせて少し動くので、角度を合わせる間は下の「何もしていないとき瞬きに合わせて動く」を外してください。</p>
 <p id="servoState" role="status" aria-live="polite">本体に接続してください。</p>
 <label class="check" for="servoBlinkInput"><input type="checkbox" id="servoBlinkInput" disabled>何もしていないとき瞬きに合わせて動く</label>
-<p class="muted">外している間は、何もしていないときに顔が瞬いてもサーボは動きません（話している間の往復と、上の角度の試しは変わりません）。キャリブレーション（角度を合わせる作業）が済んだら、元に戻してください。設定は本体に保存し、再起動後も同じです。サーボが無効の間は、この設定にかかわらず何も動きません。</p>
+<p class="muted">外している間は、何もしていないときに顔が瞬いてもサーボは動きません（話している間の往復と、上の角度の試しは変わりません）。キャリブレーション（角度を合わせる作業）が済んだら、元に戻してください。設定は本体に保存し、再起動後も同じです。サーボが無効の間は、この設定にかかわらず何も動きません。<span id="servoBlinkUnknown">StackChan では、この設定は本体に保存されますが、首の動きは変わりません。</span></p>
 <p id="servoBlinkState" role="status" aria-live="polite">本体に接続してください。</p></section>
+<section class="card" id="subtitleCard" hidden><h2>字幕</h2><p>話している文と、歌っている歌詞を、顔の下に1行で出します（字幕を出せる本体だけ。StackChan など）。発話と歌を別々に切り替えられます。設定は本体に保存し、再起動後も同じです。</p>
+<label class="check" for="subSpeechInput"><input type="checkbox" id="subSpeechInput" disabled>話している文を字幕に出す</label>
+<label class="check" for="subSongInput"><input type="checkbox" id="subSongInput" disabled>歌の歌詞を字幕に出す</label>
+<p id="subtitleState" role="status" aria-live="polite">本体に接続してください。</p></section>
+<section class="card" id="micGainCard" hidden><h2>マイクの感度</h2><p>話しかけを聞き取るマイクの感度です（StackChan だけ）。上げると小さな声や離れた声を聞き取りやすくなりますが、上げすぎると大きな声が割れて、かえって聞き違えます。既定は +14 dB です。設定は本体に保存し、再起動後も同じです。次に聞き取りを始めたときから効きます。</p>
+<label for="micGainInput">感度</label>
+<select id="micGainInput" disabled><option value="">確認中</option><option value="0">+0 dB（M5Unified の既定）</option><option value="1">+4.5 dB</option><option value="2">+8 dB</option><option value="3">+10.5 dB</option><option value="4">+14 dB（既定）</option><option value="5">+16.5 dB</option><option value="6">+18.5 dB</option></select>
+<p id="micGainState" role="status" aria-live="polite">本体に接続してください。</p></section>
 <section class="card"><h2>歌</h2><p>のんきちゃんに歌わせる曲を、下の一覧から選んで歌わせます。一覧には、本体に最初から入っている3曲と、足した曲（曲のデータを貼り付けて保存した曲。3曲まで、1曲1536バイトまで）が並びます。曲のデータを貼り付けて、試しに歌わせ、本体に保存することもできます。「歌って」と話しかけたときは、一覧の曲（消してある曲を除く）から、前に歌った曲とは違う曲を選びます。電源を切っても残ります。</p>
 <label for="songInput">曲のデータ</label>
 <textarea id="songInput" rows="10" spellcheck="false"></textarea><small id="songCount"></small>
@@ -92,14 +103,14 @@ textarea { display:block; width:100%; border:1px solid var(--line); border-radiu
 <p class="muted">歌っている間は、曲を送ることも、一覧の曲を歌わせることも、保存・消す・戻すこともできません（「止める」を押すか、歌い終わるのを待ちます）。# から後ろ（コメント）と空行は送らず、150バイトを超える行は音符の区切りで分けて、本体へ1行ずつ送ります。形の違う曲は保存せず、読めなかった行を示します。</p>
 <h3>曲の一覧</h3><p class="muted">「歌う」は、その曲を選んで歌わせます（上の曲のデータは変わりません）。足した曲を「消す」と、本体から消えて元に戻せません。本体の曲を「消す」と、曲そのものは本体に残ったまま、「歌って」と話しかけても歌わなくなります（一覧に「消してあります」と出て、「戻す」でいつでも戻せます）。歌える曲が1曲だけのときは、その曲を消せません。</p>
 <ul id="songRows" class="song-list"></ul><p id="songListState" class="muted" role="status" aria-live="polite">本体に接続してください。</p>
-<h3>曲のデータを AI に作ってもらう</h3><p class="muted">下の文をコピーして AI（ChatGPT・Claude など）に貼り付け、「作る曲」の欄に希望を書いて送ります。返ってきた曲のデータを、上の「曲のデータ」の欄に貼り付けてください（コードブロックの囲みは、そのままで構いません）。</p>
+<h3>曲のデータを AI に作ってもらう</h3><p class="muted">下の文をコピーして AI（ChatGPT・Claude など）に貼り付け、「作る曲」（英語の声の端末では [Song to make]）の欄に希望を書いて送ります。英語の声の端末につなぐと、英語の歌詞の曲を作る文に替わります。返ってきた曲のデータを、上の「曲のデータ」の欄に貼り付けてください（コードブロックの囲みは、そのままで構いません）。</p>
 <textarea id="songPrompt" rows="14" readonly spellcheck="false" aria-label="AI に渡す、曲のデータ作成用の文">あなたは、歌うぬいぐるみ「のんきちゃん」に歌わせる曲のデータを作ります。次の決まりを守って、曲のデータだけを 1 つのコードブロックで出力してください（前後の説明は要りません）。
 
 【作る曲】（ここに希望を書く。例: 秋の夕暮れをうたう、やさしいオリジナルの短い歌）
 旋律も歌詞も、著作権の保護期間が切れたもの（作者の没後 70 年がたった童謡・唱歌・民謡など）か、あなたが新しく作ったオリジナルだけにしてください。今も著作権で守られている歌詞や旋律は使わないでください。
 
 【データの書式】1 行に 1 つずつ、次の順に書きます。
-title=曲名   15 文字以内の、声に出して読める日本語。歌う前に「曲名を歌うね。」と言います
+title=曲名   15 文字以内の、声に出して読める日本語。歌う前に「歌を歌うね。」と言い、少し間をおいて曲名を言います
 key=5   そのまま書きます
 hold=3   そのまま書きます
 bpm=100   曲の速さ（20〜400）
@@ -123,6 +134,41 @@ bpm=120
 こ:G3:1 な:E4:1 ゆ:D4:1 き:C4:1 が:G3:3 ま:G3:0.5 う:G3:0.5
 よ:G3:1 る:E4:1 の:D4:1 み:C4:1 ち:A3:3 -:R:1
 ```</textarea>
+<textarea id="songPromptEn" hidden readonly spellcheck="false" aria-hidden="true">You are writing song data for Nonki, a singing plush toy. Follow the rules below and output only the song data, in one code block (no explanation before or after).
+
+[Song to make] (write your wish here. Example: a gentle, short original song about an autumn evening)
+Use only melodies and lyrics in the public domain (traditional songs, nursery rhymes and folk songs whose authors died more than 70 years ago) or an original you write now. Do not use lyrics or melodies that are still protected by copyright.
+
+[Data format] One item per line, in this order.
+lang=en   Write it as is (an English song)
+title=Song Title   40 characters or fewer, in English letters. Before singing, Nonki says "Let's sing a song.", pauses, then says the title
+key=5   Write it as is
+hold=3   Write it as is
+bpm=100   The tempo (20 to 400)
+Then list the note lines. Separate notes with spaces and write each note as lyric:note:beats.
+- lyric: exactly one syllable per note. Use English letters and the apostrophe only. Punctuation , ; . ! ? may come only at the end of a syllable.
+  When a word has two or more syllables, put each syllable on its own note and end every syllable except the last with a hyphen: Twin-:G3:1 kle,:G3:1
+  Count syllables by the vowel sounds of standard American English (CMU Pronouncing Dictionary). Words like fire (F AY ER), hour, flower, every and heaven often have a different count than they look: split them by their vowel sounds (fi-re, flow-er) or choose another word. Nonki refuses a song where the syllables of a word and its notes do not match, and shows the line.
+  A word must not continue across a rest.
+- note: keep within G3 A3 B3 C4 D4 E4 F4 G4 A4 (write sharps and flats like F#4 or Bb3). Other pitches have not been checked.
+- beats: the length of the note. 1 is one beat, 0.5 is half a beat. Positive numbers such as 0.25, 1.5, 2 and 3.
+- rest: -:R:beats (for example -:R:1). Put a rest where the singer breathes; keep each phrase between rests to about 16 notes or fewer.
+- Everything from # to the end of the line is a comment (only a # at the start of a line or right after a space; the # in F#4 is part of the note).
+
+[Length limits]
+- The whole song must be 1536 bytes or less (comments and blank lines are not counted; a line break is 1 byte). Leave some room and aim for 1400 bytes or less.
+- Each line must be 150 bytes or less. If a line is long, break it between notes.
+
+[Example] (the first 2 lines of Twinkle Twinkle Little Star, built into Nonki; public domain)
+```
+lang=en
+title=Twinkle Twinkle Little Star
+key=5
+hold=3
+bpm=100
+Twin-:G3:1 kle,:G3:1 twin-:D4:1 kle,:D4:1 lit-:E4:1 tle:E4:1 star,:D4:1.5 -:R:0.5
+How:C4:1 I:C4:1 won-:B3:1 der:B3:1 what:A3:1 you:A3:1 are!:G3:1.5 -:R:0.5
+```</textarea>
 <p><button class="btn soft" id="songPromptCopy">この文をコピーする</button> <span id="songPromptState" class="muted" role="status" aria-live="polite"></span></p></section>
 </main><script>
 (() => {
@@ -134,6 +180,11 @@ const CTRL_VOICE_CFG_SET=0x10, CTRL_VOICE_CFG_SAVE=0x11, CTRL_VOICE_CFG_LOAD=0x1
 const CTRL_LISTEN_MODE=0x25, STATUS_LISTEN_MODE=0x9c, STATUS_VOICE_CFG_ITEM=0x90, STATUS_NAME_RESULT=0x93, NAME_OP_CONFIG_SAVE=4;
 const CTRL_SERVO_ANGLE=0x2A, STATUS_SERVO=0xA0, SERVO_MIN=20, SERVO_MAX=65, SERVO_REST=65;
 const CTRL_SERVO_BLINK=0x2B, STATUS_SERVO_BLINK=0xA1, SERVO_REPLY_TIMEOUT_MS=4000;
+const CTRL_SUBTITLE=0x35, STATUS_SUBTITLE=0xA4;   // 字幕の入切 [0x35][speech][song] / [0xA4][speech][song]（nonkiai-stackchan-dev DLS-095）。字幕を出せない本体は 0xA4 を送らないので、節は隠したまま
+const CTRL_STORY_SAY=0x37, STORY_COUNT=3;   // 物語を試しに話す [0x37][index:u8 0..2]（DLS-336）。古いファームは拒否する
+const CTRL_MIC_GAIN=0x36, STATUS_MIC_GAIN=0xA7, MIC_GAIN_LEVELS=7;   // マイクの感度 [0x36][level] / [0xA7][level]（DLS-331。段の表は firmware/main/mic_gain.h）。StackChan だけが 0xA7 を送る
+const MIC_GAIN_DB=['+0','+4.5','+8','+10.5','+14','+16.5','+18.5'];
+const STATUS_BOARD=0xA5, BOARD_UNKNOWN=0, BOARD_ATOMS3R=1, BOARD_ECHOS3R=2, BOARD_STACKCHAN=3;   // つないだ機種 [0xA5][board:u8]（DLS-280）。本体が STATUS の購読を始めたときに 1 回送る。届かない古いファームは board=null のまま
 const CTRL_SONG_CLEAR=0x2C, CTRL_SONG_ADD=0x2D, CTRL_SONG_TRY=0x2E, CTRL_SONG_STOP=0x2F, CTRL_SONG_SAVE=0x30, CTRL_SONG_LIST=0x31, CTRL_SONG_DELETE=0x32, CTRL_SONG_PLAY=0x33, CTRL_SONG_RESTORE=0x34, STATUS_SONG_RESULT=0xA2, STATUS_SONG_ITEM=0xA3;
 const SONG_OP_CLEAR=1, SONG_OP_ADD=2, SONG_OP_TRY=3, SONG_OP_STOP=4, SONG_OP_SAVE=5, SONG_OP_DELETE=6, SONG_OP_PLAY=7, SONG_OP_RESTORE=8;
 const SONG_MAX_BYTES=1536, SONG_LINE_MAX=150, SONG_MAX_ADDED=3, SONG_PRESET_COUNT=3, SONG_ID_COUNT=6, SONG_ITEM_DELETED=1, SONG_ITEM_UNREADABLE=2, SONG_REPLY_TIMEOUT_MS=5000, SONG_STOP_RETRY_MS=150, SONG_START_WINDOW_MS=3000, SONG_LIST_RETRY_MS=1500, SONG_LIST_RETRY_MAX=3;
@@ -143,11 +194,21 @@ const LISTEN_MODE_TEXT = [
 ];
 const TOY_KEYS=['toy_forward','toy_back','toy_right','toy_left'];
 const TOY_DEFAULTS=['まえにすすんで！','うしろにさがって！','みぎにまわって！','ひだりにまわって！'];
+// DLS-315: 英語の声の端末の既定（firmware/main/voice_config.cpp の kConfigDefaultsEn と同じ）
+const TOY_DEFAULTS_EN=['Go forward!','Go back!','Turn right!','Turn left!'];
+const STATUS_LANG=0xA6, LANG_UNKNOWN=0, LANG_JA=1, LANG_EN=2;   // 声の言語 [0xA6][lang:u8]（DLS-315）。届かない古いファーム・不明（0）は日本語の既定を使う
+let voiceLang=null;   // 声の言語（LANG_*）。0xA6 が届くまで null。切断で忘れる
+const toyDefaults=()=>voiceLang===LANG_EN ? TOY_DEFAULTS_EN : TOY_DEFAULTS;
 const NAMES={tap1:'1回たたく (tap1)',tap2:'2回たたく (tap2)',tap3:'3回たたく (tap3)',nod:'うなずく (nod)',rock:'寝かしつけ (rock)',spin180:'180度回転 (spin180)',tilt_lr:'首かしげ (tilt_lr)',turn_lr:'見回す (turn_lr)',calib_start:'静止待機開始 (calib_start)',calib_complete:'基準点設定成功 (calib_complete)',calib_failed:'基準点設定失敗 (calib_failed)',wakeup:'正立復帰・起床 (wakeup)',toy_forward:'おもちゃ・前進',toy_back:'おもちゃ・後退',toy_right:'おもちゃ・右',toy_left:'おもちゃ・左'};
 const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+// DLS-321: AI に渡す文は声の言語で替える（英語の声の端末には、英語の歌詞の曲を作る文）。読み込み時の 2 つの枠の中身を持っておく
+const SONG_PROMPT_JA=$('songPrompt').value, SONG_PROMPT_EN=$('songPromptEn').value;
 let device=null, ctrl=null, status=null, connectionEpoch=0, connecting=false, saving=false, sending=false, modeSending=false, listenMode=null;
 let ctrlChain=Promise.resolve(), totalItems=0, servoEnabled=null, servoSending=false, servoNote='';
 let servoBlink=null, servoBlinkSaving=false, servoBlinkRequested=null, servoBlinkTimer=null, servoBlinkNote='';
+let subtitle=null, subtitleSaving=false, subtitleRequested=null, subtitleTimer=null, subtitleNote='';   // subtitle = {speech, song}（本体から 0xA4 が届くまで null）
+let micGain=null, micGainSaving=false, micGainRequested=null, micGainTimer=null, micGainNote='';   // micGain = 段 0..6（本体から 0xA7 が届くまで null）
+let board=null;   // つないだ機種（BOARD_*）。本体から 0xA5 が届くまで null（古いファーム・未接続）。切断で忘れる
 let songBusy=false, songRun=null, songStopping=false, songStartedAt=null, songNote='', songItems=null, songListNote='', songSent=[], songButtons=[], songRecvTotal=0, songListTimer=null, songListSeq=0, songListStale=false;   // songItems: null = 未読 / 一覧の曲 [{id,flags,bytes,title}]（id 0〜2 = 本体の曲、3〜5 = 足した曲。flags は SONG_ITEM_*）。songButtons = 一覧の行のボタン [{item,play,change}]。songSent = 今送っている行 [{text,src}]（本体の行番号を貼り付けた曲の行番号へ直す）
 const songRecv=new Map();   // 一覧の受信の途中（idx → 曲）。songListSeq = 一覧がそろった回数、songListTimer = 一覧がそろわないときの頼み直しの待ち（watchSongList）、songListStale = 保存・消す・戻すの後で、新しい一覧がまだそろっていない（今の一覧は古い）
 const configs=new Map(), received=new Map(), waiters=new Map();
@@ -155,19 +216,41 @@ const connected=()=>!!ctrl && !!device?.gatt?.connected;
 const current=epoch=>epoch===connectionEpoch && connected();
 const valid=(text,max)=>!text.includes('\0') && enc.encode(text).length<=max;
 const loaded=()=>totalItems>0 && received.size===totalItems;
+// 機種で節を出し分ける（DLS-280）。0xA5 が届かない（null。古いファーム）・不明（0）の間は、今までの振る舞い（SG90 の節を出し、字幕の節は 0xA4 が届いたときだけ出す）。
+const sg90Known=()=>board===BOARD_ATOMS3R || board===BOARD_ECHOS3R;   // SG90 を付けられる機種と分かっている（StackChan への言及を外せる）
+const sg90Shown=()=>board!==BOARD_STACKCHAN;   // StackChan に SG90 の節は無い（角度は本体が受け付けず、瞬きの設定も首に効かない）
+const subtitleShown=()=>board===BOARD_STACKCHAN || (!sg90Known() && subtitle!==null);   // StackChan は 0xA4 より先でも出す（読み込み中）。AtomS3R・EchoS3R は 0xA4 が届いても出さない
+const micGainShown=()=>board===BOARD_STACKCHAN || (!sg90Known() && micGain!==null);   // 字幕の節と同じ出し分け（DLS-331）
 const servoDeg=()=>{const text=$('servoAngleInput').value, deg=Number(text); return /^\d{1,3}$/.test(text) && deg>=SERVO_MIN && deg<=SERVO_MAX ? deg : null;};
 function servoText() {
   if(!connected()) return '本体に接続してください。';
   if(servoEnabled===null) return 'サーボの設定を読み込み中…';
   if(!servoEnabled) return 'サーボが無効です。のんきちゃんの画面（index.html）で有効にしてください。';
-  return servoSending ? '送信中…' : servoNote || 'サーボは有効です。角度を選んで「この角度へ動かす」を押してください。';
+  return servoSending ? '送信中…' : servoNote || (sg90Known() ? 'サーボは有効です。角度を選んで「この角度へ動かす」を押してください。' : 'サーボは有効です。AtomS3R の SG90 なら、角度を選んで「この角度へ動かす」を押してください（StackChan では動きません）。');
 }
+const sg90Name=()=>sg90Known() ? 'SG90' : 'AtomS3R の SG90';   // 瞬きの文で動くものの名前。機種が分からない間は、動く機種を添える
 function servoBlinkText() {
   if(!connected()) return '本体に接続してください。';
   if(servoBlink===null) return '瞬きの設定を読み込み中…';
   if(servoBlinkSaving) return '保存中…';
-  return servoBlinkNote || (servoBlink ? '有効です。何もしていないとき、顔の瞬きに合わせて少し動きます。' : '無効です。何もしていないときは動きません。角度を合わせ終えたら有効に戻してください。');
+  // 瞬きの設定が有効でも、SG90 が動くのはサーボが有効（STATUS 0xA0 が有効）の間だけ（サーボが無効の間は、この設定にかかわらず何も動かない）
+  return servoBlinkNote || (servoBlink ? `有効です。${sg90Name()} は、サーボが有効の間だけ、何もしていないとき、顔の瞬きに合わせて少し動きます。` : '無効です。何もしていないときは動きません。角度を合わせ終えたら有効に戻してください。');
 }
+function subtitleText() {
+  if(!connected()) return '本体に接続してください。';
+  if(subtitle===null) return '字幕の設定を読み込み中…（届かないときは、この本体は字幕を出せません）';   // StackChan と分かっていて、0xA4 がまだ届かない間
+  if(subtitleSaving) return '保存中…';
+  const on=v=>v?'出す':'出さない';
+  return subtitleNote || `話している文: ${on(subtitle.speech)} / 歌の歌詞: ${on(subtitle.song)}`;
+}
+function micGainText() {
+  if(!connected()) return '本体に接続してください。';
+  if(micGain===null) return 'マイクの感度を読み込み中…（届かないときは、この本体は感度を変えられません）';
+  if(micGainSaving) return '保存中…';
+  return micGainNote || `今の感度: ${MIC_GAIN_DB[micGain]} dB`;
+}
+function finishMicGainWait() { clearTimeout(micGainTimer); micGainTimer=null; micGainSaving=false; micGainRequested=null; }
+function finishSubtitleWait() { clearTimeout(subtitleTimer); subtitleTimer=null; subtitleSaving=false; subtitleRequested=null; }
 function finishServoBlinkWait() { clearTimeout(servoBlinkTimer); servoBlinkTimer=null; servoBlinkSaving=false; servoBlinkRequested=null; }
 const bytesOf=text=>enc.encode(text).length;
 function songLines(text) {   // 貼り付けた曲を、本体へ 1 行ずつ送る形にする（sing32 の send_song.py と同じ）。コメントと空行は送らず、title= は 1 行のまま、長い行は音符の区切りで 150 バイト以内に分ける。src = 貼り付けた曲の行番号
@@ -233,10 +316,12 @@ function songFailure(result,op) {   // 本体の断り（reason）を画面の�
     case 8: return '歌っていません。';
     case 9: return '歌い出せませんでした（声が使えない状態です）。';
     case 10: return '歌える曲が1曲だけなので、その曲は消せません。ほかの曲を保存するか、消してある本体の曲を戻してから、消してください。';
+    case 11: return 'この曲は端末の声と言語が違うので歌えません（日本語の声は日本語の曲、英語の声は lang=en の英語の曲だけを歌います）。';
     default: return `本体が受け付けませんでした（理由 ${result.reason}）。`;
   }
 }
-function count(node,text,max) { const left=max-enc.encode(text).length; node.textContent=`残り${left}バイト${text.includes('\0')?'（使用できない文字があります）':''}`; node.className=valid(text,max)?'':'error'; }
+const COMMAND_MARKS={'トリビア':'命令の印: 豆知識を話します','はんてん':'命令の印: 相性診断を始めます'};   // 端末が文でなく命令として読む値（言語に依らず同じ、DLS-301・DLS-311）。英語の端末でも日本語のままなので、何をするかを添える（DLS-325）
+function count(node,text,max) { const left=max-enc.encode(text).length, mark=COMMAND_MARKS[text.trim()]; node.textContent=`残り${left}バイト${text.includes('\0')?'（使用できない文字があります）':''}${mark?`（${mark}）`:''}`; node.className=valid(text,max)?'':'error'; }
 function updateInputs() {
   const active=connected() && !connecting && !saving;
   $('connectButton').disabled=connected() || connecting;
@@ -247,12 +332,32 @@ function updateInputs() {
   for(const c of configs.values()) { c.input.disabled=!active; count(c.count,c.input.value,63); c.play.disabled=!active || sending || !c.input.value.trim() || !valid(c.input.value,63); }
   $('sayInput').disabled=!active; count($('sayCount'),$('sayInput').value,126);
   $('sayButton').disabled=!active || sending || !$('sayInput').value.trim() || !valid($('sayInput').value,126);
+  for(let i=0;i<STORY_COUNT;++i) $(`storyButton${i}`).disabled=!active || sending;
   const ready=active && servoEnabled===true, deg=servoDeg();
   $('servoAngleInput').disabled=!ready; $('servoAngleValue').textContent=deg===null?'—':`${deg}°`;
   $('servoMoveButton').disabled=!ready || servoSending || deg===null; $('servoRestButton').disabled=!ready || servoSending;
   const note=servoText(); if($('servoState').textContent!==note) $('servoState').textContent=note;   // 読み上げ（role=status）が、ほかの欄の入力のたびに重ならないように
   $('servoBlinkInput').checked=servoBlinkRequested!==null ? servoBlinkRequested : servoBlink===true; $('servoBlinkInput').disabled=!active || servoBlink===null || servoBlinkSaving;   // サーボが無効でも切り替えられる
   const blinkNote=servoBlinkText(); if($('servoBlinkState').textContent!==blinkNote) $('servoBlinkState').textContent=blinkNote;
+  const known=sg90Known();   // AtomS3R・EchoS3R と分かった: SG90 の節から StackChan への言及を外す。届かない・不明の間は今までの文言
+  $('servoCard').hidden=!sg90Shown();
+  $('servoTitleUnknown').hidden=known; $('servoTitleKnown').hidden=!known; $('servoIntroUnknown').hidden=known; $('servoIntroKnown').hidden=!known; $('servoBlinkUnknown').hidden=known;
+  const subShown=subtitleShown();
+  $('subtitleCard').hidden=!subShown;
+  if(subShown) {
+    const shown=subtitleRequested || subtitle;   // StackChan で 0xA4 がまだ届かない間は null（チェックは外して押せない）
+    $('subSpeechInput').checked=!!shown && shown.speech; $('subSongInput').checked=!!shown && shown.song;
+    $('subSpeechInput').disabled=$('subSongInput').disabled=!active || subtitleSaving || subtitle===null;
+    const subNote=subtitleText(); if($('subtitleState').textContent!==subNote) $('subtitleState').textContent=subNote;
+  }
+  const micShown=micGainShown();
+  $('micGainCard').hidden=!micShown;
+  if(micShown) {
+    const level=micGainRequested!==null ? micGainRequested : micGain;
+    $('micGainInput').value=level===null ? '' : String(level);
+    $('micGainInput').disabled=!active || micGainSaving || micGain===null;
+    const micNote=micGainText(); if($('micGainState').textContent!==micNote) $('micGainState').textContent=micNote;
+  }
   const prep=prepareSong($('songInput').value), songReady=active && !songBusy && !songStopping && !prep.error && prep.lines.length>0;
   $('songTryButton').disabled=!songReady; $('songSaveButton').disabled=!songReady; $('songStopButton').disabled=!active;   // 止めるは、曲を送っている間も押せる
   for(const {item,play,change} of songButtons) { const idle=active && !songBusy && !songStopping && !songListStale; play.disabled=!idle || !songSingable(item); change.disabled=!idle; }   // 歌わせる・消す・戻すは、曲を送っている間も、止めている間も押せない（歌っている間は本体が断る。画面は曲の終わりを知らない）。一覧が古い間（保存・消す・戻すの後で、新しい一覧がそろうまで）も押せない（古い行の番号に、別の曲が入っていることがある）
@@ -277,11 +382,13 @@ function resetState() {
   ++connectionEpoch; cancelWaiters(); ctrl=null; status=null; device=null; connecting=false; saving=false; sending=false; modeSending=false; listenMode=null;
   ctrlChain=Promise.resolve(); configs.clear(); received.clear(); totalItems=0; servoEnabled=null; servoSending=false; servoNote='';
   servoBlink=null; finishServoBlinkWait(); servoBlinkNote='';
+  subtitle=null; finishSubtitleWait(); subtitleNote=''; micGain=null; finishMicGainWait(); micGainNote=''; $('micGainCard').hidden=true; board=null; voiceLang=null; setSongPrompt(); $('subtitleCard').hidden=true;
   songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; clearTimeout(songListTimer); songListTimer=null; songListStale=false; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
   $('motionRows').replaceChildren(); $('toyRows').replaceChildren(); $('listenModeInput').value='';
   $('listenModeState').textContent='本体に接続してください。'; $('configState').textContent='本体に接続してください。';
-  $('sayInput').value=''; $('sayState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); $('connectionState').textContent='未接続'; updateInputs();
+  $('sayInput').value=''; $('sayState').textContent=''; $('storyState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); $('connectionState').textContent='未接続'; updateInputs();
 }
+function setSongPrompt() { $('songPrompt').value=voiceLang===LANG_EN ? SONG_PROMPT_EN : SONG_PROMPT_JA; $('songPromptState').textContent=''; }
 function disconnect() { const old=device; resetState(); if(old?.gatt?.connected) old.gatt.disconnect(); }
 function addConfig(key,text) {
   const row=document.createElement('tr'), label=document.createElement('td'), field=document.createElement('td'), action=document.createElement('td');
@@ -316,7 +423,24 @@ function onStatus(event) {
   } else if(op===STATUS_SERVO_BLINK && view.byteLength===2 && view.getUint8(1)<2) {
     const blink=view.getUint8(1)!==0, requested=servoBlinkRequested;   // 本体は変更後に必ず返す（保存に失敗したときも元の値）。送った値と違えば受け付けなかった
     if(requested===null && blink!==servoBlink) servoBlinkNote=''; servoBlink=blink; finishServoBlinkWait();
-    if(requested!==null) servoBlinkNote=requested===blink ? `本体に保存しました。${blink?'有効です。顔の瞬きに合わせて動きます。':'無効です。瞬きがあっても動きません。'}` : '本体が受け付けませんでした。もう一度試してください。';
+    if(requested!==null) servoBlinkNote=requested===blink ? `本体に保存しました。${blink?`有効です。${sg90Name()} は、サーボが有効の間だけ、顔の瞬きに合わせて動きます。`:'無効です。瞬きがあっても動きません。'}` : '本体が受け付けませんでした。もう一度試してください。';
+    updateInputs();
+  } else if(op===STATUS_LANG && view.byteLength===2 && view.getUint8(1)<=LANG_EN) {
+    voiceLang=view.getUint8(1); setSongPrompt(); updateInputs();
+    globalThis.nkI18n?.followDevice(voiceLang===LANG_EN);   // 画面の言語をボタンで選んでいなければ、英語の声の端末で画面も英語にする（DLS-324）
+  } else if(op===STATUS_BOARD && view.byteLength===2 && view.getUint8(1)<=BOARD_STACKCHAN) {
+    board=view.getUint8(1); updateInputs();   // つないだ機種。節の出し分けと文言は updateInputs が決める（長さ違い・範囲外は無視して、今までの振る舞いのまま）
+  } else if(op===STATUS_SUBTITLE && view.byteLength===3 && view.getUint8(1)<2 && view.getUint8(2)<2) {
+    const got={speech:view.getUint8(1)!==0, song:view.getUint8(2)!==0}, requested=subtitleRequested;   // 本体は変更後に必ず返す（保存に失敗したときも元の値）
+    if(requested===null && (subtitle===null || got.speech!==subtitle.speech || got.song!==subtitle.song)) subtitleNote='';
+    subtitle=got; finishSubtitleWait();
+    if(requested!==null) subtitleNote=requested.speech===got.speech && requested.song===got.song ? '本体に保存しました。' : '本体が受け付けませんでした。もう一度試してください。';
+    updateInputs();
+  } else if(op===STATUS_MIC_GAIN && view.byteLength===2 && view.getUint8(1)<MIC_GAIN_LEVELS) {
+    const got=view.getUint8(1), requested=micGainRequested;   // 本体は変更後に必ず返す（保存に失敗したときも元の値）
+    if(requested===null && micGain!==got) micGainNote='';
+    micGain=got; finishMicGainWait();
+    if(requested!==null) micGainNote=requested===got ? `本体に保存しました（${MIC_GAIN_DB[got]} dB）。次に聞き取りを始めたときから効きます。` : '本体が受け付けませんでした。もう一度試してください。';
     updateInputs();
   } else if(op===STATUS_SONG_RESULT && view.byteLength>=9) {
     const operation=view.getUint8(1), reason=view.getUint8(3), tail=new Uint8Array(view.buffer,view.byteOffset+8,view.byteLength-8), end=tail.indexOf(0), key=`song:${operation}`, waiter=waiters.get(key);
@@ -403,20 +527,43 @@ async function sayText(text=$('sayInput').value) {
   catch(error) { if(current(epoch)) $('sayState').textContent=`送信できませんでした: ${error.message}`; }
   finally { if(epoch===connectionEpoch) { sending=false; updateInputs(); } }
 }
+async function sayStory(index) {   // DLS-336: 本体が自分の声の言語で物語を話す（文は本体が持つ。画面は番号だけを送る）
+  if(!connected() || connecting || saving || sending) return;
+  const epoch=connectionEpoch; sending=true; updateInputs();
+  try { await writeCtrl(new Uint8Array([CTRL_STORY_SAY,index]),epoch); if(current(epoch)) $('storyState').textContent='物語を話すよう送りました。'; }
+  catch(error) { if(current(epoch)) $('storyState').textContent=`送れませんでした。話している最中か、本体のファームが物語に対応していないかもしれません（話し終わってから押すか、新しいファームを書き込んでください）: ${error.message}`; }
+  finally { if(epoch===connectionEpoch) { sending=false; updateInputs(); } }
+}
 async function moveServo(deg=servoDeg()) {
-  if(!connected() || connecting || saving || servoSending || servoEnabled!==true || !Number.isInteger(deg) || deg<SERVO_MIN || deg>SERVO_MAX) return;
+  if(!connected() || connecting || saving || servoSending || servoEnabled!==true || !sg90Shown() || !Number.isInteger(deg) || deg<SERVO_MIN || deg>SERVO_MAX) return;   // 出していない節（StackChan）からは送らない
   const epoch=connectionEpoch; servoSending=true; servoNote=''; updateInputs();
-  try { await writeCtrl(new Uint8Array([CTRL_SERVO_ANGLE,deg]),epoch); if(current(epoch)) servoNote=`${deg}° へ動かしました（話している間は往復が続きます）。`; }
+  try { await writeCtrl(new Uint8Array([CTRL_SERVO_ANGLE,deg]),epoch); if(current(epoch)) servoNote=`${deg}° を送りました。`; }   // 送ったことだけを言う（本体が受け付けて動いたかは、書き込みに返事が無いので画面には分からない）
   catch(error) { if(current(epoch)) servoNote=`送信できませんでした: ${error.message}`; }
   finally { if(epoch===connectionEpoch) { servoSending=false; updateInputs(); } }
 }
 async function setServoBlink(enabled) {
-  if(!connected() || connecting || saving || servoBlinkSaving || servoBlink===null || typeof enabled!=='boolean') { updateInputs(); return; }
+  if(!connected() || connecting || saving || servoBlinkSaving || servoBlink===null || !sg90Shown() || typeof enabled!=='boolean') { updateInputs(); return; }
   const epoch=connectionEpoch; servoBlinkSaving=true; servoBlinkRequested=enabled; servoBlinkNote=''; updateInputs();
   try { await writeCtrl(new Uint8Array([CTRL_SERVO_BLINK,enabled?1:0]),epoch); }
   catch(error) { if(epoch!==connectionEpoch) return; finishServoBlinkWait(); servoBlinkNote=`保存できませんでした: ${error.message}`; updateInputs(); return; }
   if(epoch!==connectionEpoch || !servoBlinkSaving) return;   // 返事（STATUS 0xA1）が先に届いて片付いた、または切断・つなぎ直し
   servoBlinkTimer=setTimeout(()=>{ if(!servoBlinkSaving || epoch!==connectionEpoch) return; finishServoBlinkWait(); servoBlinkNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
+}
+async function setSubtitle(next) {
+  if(!connected() || connecting || saving || subtitleSaving || subtitle===null || !subtitleShown()) { updateInputs(); return; }
+  const epoch=connectionEpoch; subtitleSaving=true; subtitleRequested=next; subtitleNote=''; updateInputs();
+  try { await writeCtrl(new Uint8Array([CTRL_SUBTITLE,next.speech?1:0,next.song?1:0]),epoch); }
+  catch(error) { if(epoch!==connectionEpoch) return; finishSubtitleWait(); subtitleNote=`保存できませんでした: ${error.message}`; updateInputs(); return; }
+  if(epoch!==connectionEpoch || !subtitleSaving) return;   // 返事（STATUS 0xA4）が先に届いて片付いた、または切断・つなぎ直し
+  subtitleTimer=setTimeout(()=>{ if(!subtitleSaving || epoch!==connectionEpoch) return; finishSubtitleWait(); subtitleNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
+}
+async function setMicGain(level) {
+  if(!connected() || connecting || saving || micGainSaving || micGain===null || !micGainShown() || !Number.isInteger(level) || level<0 || level>=MIC_GAIN_LEVELS) { updateInputs(); return; }
+  const epoch=connectionEpoch; micGainSaving=true; micGainRequested=level; micGainNote=''; updateInputs();
+  try { await writeCtrl(new Uint8Array([CTRL_MIC_GAIN,level]),epoch); }
+  catch(error) { if(epoch!==connectionEpoch) return; finishMicGainWait(); micGainNote=`保存できませんでした: ${error.message}`; updateInputs(); return; }
+  if(epoch!==connectionEpoch || !micGainSaving) return;   // 返事（STATUS 0xA7）が先に届いて片付いた、または切断・つなぎ直し
+  micGainTimer=setTimeout(()=>{ if(!micGainSaving || epoch!==connectionEpoch) return; finishMicGainWait(); micGainNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
 }
 function watchSongList(epoch,attempt,seen) {   // 一覧は 1 件でも通知が落ちるとそろわない。SONG_LIST_RETRY_MS たっても（songListSeq が seen から進まず）そろわなければ頼み直す（最大 SONG_LIST_RETRY_MAX 回。切断・つなぎ直し（epoch）では止める）。頼み直しても届かなければ、諦めの文を出す
   clearTimeout(songListTimer);
@@ -565,13 +712,17 @@ $('connectButton').addEventListener('click',connect); $('disconnectButton').addE
 $('listenModeInput').addEventListener('change',e=>setListenMode(Number(e.target.value)));
 $('saveButton').addEventListener('click',saveConfigs); $('sayInput').addEventListener('input',updateInputs);
 $('sayButton').addEventListener('click',()=>sayText());
+for(let i=0;i<STORY_COUNT;++i) $(`storyButton${i}`).addEventListener('click',()=>sayStory(i));
 $('servoAngleInput').addEventListener('input',updateInputs); $('servoMoveButton').addEventListener('click',()=>moveServo());
 $('servoRestButton').addEventListener('click',()=>{$('servoAngleInput').value=String(SERVO_REST); updateInputs(); moveServo(SERVO_REST);});
 $('servoBlinkInput').addEventListener('change',e=>setServoBlink(e.target.checked));
+$('subSpeechInput').addEventListener('change',e=>setSubtitle({speech:e.target.checked, song:subtitle?subtitle.song:true}));
+$('subSongInput').addEventListener('change',e=>setSubtitle({speech:subtitle?subtitle.speech:true, song:e.target.checked}));
+$('micGainInput').addEventListener('change',e=>{ if(e.target.value!=='') setMicGain(Number(e.target.value)); });
 $('songInput').addEventListener('input',()=>{ if(!songBusy) songNote=''; updateInputs(); });
 $('songTryButton').addEventListener('click',()=>runSong('try')); $('songSaveButton').addEventListener('click',()=>runSong('save')); $('songStopButton').addEventListener('click',stopSong);
 $('songPromptCopy').addEventListener('click',copyPrompt);
-$('resetToyButton').addEventListener('click',()=>{TOY_KEYS.forEach((key,i)=>{const c=configs.get(key);if(c)c.input.value=TOY_DEFAULTS[i];});updateInputs();});
+$('resetToyButton').addEventListener('click',()=>{TOY_KEYS.forEach((key,i)=>{const c=configs.get(key);if(c)c.input.value=toyDefaults()[i];});updateInputs();});
 resetState();
 })();
 </script></body></html>

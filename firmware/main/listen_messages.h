@@ -18,10 +18,11 @@ inline uint8_t nk_listen_step_volume(uint8_t current, bool up)
                                : stepped > kListenVolumeMax ? kListenVolumeMax : stepped);
 }
 
-inline bool nk_listen_build_volume_reply(uint8_t volume, char *out, size_t size)
+// DLS-311: en = 英語の声の端末（nk_tts_lang_en）。英語の文は数字のまま渡す（英語の前処理が数を読む、DLS-301）
+inline bool nk_listen_build_volume_reply(uint8_t volume, char *out, size_t size, bool en = false)
 {
     if (!out || size == 0) return false;
-    const int written = snprintf(out, size, "音量は%uです", static_cast<unsigned>(volume));
+    const int written = snprintf(out, size, en ? "The volume is %u." : "音量は%uです", static_cast<unsigned>(volume));
     return written >= 0 && static_cast<size_t>(written) < size;
 }
 
@@ -57,6 +58,82 @@ inline constexpr char kListenTomorrowUnknown[] = "あしたの天気はまだわ
 // NK_SPEECH_TEXT_MAX_BYTES + 1）の上限に合わせる。超えないことは voice_listen.cpp の static_assert が確かめる。
 inline constexpr size_t kListenReplyBytes = 384;
 
+// DLS-311: 英語の声の端末の返事（並びと数は日本語の表と同じ）。起動語と命令の語は日本語のまま（DLS-301）。
+// 語は端末の英語の辞書（cmudict）にある語だけ（DLS-305#a2。tools/test_english_phrases.py が確かめる）
+inline constexpr const char *kListenFixedRepliesEn[] = {
+    "Moving forward.", "Backing up.", "Turning right.", "Turning left.",
+    "I'm doing great!", "Thank you, I'm so happy.",
+};
+static_assert(sizeof(kListenFixedRepliesEn) == sizeof(kListenFixedReplies));
+inline constexpr char kListenRetryEn[] = "Can you say that again?";
+inline constexpr char kListenUnknownEn[] = "I don't know.";
+inline constexpr char kListenWeatherUnknownEn[] = "I don't know the weather yet. Sorry.";
+inline constexpr char kListenTimeUnknownEn[] = "I don't know the time yet. Sorry.";
+inline constexpr char kListenTomorrowUnknownEn[] = "I don't know tomorrow's weather yet. Sorry.";
+inline const char *nk_listen_retry(bool en) { return en ? kListenRetryEn : kListenRetry; }
+// DLS-314: 「歌って」で、声の言語の曲が 1 曲も無いとき（ほかの言語の曲は歌わない）
+inline constexpr char kListenNoSongJa[] = "日本語の歌は、まだ歌えないよ。";
+inline constexpr char kListenNoSongEn[] = "Sorry, I don't know any English songs yet.";
+inline const char *nk_listen_no_song(bool en) { return en ? kListenNoSongEn : kListenNoSongJa; }
+// 物語（intent 20、ぬいぐるみの集合）の返事。本番の物語ができるまでのダミーで、昔話を短くしたもの（利用者の依頼 2026-12-11）。
+// 日本語・英語とも同じ数を並べ、直前と違う 1 話を選ぶ（nk_listen_choose_story_index、DLS-335）。
+// 返事の入れ物（kListenReplyBytes 384 B）に収め、声の合成の 1 区間（259 ids）を超えないよう「。」で区間に分ける（読みは tools/test_listen_pronunciation.py）。
+inline constexpr unsigned kListenStoryCount = 3;
+inline constexpr const char *kListenStories[kListenStoryCount] = {
+    // 3 びきのこぶた
+    "###SNむかしむかし、さんびきのこぶたが、おうちをたてました。"
+    "わらのおうちと、木のおうちは、おおかみに、ふうっとふきとばされました。"
+    "でも、レンガのおうちは、びくともしません。"
+    "おおかみは、にげていきました。"
+    "おしまい。",
+    // うさぎとかめ
+    "###SNむかしむかし、うさぎとかめが、かけっこをしました。"
+    "うさぎは、とちゅうで、ひるねをしてしまいました。"
+    "かめは、やすまずに、こつこつとあるきました。"
+    "さきにゴールしたのは、かめでした。"
+    "おしまい。",
+    // きたかぜとたいよう
+    "###SNきたかぜとたいようが、たびびとのコートをぬがせる、きょうそうをしました。"
+    "きたかぜがつよくふくと、たびびとは、コートをしっかりおさえました。"
+    "たいようがぽかぽかてらすと、たびびとは、コートをぬぎました。"
+    "おしまい。",
+};
+inline constexpr const char *kListenStoriesEn[kListenStoryCount] = {
+    "###SNOnce upon a time, three little pigs built their houses. The wolf blew down the straw house and the wooden house. "
+    "But the brick house did not move at all. The wolf ran away, and the pigs lived happily together. The end.",
+    "###SNOnce upon a time, a hare and a tortoise ran a race. The hare was so fast that he took a nap on the way. "
+    "The tortoise kept walking, slowly and steadily. When the hare woke up, the tortoise had already won. The end.",
+    "###SNThe north wind and the sun had a contest. Who could make a traveler take off his coat? "
+    "The wind blew hard, but the traveler held his coat tightly. Then the sun shone warmly, and the traveler took off his coat. The end.",
+};
+// DLS-338: 物語の前置き。「お話を始めるね」→ 間 → 題名 → 本文（voice_player_tell_story）。題名は歌の前置きと同じ首の動きで話す。
+inline constexpr char kListenStoryIntro[] = "お話を始めるね。";
+inline constexpr char kListenStoryIntroEn[] = "Let's start a story.";
+inline constexpr const char *kListenStoryTitles[kListenStoryCount] = {"さんびきのこぶた。", "うさぎとかめ。", "きたかぜとたいよう。"};
+inline constexpr const char *kListenStoryTitlesEn[kListenStoryCount] = {
+    "The Three Little Pigs.", "The Tortoise and the Hare.", "The North Wind and the Sun."};
+struct nk_listen_story_parts_t { const char *intro, *title, *body; };
+// index が範囲外なら false（parts は変えない）
+inline bool nk_listen_story_parts(unsigned index, bool en, nk_listen_story_parts_t *parts)
+{
+    if (index >= kListenStoryCount || !parts) return false;
+    parts->intro = en ? kListenStoryIntroEn : kListenStoryIntro;
+    parts->title = (en ? kListenStoryTitlesEn : kListenStoryTitles)[index];
+    parts->body = (en ? kListenStoriesEn : kListenStories)[index];
+    return true;
+}
+inline constexpr bool nk_listen_stories_fit()
+{
+    for (unsigned i = 0; i < kListenStoryCount; ++i) {
+        size_t ja = 0, en = 0;
+        while (kListenStories[i][ja]) ++ja;
+        while (kListenStoriesEn[i][en]) ++en;
+        if (ja + 1 > kListenReplyBytes || en + 1 > kListenReplyBytes) return false;
+    }
+    return true;
+}
+static_assert(nk_listen_stories_fit(), "story fits the reply buffer");
+
 inline constexpr const char *kListenGreetingReplies[2][10] = {
     {"おはよう！今日もよろしくね", "おはよう、よく眠れた？", "おはよう！いい朝だね",
      "おはよう、今日はなにして遊ぶ？", "おはよう！会えてうれしいな", "ふわあ、おはよう",
@@ -68,6 +145,33 @@ inline constexpr const char *kListenGreetingReplies[2][10] = {
      "また明日ね、おやすみ", "おやすみ、そばにいるからね", "今日もありがとう、おやすみ"},
 };
 
+inline constexpr const char *kListenGreetingRepliesEn[2][10] = {
+    {"Good morning! Let's have a good day.", "Good morning. Did you sleep well?", "Good morning! What a nice morning.",
+     "Good morning. What shall we play today?", "Good morning! I'm so happy to see you.", "Yawn, good morning.",
+     "Good morning. Let's do our best today.", "Good morning! I'm full of energy.",
+     "Good morning. Did you wash your face?", "Good morning! We're together again today."},
+    {"Good night. See you tomorrow.", "Good night. Sweet dreams.", "Good night. Today was fun.",
+     "Yawn, I'm getting sleepy too.", "Good night. Sleep tight.",
+     "Good night. Stay warm.", "Good night. Let's play tomorrow.",
+     "See you tomorrow. Good night.", "Good night. I'm right here.", "Thank you for today. Good night."},
+};
+inline constexpr const char *kListenConversationRepliesEn[5][10] = {
+    {"Okay, got it.", "Sure thing.", "Yes, let's do that.", "Okay, leave it to me.", "Got it, thank you.",
+     "Uh huh, sure.", "Yes, I'm listening.", "Yes, that's nice.", "Right, let's do that.", "Got it. I'm happy."},
+    {"I see, got it.", "Oh, that's too bad.", "Okay, maybe next time.", "It's okay, don't worry.", "Oh really? Got it.",
+     "That's fine, never mind.", "I see. Take it easy.", "Okay, so that's not it.", "Got it, let's try something else.", "I see, I see. Okay."},
+    {"I'm fine. How about you?", "I'm great, because I got to see you.", "I'm full of energy. What shall we play?",
+     "Yes, I'm fine. Have you been well?", "I'm great today, all thanks to you.", "Seeing you made me feel great. Thank you.",
+     "I'm fine. Thanks for asking. I'm happy.", "I'm a little sleepy, but your voice cheered me up.",
+     "I'm fine. I want to play a lot with you.", "I'm great today. Thank you for being here."},
+    {"Thank you. That makes me so happy.", "Heh heh, you're making me blush.", "Really? I'm so happy. I'll try even harder.",
+     "Thank you. I'll do my best for you.", "Yay, you praised me. What a good day.", "Your praise makes me the happiest. Thank you.",
+     "Heh heh, thank you. Say it one more time.", "I'm so glad you said that. I'll always remember it.",
+     "Thank you. You're wonderful too.", "I'm so happy, I feel warm all over."},
+    {"You're welcome!", "You're welcome. I'm happy.", "Thank you too.", "Heh heh, you're welcome.", "I'm glad I could help.",
+     "You're welcome! Ask me anything again.", "I'm happy. Call me any time.", "Thank you too, as always.",
+     "You're welcome. It made me smile.", "I'm so happy you said thank you."},
+};
 inline constexpr const char *kListenConversationReplies[5][10] = {
     {"うん、わかったよ", "はーい、了解", "うん、そうしよう", "オッケー、まかせてね", "わかった、ありがとう", "うんうん、いいよ", "はい、ちゃんときいてるよ", "うん、いいね", "そうだね、そうしよう", "わかったよ、うれしいな"},
     {"そっか、わかったよ", "そっか、ざんねん", "わかった、またこんどね", "うん、だいじょうぶだよ", "そうなんだ、わかったよ", "いいよ、気にしないでね", "そっか、むりしないでね", "うん、ちがうんだね", "わかった、ほかのにしよう", "そっかそっか、了解だよ"},
@@ -87,6 +191,17 @@ inline constexpr const char *kListenIrRequestReplies[4][5] = {
      "こんどはひだりにまわってね", "くるっとひだりだよ"},
 };
 inline constexpr uint8_t kListenIrRequestCounts[4] = {5, 5, 4, 4};
+// [0] はおもちゃの指示の設定の既定の文（voice_config.cpp の kConfigDefaultsEn）と同じ。設定がこれのときだけ表から選ぶ
+inline constexpr const char *kListenIrRequestRepliesEn[4][5] = {
+    {"Go forward!", "Go straight ahead!", "Forward, go!", "Hey, can you go forward?", "Let's go forward together!"},
+    {"Go back!", "Back up a little.", "Back up!", "Can you go back?", "Look out, back up!"},
+    {"Turn right!", "Spin to the right.", "Now turn right.", "Spin right!"},
+    {"Turn left!", "Spin to the left.", "Now turn left.", "Spin left!"},
+};
+inline const char *nk_listen_ir_request(uint8_t direction, int index, bool en)
+{
+    return (en ? kListenIrRequestRepliesEn : kListenIrRequestReplies)[direction][index];
+}
 
 // The caller owns the previous index and supplies one uniform 32-bit draw.
 // -1 means either invalid input or a rejected draw; draw again only for valid
@@ -106,6 +221,11 @@ inline int nk_listen_choose_index(unsigned count, uint32_t random, int previous)
 inline int nk_listen_choose_ir_request_index(uint8_t direction, uint32_t random, int previous)
 {
     return direction < 4 ? nk_listen_choose_index(kListenIrRequestCounts[direction], random, previous) : -1;
+}
+
+inline int nk_listen_choose_story_index(uint32_t random, int previous)
+{
+    return nk_listen_choose_index(kListenStoryCount, random, previous);
 }
 
 inline int nk_listen_choose_greeting_index(uint8_t intent, uint32_t random, int previous)
@@ -157,7 +277,36 @@ inline int nk_listen_temperature_kana(int8_t value, char *out, size_t size)
 // DLS-226: 文頭は「今日の、<場所>の天気は」（読点で場所を聞き取りやすくする。もとは「きょうの<場所>の天気は」）。漢字の 今日 も本番の辞書で
 // きょう（ky o o）と読まれる。読点（pau）と、場所の頭のアクセント記号の分だけ今日の区間の ids が +1〜+5 増える（明日が分かる形で測った最長は 247 → 252 ids、259 以内）。
 // 戻り値は snprintf と同じ。weather は nullptr でもよい（未設定と同じ）。
-inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *out, size_t size)
+// DLS-311: 英語の天気の文。気温は数字のまま（-3 は minus three）。場所は英字（A-Z a-z・空白・- '）だけのときに入れ、
+// かな（日本語の端末向けに WebUI が送る読み）なら場所を言わない（英語の前処理はかなを読み飛ばす）。天気と気温、今日と明日を「.」で別の区間に分ける
+inline bool nk_listen_place_is_english(const char *place)
+{
+    bool letter = false;
+    for (const char *c = place; *c; ++c) {
+        const bool alpha = (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z');
+        if (!alpha && *c != ' ' && *c != '-' && *c != '\'') return false;
+        letter |= alpha;
+    }
+    return letter;
+}
+inline const char *nk_listen_degrees(int8_t value) { return value == 1 || value == -1 ? "degree" : "degrees"; }
+inline int nk_listen_format_weather_en(const nk_weather_forecast_t &forecast, bool tomorrow_known, char *out, size_t size)
+{
+    const nk_weather_t &today = forecast.today, &tomorrow = forecast.tomorrow;
+    const bool place = nk_listen_place_is_english(forecast.place);
+    // 1 文を短く保つ（声の合成は 1 区間 259 ids まで。天気と気温を 1 文にすると、雷雨とひょう・-128 度で 259 を超えた）
+    int written = snprintf(out, size, "Today's weather%s%s is %s. The high is %d %s, and the low is %d %s.",
+                           place ? " in " : "", place ? forecast.place : "", nk_weather_code_name_en(today.code),
+                           today.tmax, nk_listen_degrees(today.tmax), today.tmin, nk_listen_degrees(today.tmin));
+    if (written < 0 || static_cast<size_t>(written) >= size) return written;
+    const int rest = tomorrow_known
+        ? snprintf(out + written, size - written, " Tomorrow will be %s. The high is %d %s, and the low is %d %s.",
+                   nk_weather_code_name_en(tomorrow.code), tomorrow.tmax, nk_listen_degrees(tomorrow.tmax),
+                   tomorrow.tmin, nk_listen_degrees(tomorrow.tmin))
+        : snprintf(out + written, size - written, " %s", kListenTomorrowUnknownEn);
+    return rest < 0 ? rest : written + rest;
+}
+inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *out, size_t size, bool en = false)
 {
     const auto usable = [](bool known, const nk_weather_t &day) {
         return known && nk_weather_code_name(day.code) != nullptr;
@@ -165,8 +314,9 @@ inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *
     if (!weather || !usable(weather->today_known, weather->forecast.today)
         || weather->forecast.place[0] == '\0'
         || memchr(weather->forecast.place, '\0', sizeof(weather->forecast.place)) == nullptr)
-        return snprintf(out, size, "%s", kListenWeatherUnknown);
+        return snprintf(out, size, "%s", en ? kListenWeatherUnknownEn : kListenWeatherUnknown);
     const nk_weather_forecast_t &forecast = weather->forecast;
+    if (en) return nk_listen_format_weather_en(forecast, usable(weather->tomorrow_known, forecast.tomorrow), out, size);
     char today_max[48], today_min[48];
     nk_listen_temperature_kana(forecast.today.tmax, today_max, sizeof(today_max));
     nk_listen_temperature_kana(forecast.today.tmin, today_min, sizeof(today_min));
@@ -188,16 +338,23 @@ inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *
 // DLS-222: weather is the snapshot from nk_weather_get_current (nullptr = nothing known).
 inline bool nk_listen_build_reply(uint8_t intent, int64_t local_ms,
                                   const nk_weather_snapshot_t *weather, const char *greeting,
-                                  char *out, size_t size, int greeting_index = 0)
+                                  char *out, size_t size, int greeting_index = 0, bool en = false)
 {
     if (!out || size == 0) return false;
     int written;
     if (intent <= 3) {
-        written = snprintf(out, size, "%s", kListenFixedReplies[intent]);
+        written = snprintf(out, size, "%s", (en ? kListenFixedRepliesEn : kListenFixedReplies)[intent]);
     } else if (intent == 4) {
-        written = snprintf(out, size, "%s", greeting && *greeting ? greeting : kListenUnknown);
+        written = snprintf(out, size, "%s", greeting && *greeting ? greeting : en ? kListenUnknownEn : kListenUnknown);
     } else if (intent == 5) {
-        written = nk_listen_format_weather(weather, out, size);
+        written = nk_listen_format_weather(weather, out, size, en);
+    } else if (intent == 6 && local_ms >= 0 && en) {
+        // DLS-311: 12 時間の h:mm と時間帯（英語の前処理が 3:05 を three oh five、3:00 を three o'clock と読む）
+        const unsigned minutes = static_cast<unsigned>((local_ms / 60000) % 1440);
+        const unsigned hour = minutes / 60;
+        const char *period = hour >= 5 && hour < 12 ? "in the morning" : hour >= 12 && hour < 17 ? "in the afternoon"
+                           : hour >= 17 && hour < 21 ? "in the evening" : "at night";
+        written = snprintf(out, size, "It's %u:%02u %s.", hour % 12 == 0 ? 12u : hour % 12, minutes % 60, period);
     } else if (intent == 6 && local_ms >= 0) {
         const unsigned minutes = static_cast<unsigned>((local_ms / 60000) % 1440);
         const unsigned minute = minutes % 60;
@@ -207,20 +364,28 @@ inline bool nk_listen_build_reply(uint8_t intent, int64_t local_ms,
         written = snprintf(out, size, "いまは、%s、%s%sだよ",
                            kListenHourKana[minutes / 60], prefix, suffix);
     } else if (intent == 6) {
-        written = snprintf(out, size, "%s", kListenTimeUnknown);
+        written = snprintf(out, size, "%s", en ? kListenTimeUnknownEn : kListenTimeUnknown);
     } else if (nk_listen_conversation_row(intent) >= 0) {
         if (greeting_index < 0 || greeting_index >= 10) return false;
-        written = snprintf(out, size, "%s", kListenConversationReplies[nk_listen_conversation_row(intent)][greeting_index]);
+        written = snprintf(out, size, "%s", (en ? kListenConversationRepliesEn : kListenConversationReplies)
+                                                [nk_listen_conversation_row(intent)][greeting_index]);
     } else if (intent == NK_LISTEN_MORNING || intent == NK_LISTEN_NIGHT) {
         if (greeting_index < 0 || greeting_index >= 10) return false;
-        written = snprintf(out, size, "%s", kListenGreetingReplies[intent - NK_LISTEN_MORNING][greeting_index]);
+        written = snprintf(out, size, "%s", (en ? kListenGreetingRepliesEn : kListenGreetingReplies)
+                                                [intent - NK_LISTEN_MORNING][greeting_index]);
+    } else if (intent == NK_LISTEN_STORY) {
+        if (greeting_index < 0 || greeting_index >= static_cast<int>(kListenStoryCount)) return false;
+        written = snprintf(out, size, "%s", (en ? kListenStoriesEn : kListenStories)[greeting_index]);
     } else if (intent >= NK_LISTEN_YES && intent < NK_LISTEN_COUNT) {
         constexpr const char *replies[] = {"うん、わかったよ", "そっか、わかったよ", "", "",
-                                          "上だね", "下だね", "とまるよ", "はじめよう！", "", ""};
+                                          "上だね", "下だね", "とまるよ", "はじめよう！", "", "", ""};
+        constexpr const char *replies_en[] = {"Okay, got it.", "I see, got it.", "", "",
+                                             "Up it is.", "Down it is.", "Stopping.", "Let's start!", "", "", ""};
         static_assert(sizeof(replies) / sizeof(replies[0]) == NK_LISTEN_COUNT - NK_LISTEN_YES);
-        written = snprintf(out, size, "%s", replies[intent - NK_LISTEN_YES]);
+        static_assert(sizeof(replies_en) == sizeof(replies));
+        written = snprintf(out, size, "%s", (en ? replies_en : replies)[intent - NK_LISTEN_YES]);
     } else {
-        written = snprintf(out, size, "%s", kListenRetry);
+        written = snprintf(out, size, "%s", nk_listen_retry(en));
     }
     return written >= 0 && static_cast<size_t>(written) < size;
 }

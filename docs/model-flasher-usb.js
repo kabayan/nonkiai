@@ -9,7 +9,9 @@ let loader = null, transport = null, device = null, busy = false, checked = fals
 let runs = [], runsBuilder = '', fullImage = null, wakeList = [];
 let staticSite = false;   // 公開サイト（GitHub Pages）の静的なファイルで開いている（/api/config.json の static）。model-builder は使えず、builder・取り直しの指定は効かない
 const selected = {};
-const migrationItems = {};   // 「上書きする」で選んだ一式（区画表・アプリ・ユーザー辞書）の項目。手で選び直すと別の object になるので、そちらは外さない
+const migrationItems = {};
+// 5 段の案内（DLS-299・DLS-328）の状態。board = つないだ端末の機種（2 族: atoms3r / stackchan。null = 決まらない）、lang = 2 段目で選んだ言語、loading = 一覧の取得中
+const wz = {board:null, lang:null, loading:false};   // 「上書きする」で選んだ一式（区画表・アプリ・ユーザー辞書）の項目。手で選び直すと別の object になるので、そちらは外さない
 const size = n => `${Number(n).toLocaleString('ja-JP')} B`;
 const supported = Boolean(navigator.serial && window.isSecureContext);
 let moduleError = null;
@@ -24,6 +26,17 @@ const esptoolReady = supported ? import('https://unpkg.com/esptool-js@0.5.5/bund
 const log = text => { $('log').textContent += text + '\n'; };
 // アプリの起動語の量子化の表の目印（NKSTT32L。S.readAppLayout の戻り値）の表示。起動語は、書き込みの後に端末に載るアプリの目印が、書く起動語の layout_id と同じときだけ書ける。
 const layoutText = mark => mark.count === 1 ? C.hex32(mark.layoutId) : mark.count === 0 ? 'なし（目印が入る前のアプリ）' : `${mark.count} 個（${mark.ids.map(C.hex32).join('、')}）で、値を決められません`;
+// アプリの機種の目印（NKBOARD1。S.readAppBoard の戻り値）の表示（DLS-280）。書くアプリが端末の機種に合うかは、書く前に S.check・S.run・S.runFull が確かめる
+// （端末の機種は、端末のフラッシュの大きさで決める。書くアプリに目印が無い・不正なら、書かずに断る）。device = 端末に残っているアプリの表示か（true）、書くアプリの表示か（false）。
+const boardText = (mark, device) => mark.invalid ? `不正（${mark.count} 個ある、または形が違います）${device ? '' : '。このアプリは書けません'}`
+  : mark.kind ?? (device ? 'なし（目印が入る前のアプリ、または空。端末の機種は、フラッシュの大きさで決めます）'
+    : 'なし（このアプリは書けません。どの機種向けか確かめられないので、新しいビルドか、作り直した一式を選んでください）');
+// 端末のフラッシュの大きさ（S.readFlashSize の戻り値 {kb, problem}）の表示。端末の機種は、この大きさで決める（S.BOARD_FLASH_KB。8 MB = atoms3r、16 MB = stackchan）。
+const flashText = flash => {
+  if (!flash?.kb) return `読めません（${flash?.problem ?? '不明'}）。端末のアプリの目印があれば、それで機種を見ます`;
+  const text = flash.kb >= 1024 ? `${flash.kb / 1024} MB` : `${flash.kb} KB`, kinds = S.boardKindsOfSize(flash.kb);
+  return kinds.length ? `${text}（機種 ${kinds.join('・')} の大きさ）` : `${text}（この画面が知っている機種の大きさではありません。端末のアプリの目印があれば、それで機種を見ます）`;
+};
 // アプリが読める起動語の重みの形式の目印（NKSTT32WKH3。S.readAppWakeFormats の戻り値）の表示。この画面が書く起動語は WKH3 だけなので、WKH3 を読める目印が無いアプリには起動語を書けない
 // （前のアプリは NKSTT32L を同じ値で持つが、WKH2 までしか読めない）。
 const formatText = formats => formats.length ? formats.join('・') : 'なし（WKH2 までしか読めない前のアプリ、または目印が入る前のアプリ）';
@@ -36,6 +49,15 @@ const varNcLine = varNc => !varNc || varNc.count === 0 ? ''
 // 区画表の欄（移行、またはできないときの「全体を書く」の案内）を出すのは、このときだけ。今の世代（DLS-268）は dict・音声認識の重み（DLS-247 の世代からは 0x1000 だけ）も動くので、
 // アプリとモデルだけを書いて表を替える移行にはできない。ビルド済みの区画表では、loadMigration が端末の表と並べて断り、案内を出す。
 const staleDevice = () => Boolean(device) && S.isStaleLayout(device.layout);
+// 出力頭の幅（decoder.hdown.weight の出力数 = decoder.hout.weight の入力数。ファームの NONKI_DEC_HEAD）の行。書けるのは幅 256 の声だけ（DLS-278）。
+// アプリの幅は目印（NKFLAGS1）、声の幅は端末の model から読んだ実テンソルの幅。どちらかが 256 でない端末は、幅 256 のアプリと声を組にして書いて移す。
+const widthLine = info => {
+  const app = info.flags?.SAAN_DEC_HEAD ?? null, voice = info.modelWidth;
+  const voiceText = !voice || voice.state === 'none' ? 'なし（空か書きかけ）' : voice.width !== null ? String(voice.width) : `測れません（${voice.problem}）`;
+  const migrate = app !== C.DEC_HEAD_WRITABLE || (voice?.width ?? C.DEC_HEAD_WRITABLE) !== C.DEC_HEAD_WRITABLE
+    ? `。この画面が書けるのは幅 ${C.DEC_HEAD_WRITABLE} の声だけです。幅が 256 でない端末は、幅 ${C.DEC_HEAD_WRITABLE} のアプリと幅 ${C.DEC_HEAD_WRITABLE} の声を組にして書いて移します（アプリとモデルをいっしょに、または「全体を書く」）` : '';
+  return `出力頭の幅：アプリ ${app ?? '不明（目印なし）'} / 声 ${voiceText}${migrate}`;
+};
 // 「書く」のチェック。区画表には無く、区画表は「上書きする」のチェックが書くかどうかを決める。
 const setUse = (kind, on) => { if (USE_KINDS.includes(kind)) $('use'+kind).checked = on; };
 const isUsed = kind => kind === 'table' ? $('overwriteTable').checked : $('use'+kind).checked;
@@ -82,6 +104,7 @@ function update() {
   $('btnDisconnect').disabled = !transport || busy && (Boolean(device) || Boolean(fullImage));
   $('btnCheck').disabled = !device || busy || !items().length;
   $('btnWrite').disabled = !device || busy || !checked;
+  wizardUpdate();
   for (const k of FILE_KINDS) $('use'+k).disabled = busy;
   for (const id of ['usewake','btnRefreshWake','wakes']) $(id).disabled = busy || wakeBlocked;
   $('overwriteTable').disabled = busy || !staleDevice();
@@ -90,7 +113,7 @@ function update() {
 }
 function invalidate() { checked = false; checkedMigration = false; $('hashResult').textContent = '照合待ち'; update(); }
 async function release() {
-  ++generation; const old = transport; loader = null; transport = null; device = null; checked = false;
+  ++generation; const old = transport; loader = null; transport = null; device = null; checked = false; wz.board = null; $('wzBoard').textContent = '機種：未接続';
   try { await old?.disconnect(); } finally { update(); }
 }
 async function connect() {
@@ -113,18 +136,18 @@ async function connect() {
     const current = loader;
     await current.main();
     if (token !== generation) return;
-    try { device = await S.inspect(current); }
-    catch (error) {
-      if (token !== generation) return;
-      device = null;
-      $('deviceInfo').textContent = '未取得';
-      $('connection').textContent = `端末に nonkiact2 のパーティション表がありません（${error.message}）。下の『全体を書く』で idf.py flash と同じ一式を書けます`;
-      return;
-    }
+    let inspectError = null;
+    try { device = await S.inspect(current); } catch (error) { device = null; inspectError = error; }
     if (token !== generation) return;
-    $('deviceInfo').textContent = `アプリの版：${device.version}\n区画表：${S.layoutText(device.partitions)}\n` +
+    if (inspectError) {      // 区画表の無い端末も、5 段の案内（全体を書く）に進めるよう、ここで抜けない
+      $('deviceInfo').textContent = '未取得';
+      $('connection').textContent = `端末に nonkiact2 のパーティション表がありません（${inspectError.message}）。「5. 書く」か、詳しい設定の『全体を書く』で idf.py flash と同じ一式を書けます`;
+    } else {
+    $('deviceInfo').textContent = `アプリの版：${device.version}\nアプリの機種（目印 NKBOARD1）：${boardText(device.board, true)}\nフラッシュの大きさ：${flashText(device.flash)}\n区画表：${S.layoutText(device.partitions)}\n` +
       Object.entries(device.partitions).map(([k,p]) => `${k}：0x${p.address.toString(16)} / ${size(p.size)}`).join('\n') + '\n' +
       `声（model）：${device.voice ? `重みの語彙 ${device.voice.vocab} 行（${device.voice.family}）` : '読めません（空、または書きかけ）'}\n` +
+      `${widthLine(device)}\n` +
+      `アプリが読める声の言語（目印 NKLANG1）：${langText(S.readAppLangs(device.app))}\n` +
       `アプリが読める起動語の重みの形式（目印 NKSTT32WKH3）：${formatText(S.readAppWakeFormats(device.app))}\n` +
       `アプリの起動語の量子化の表（目印 NKSTT32L）：${layoutText(S.readAppLayout(device.app))}\n` +
       `起動語（stt32w）：${device.wake ? C.wakeText(device.wake) + (device.wake.format === 'WKH3' ? `、layout_id ${C.hex32(device.wake.layoutId)}` : '') + wakeNamesLine(device.wake) : '区画がありません'}` +
@@ -133,13 +156,15 @@ async function connect() {
         ? `\n起動語とアプリの intent 数：${S.wakeNcDiffNote(device.wake.nc, S.readAppWakeVarNc(device.app).appIntents)}` : '') + '\n' +
       C.KEYS.map(k => `${k}=${device.flags?.[k] ?? '不明'}`).join('\n');
     $('connection').textContent = '接続しました（115200 → 921600）' +
-      (S.isStaleLayout(device.layout) ? '。区画表が今の世代ではありません。今の区画表へは、下の「全体を書く」で移します（理由は「区画表の移行」の欄）' : '');
+      (S.isStaleLayout(device.layout) ? '。区画表が今の世代ではありません。今の区画表への移し方（移行か「全体を書く」か）は、下の「区画表の移行」の欄に出ます' : '');
+    }
   } catch (error) {
     $('connection').textContent = '接続できません：'+error.message;
     await release();
   } finally { clearTimeout(timer); busy = false; update(); }
   // 今の世代でない端末をつないだら、「上書きする」のチェックに合わせて一式を選ぶ（入っていれば、ボタンを押さなくても取得して選ぶ。移行にできない表なら案内を出す）。
   if (token === generation && staleDevice()) await applyOverwrite();
+  if (token === generation && loader) await wizardConnected();
 }
 async function fetchLocal(url) {
   const response = await fetch(C.relayUrl(url),{cache:'no-store'});   // /api/… は api/…（画面からの相対）にして取る
@@ -149,6 +174,12 @@ async function fetchLocal(url) {
 // 中継サーバの本辞書（/api/dict.bin）。model-builder の bundle のユーザー辞書を、辞書を書かずに書くとき、端末に載る本辞書が組の本辞書と同じかを
 // 確かめる材料として、照合と書き込みが取る（同じ操作で辞書も書くときは取らない。S.check / S.run の options.relayDict）。
 const relayDict = async () => new Uint8Array(await (await fetchLocal('/api/dict.bin')).arrayBuffer());
+// DLS-309: アプリが読める声の言語（NKLANG1）。目印の無いアプリは英語の声に対応する前の版
+function langText(read) {
+  if (read.invalid) return '目印が不正（読める言語を確かめられません）';
+  const text = read.langs.map(l => ({ja:'日本語', en:'英語'})[l] || l).join('・');
+  return read.marker ? text : `${text}だけ（目印なし。英語の声に対応する前のアプリ）`;
+}
 async function select(kind, read, name, manifest, displayName = S.fileDisplayName(name)) {
   if (busy) return;
   delete selected[kind]; setUse(kind,false); invalidate(); busy = true; update();
@@ -156,7 +187,14 @@ async function select(kind, read, name, manifest, displayName = S.fileDisplayNam
     const source = await read(), bytes = new Uint8Array(source.bytes ?? source);
     let item;
     if (kind === 'model') item = await C.prepareModel(bytes,name,manifest);
-    else if (kind === 'dict') item = await C.prepareDict(bytes,name);
+    else if (kind === 'dict') {
+      item = await C.prepareDict(bytes,name);
+      // manifest = 英語の声の run の enDict（組の英語の dict 区画。DLS-306）。一覧の大きさ・SHA-256 と同じものだけを選ぶ
+      if (manifest) {
+        if (bytes.length !== manifest.bytes || item.sha !== manifest.sha256) throw Error('英語の辞書のイメージの大きさ・SHA-256 が一覧と違います。一覧を更新してください');
+        item.enRun = manifest.run;
+      }
+    }
     else if (kind === 'userdict') item = await C.prepareUserdict(bytes,name,manifest);   // manifest = model-builder の run の userdict（bundle のユーザー辞書）。手元のファイルなどは無し
     else if (kind === 'wake') item = await C.prepareWake(bytes,name,manifest);
     else if (kind === 'table') {
@@ -169,6 +207,8 @@ async function select(kind, read, name, manifest, displayName = S.fileDisplayNam
       const flags = S.readAppFlags(bytes);
       state.push(`版：${source.version ?? S.appVersion(bytes)}`);
       state.push(flags ? `フラグ目印：あり（${C.KEYS.map(k => `${k}=${flags[k]}`).join('、')}）` : 'フラグ目印：なし');
+      state.push(`機種（目印 NKBOARD1）：${boardText(S.readAppBoard(bytes), false)}`);
+      state.push(`読める声の言語（目印 NKLANG1）：${langText(S.readAppLangs(bytes))}`);
       state.push(`読める起動語の重みの形式（目印 NKSTT32WKH3）：${formatText(S.readAppWakeFormats(bytes))}`);
       state.push(`起動語の量子化の表（目印 NKSTT32L）：${layoutText(S.readAppLayout(bytes))}`);
       const varNc = S.readAppWakeVarNc(bytes);
@@ -182,11 +222,19 @@ async function select(kind, read, name, manifest, displayName = S.fileDisplayNam
       if (/\.zip$/i.test(name)) state.push(`書込モデル：${size(item.bytes.length)}`);
       const voice = C.checkVoiceFlags(item.bytes, item.manifest.model);
       if (voice.vocab) state.push(`重みの語彙：${voice.vocab} 行（${voice.required.family}）。フラグの組は合っています`);
+      state.push(`出力頭の幅：${C.weightsDecHead(item.bytes).width}（重みの実テンソルで測った値。bundle の申告と同じです）`);
       state.push('メモ：'+C.memoText(item.manifest.memo));       // モデルのコメント（無ければ「メモなし」）。textContent に入れるので HTML として解釈されない
       state.push(C.KEYS.map(k => `${k}=${item.manifest.model[k]}`).join('\n'));
       state.push('声の値：'+JSON.stringify(item.manifest.voice));
+      state.push('歌い方の値：'+C.singText(item.manifest.voice.sing));       // voice.sing（DLS-291）。声の記録の NKVS に書く（USB の書き込みだけ。Bluetooth は NKVP の 96 B だけを書く）
       item.displayName = displayName;
       state.push('端末に書く名前：'+(displayName || '名前なし'));
+    }
+    if (kind === 'dict') {
+      if (item.lang === 'en') {
+        const head = C.readEnDictHeader(item.bytes, item.bytes.length);
+        state.push(`英語の辞書のイメージ（NKEN）：辞書 ${head.dict.sha256.slice(0,12)}…・G2P ${head.g2p.sha256.slice(0,12)}…（英語の声と組で書きます。「照合」で、書いた後の声と組か確かめます）`);
+      } else state.push('漢字辞書（K1D1）');
     }
     if (kind === 'userdict' && item.bundle) {
       state.push(`組の本辞書 SHA-256（dictSha256）${item.bundle.dictSha256.slice(0,12)}…（「照合」で、書いた後に端末に載る本辞書と同じと確かめられたときだけ書きます）`);
@@ -250,16 +298,18 @@ async function refreshRuns() {
   finally { busy = false; update(); }
 }
 async function check() {
-  if (!device || busy || !items().length) return;
+  if (!device || busy || !items().length) return null;
+  let checkedResult = null;
   checked = false; checkedMigration = false; busy = true; update();
   try {
     const result = await S.check(loader,items(),{relayDict});
     $('hashResult').textContent = result.skipped.map(k => `${names[k]}：書き込み不要`).concat(result.changed.map(p => `${names[p.target]}：違います（書き込み対象）`)).join('\n');
     $('compatibility').textContent = ['形・容量・モデルのフラグを確認しました', ...(result.notes || []),
       ...(result.migration ? ['区画表を新しくします（旧い表 → 新しい表）。書き始めに、旧い表が指す model の先頭を無効にします（アプリを書いた後に切れても、旧い声を新しいアプリのフラグで鳴らさないため）。途中で止まると、もう一度書くまで声が出ません'] : []),
-      ...(result.warnings || [])].join('\n'); checked = true; checkedMigration = result.migration;
+      ...(result.warnings || [])].join('\n'); checked = true; checkedMigration = result.migration; checkedResult = result;
   } catch (error) { $('compatibility').textContent = '書き込めません：'+error.message; }
   finally { busy = false; update(); }
+  return checkedResult;
 }
 async function write() {
   if (!device || busy || !checked) return;
@@ -295,21 +345,48 @@ async function write() {
   } catch (error) { $('result').textContent = '完了できません：'+error.message; }
   finally { busy = false; update(); }
 }
+// 機種ごとの一式（DLS-326）。中継サーバは AtomS3R 系の一式を /api/full.json・/api/app.*・/api/migration.json で、StackChan の一式を
+// /api/board/stackchan/… で配り、入口の一覧を /api/boards.json に出す。つないだ端末の機種（フラッシュの大きさ。決まらなければ端末に残るアプリの目印）で選ぶ。
+// AtomS3R 系は今までどおり /api/… を取る（boards.json は取らない）。つないでいない・機種が決まらないときは取らず、先につなぐよう求める（DLS-327。利用者の決定。
+// 推測で AtomS3R 系の一式を取ると、StackChan に書こうとして断られるまで取り違えに気づけない）。書く前には S.check・S.runFull も機種を照らす。
+const BOARD_DEFAULT = 'atoms3r';
+const DEFAULT_SET = {kind:BOARD_DEFAULT, full:'/api/full.json', app:'/api/app.json', appBin:'/api/app.bin', migration:'/api/migration.json'};
+async function deviceBoard() {
+  let flash = device?.flash, mark = device?.board?.kind ?? null;
+  if (!device && loader) {                                   // 区画表の無い端末（全体を書く前）: 大きさを読み、残っているアプリの目印も読む
+    flash = await S.readFlashSize(loader);
+    try { mark = S.readAppBoard(await loader.readFlash(0x10000,4096)).kind; } catch (_) { /* 目印の無い端末として扱う */ }
+  }
+  const kinds = flash?.kb ? S.boardKindsOfSize(flash.kb) : [];
+  return kinds.length === 1 ? kinds[0] : mark;
+}
+async function boardSet() {
+  if (!loader) throw Error('先に端末をつないでください（つないだ端末の機種〔AtomS3R 系・StackChan〕の一式を取ります）');
+  const kind = await deviceBoard();
+  if (!kind) throw Error('端末の機種を決められません（フラッシュの大きさが読めず、端末に残っているアプリにも機種の目印がありません）。端末をつなぎ直してから、もう一度取ってください');
+  if (kind === BOARD_DEFAULT) return DEFAULT_SET;
+  const listing = await (await fetchLocal('/api/boards.json')).json(), entry = listing.boards?.[kind];
+  if (!entry) throw Error(`${staticSite ? '公開サイト' : '中継サーバ'}は、端末の機種（${kind}）の一式を持っていません`);
+  if (entry.problem) throw Error(entry.problem);
+  return {...entry, kind};
+}
 async function fetchFull() {
   if (busy) return;
   fullImage = null; busy = true; update(); $('fullState').textContent = '一式を取得中';
   try {
-    const meta = await (await fetchLocal('/api/full.json')).json(), files = [];
+    const set = await boardSet();
+    const meta = await (await fetchLocal(set.full)).json(), files = [];
     if (!Array.isArray(meta.files) || !meta.files.length) throw Error('一式が空です');
     for (const file of meta.files) {
       const bytes = new Uint8Array(await (await fetchLocal(file.url)).arrayBuffer());
       if (bytes.length !== file.bytes || await C.sha256(bytes) !== file.sha256) throw Error(file.name+' の大きさ・SHA-256 が一致しません');
       files.push({...file,bytes});
     }
-    fullImage = {...meta,files};
+    fullImage = {...meta,files,set};
     // 一式の各ファイルが、一式の区画表の書く先の区画に収まるか。収まらない一式は、書くと後ろの区画（ユーザー辞書など）を壊すので、取得したときに知らせる（書く操作でも S.runFull が止める）
-    const fit = S.fullImageProblem(fullImage);
-    $('fullState').textContent = files.map(f => `${f.name} / 0x${f.address.toString(16)} / ${size(f.bytes.length)} / SHA-256 ${f.sha256.slice(0,12)}`).join('\n') + (fit ? '\n⚠️ この一式は書けません：' + fit : '');
+    // アプリと声の出力頭の幅（256 で同じ）も、取得したときに知らせる（DLS-278。書く操作でも S.runFull が止める）
+    const fit = S.fullImageProblem(fullImage) || S.fullImageWidthProblem(fullImage);
+    $('fullState').textContent = `一式の機種：${meta.board ?? '不明'}\n` + files.map(f => `${f.name} / 0x${f.address.toString(16)} / ${size(f.bytes.length)} / SHA-256 ${f.sha256.slice(0,12)}`).join('\n') + (fit ? '\n⚠️ この一式は書けません：' + fit : '');
   } catch (error) { $('fullState').textContent = '取得できません：'+error.message; }
   finally { busy = false; update(); }
 }
@@ -332,8 +409,14 @@ function fullImageLayout(image) {
 async function writeFull() {
   if (!loader || !fullImage || busy) return;
   // 一式の各ファイルが、一式の区画表の書く先の区画に収まるかを、確認の前に確かめる（収まらない分は後ろの区画を上書きして壊す。S.fullImageProblem。S.runFull も同じ検査で止める）。
-  const fit = S.fullImageProblem(fullImage);
+  // アプリと声の出力頭の幅（256 で同じ）も確かめる（DLS-278。S.runFull も同じ検査で止める）。
+  const fit = S.fullImageProblem(fullImage) || S.fullImageWidthProblem(fullImage);
   if (fit) { $('result').textContent = '完了できません：' + fit; return; }
+  // 一式のアプリが端末の機種に合うか（DLS-280。S.runFull も、消す前に同じ検査で止める）を、確認の前に確かめる。機種の目印の無い一式・別の機種の一式は、確認を出さずに断る。
+  // 通ったときの board.note（どの機種と見たか。大きさを読めず目印で決めた・別の機種のアプリが残っていた、も言う）は、確認の文に入れる（この経路には照合の欄が無い）。
+  busy = true; update(); let board;
+  try { board = await S.fullBoardCheck(loader,fullImage.files.find(f => f.address === 0x10000)?.bytes); } finally { busy = false; update(); }
+  if (board.problem) { $('result').textContent = '完了できません：' + board.problem + '。端末をつないだまま「中継サーバの一式を取得」を押し直すと、端末の機種の一式を取ります'; return; }
   // 今の世代の端末に、今の世代の一式を書くなら userdict は位置が同じで残る。DLS-247 の世代（userdict 0x795000 / 0x6B000）も同じ位置・大きさなので、新しい表でも残る（userdictKept が一式の表と端末の表で確かめる）。
   // 旧い世代・前の世代・DLS-234 の世代・独自の表では、新しい表で userdict が 0x795000 へ動き、
   // 旧い位置は、旧い世代・前の世代（0x620000）なら新しい stt32w の中になって上書きされ、DLS-234 の世代（0x7E0000）なら新しい userdict の区画の途中に残骸として残る（区画の先頭が SUD1 でないので使われない）。
@@ -344,9 +427,10 @@ async function writeFull() {
     : device && device.layout === 'current' ? '設定（nvs）は残ります。ユーザー辞書は、この一式が userdict の範囲にも書くので残りません。書いた後に、ユーザー辞書を別に書いてください。'
     : device && device.layout === 'dls247' ? '設定（nvs）は残ります。ユーザー辞書は、この一式が userdict の範囲にも書くか、一式の区画表の userdict の位置が端末と違うので残りません。書いた後に、ユーザー辞書を別に書いてください。'
     : '設定（nvs）は残ります。ユーザー辞書は、新しい区画表では置き場所（0x795000、438,272 B）が変わるので残りません。書いた後に、ユーザー辞書を別に書いてください。';
+  const boardNote = board.note ? board.note + '。' : '';
   if (!confirm(device === null
-    ? '端末の今のファーム・設定・データは上書きまたは消去され、元に戻せません（nvs・phy_init・userdict も空にします）。保存せずに全体を書きますか？'
-    : staleNote + 'idf.py flash と同じ一式を書きます。今のアプリ・モデル・辞書・音声認識の重みは上書きされ元に戻せません。' + userdictNote + '書きますか？')) return;
+    ? '端末の今のファーム・設定・データは上書きまたは消去され、元に戻せません（nvs・phy_init・userdict も空にします）。' + boardNote + '保存せずに全体を書きますか？'
+    : staleNote + 'idf.py flash と同じ一式を書きます。今のアプリ・モデル・辞書・音声認識の重みは上書きされ元に戻せません。' + userdictNote + boardNote + '書きますか？')) return;
   busy = true; checked = false; update();
   try {
     const result = await S.runFull(loader,fullImage,{eraseUncovered:device === null,onProgress:p => {
@@ -377,12 +461,14 @@ for (const kind of FILE_KINDS) {
     delete selected[kind]; invalidate();
   });
 }
-$('btnApp').addEventListener('click',() => select('app',async () => {
-  const meta = await (await fetchLocal('/api/app.json')).json();
-  const bytes = await (await fetchLocal('/api/app.bin')).arrayBuffer();
+const selectRelayApp = () => select('app',async () => {
+  const set = await boardSet();                             // つないだ端末の機種のアプリ（DLS-326）
+  const meta = await (await fetchLocal(set.app)).json();
+  const bytes = await (await fetchLocal(set.appBin)).arrayBuffer();
   if (bytes.byteLength !== meta.bytes || await C.sha256(new Uint8Array(bytes)) !== meta.sha256) throw Error('アプリの大きさ・SHA-256 が一致しません');
   return {bytes,version:meta.version};
-},'app.bin（中継サーバ）'));
+},'app.bin（中継サーバ）');
+$('btnApp').addEventListener('click',selectRelayApp);
 $('btnDict').addEventListener('click',() => select('dict',async () => (await fetchLocal('/api/dict.bin')).arrayBuffer(),'dict.bin（中継サーバ）'));
 // 今の世代でない端末の表を、アプリとモデルの位置だけが動く新しい表に移す一式。区画表とアプリは firmware/prebuilt のもの（build-info.json と合うものだけを中継サーバが配る）。
 // 取得すると区画表・アプリ・ユーザー辞書が選ばれ、モデル（v5 の声）は「モデル」で選ぶ。3 つとも取れて選べたときだけ選ぶ（一部だけ選ばない）。
@@ -394,7 +480,7 @@ async function loadMigration() {
   busy = true; update(); $('tableState').textContent = '一式を取得中';
   let got;
   try {
-    const meta = await (await fetchLocal('/api/migration.json')).json();
+    const meta = await (await fetchLocal((await boardSet()).migration)).json();    // 端末の機種の一式の区画表とアプリ（DLS-326）
     const part = async entry => {
       const bytes = await (await fetchLocal(entry.url)).arrayBuffer();
       if (bytes.byteLength !== entry.bytes || await C.sha256(new Uint8Array(bytes)) !== entry.sha256) throw Error(entry.url+' の大きさ・SHA-256 が一致しません');
@@ -484,15 +570,122 @@ function dropBundleUserdict() {
 // 一覧の run の userdict は、model-builder の run では bundle のもの、手元の v5 の声（local-…）では中継サーバが付ける組の v4（共通の語表 + 英単語）で、同じ形・同じ道（DLS-237）。
 // 書くかどうかは「照合」が決める: ユーザー辞書の組の本辞書（dictSha256）が、書いた後に端末に載る本辞書と同じと確かめられたときだけ書ける。
 // ユーザー辞書の無い run、またはモデルを選べなかったときは、前の run の bundle から選んだユーザー辞書だけを外す（組のモデルが無くなるため）。
-$('btnLoadRun').addEventListener('click',async () => {
-  const run = runs[Number($('runs').value)]; if (busy || !$('runs').value || !run) return;
+$('btnLoadRun').addEventListener('click',() => loadRun(runs[Number($('runs').value)]));
+async function loadRun(run) {
+  if (busy || !run) return;
   await select('model',async () => (await fetchLocal(builderRequest(run.downloadUrl,runsBuilder))).arrayBuffer(),run.run+'.bin',
-    {...run,voice:run.vnoise === undefined ? undefined : {vnoise:run.vnoise}}, S.runDisplayName(run));
-  if (run.userdict && selected.model) {
+    C.runManifest(run), S.runDisplayName(run));
+  // 英語の声（DLS-306）は、組の英語の dict 区画（run.enDict）もいっしょに選ぶ。英語でない run を選んだら、前の英語の run から選んだ辞書を外す
+  if (run.enDict && selected.model) {
+    await select('dict',async () => (await fetchLocal(builderRequest(run.enDict.url,runsBuilder))).arrayBuffer(),`dict.bin（${run.run} の英語の辞書）`,{...run.enDict,run:run.run});
+    if (!selected.dict) $('dictState').textContent = `${run.run} の英語の辞書を選べませんでした（英語の声は組の辞書がないと書けません）：${$('dictState').textContent}`;
+  } else if (selected.dict?.enRun) { delete selected.dict; setUse('dict',false); $('dictState').textContent = '未選択'; invalidate(); }
+  if (run.userdict && selected.model && !run.enDict) {   // 英語の声にはユーザー辞書を組にしない（DLS-316。端末が開かない）
     await select('userdict',async () => (await fetchLocal(builderRequest(run.userdict.url,runsBuilder))).arrayBuffer(),`userdict.bin（${run.run} の bundle）`,run.userdict);
     // 選べなかったとき（取得の失敗・大きさや SHA-256 が一覧と違う・SUD1 や K1D1 でない）は、どの run のユーザー辞書かと、モデルだけなら書けることを添える
     if (!selected.userdict) $('userdictState').textContent = `${run.run} の bundle のユーザー辞書を選べませんでした（モデルは選んであります。ユーザー辞書なしで書くこともできます）：${$('userdictState').textContent}`;
   } else dropBundleUserdict();
-});
+}
+// ---- 5 段の案内（DLS-299・DLS-328）: つなぐ → 言語 → 声 → 起動語 → 書く ----
+// 書く対象は、端末の今の中身と選んだ目標の差から決める。下の個別の欄（詳しい設定）の選びと照合（S.check）・書き込み（S.run）・全体書き（S.runFull）をそのまま使い、
+// 同じ中身を書かないのも S.check に任せる。アプリだけは、端末のアプリで足りないとき（機種・幅・言語・起動語の目印）に限って中継サーバのものを書く
+// （端末に手で入れた新しいビルドを、中継サーバの一式で黙って戻さないため）。区画表が今の世代でない端末・nonkiact2 でない端末は、先に全体を書く。
+const LANG_NAMES = {ja:'日本語', en:'英語'};
+// 画面の英語の表（i18n-en.js）が文全体で引けるように、言語の入る文は組み立てずに言語ごとに持つ
+const LANG_TEXT = {
+  ja:{chosen:'日本語を選んでいます', loading:'日本語を選びました。声と起動語の一覧を取得しています', none:'日本語の声がありません', unreadable:'端末のアプリは日本語の声を読めません', rewrite:'（端末の今の声は英語です。声と辞書を書き直します）'},
+  en:{chosen:'英語を選んでいます', loading:'英語を選びました。声と起動語の一覧を取得しています', none:'英語の声がありません', unreadable:'端末のアプリは英語の声を読めません', rewrite:'（端末の今の声は日本語です。声と辞書を書き直します）'},
+};
+const BOARD_NAMES = {atoms3r:'AtomS3R 系（AtomS3R + Echo Base・EchoS3R。どちらかは起動後にアプリが見分けます）', stackchan:'StackChan'};
+const runLang = run => run.enDict ? 'en' : 'ja';                                  // 英語の声の run は組の英語の dict 区画（enDict）を持つ（DLS-306）
+const deviceLang = () => device?.voice ? C.langOfVocab(device.voice.vocab) : null;   // 重みの語彙で決まる（85 = 英語、DLS-286）
+function wizardUpdate() {
+  const ready = Boolean(loader) && !busy && !wz.loading;
+  $('wzLangJa').disabled = !ready; $('wzLangEn').disabled = !ready;
+  $('wzVoice').disabled = !ready || !wz.lang; $('wzWake').disabled = !ready || !wz.lang;
+  $('wzWrite').disabled = !ready || !wz.lang || !$('wzVoice').value || !$('wzWake').value;
+}
+async function wizardConnected() {
+  try { wz.board = await deviceBoard(); } catch (_) { wz.board = null; }
+  const now = deviceLang();
+  $('wzBoard').textContent = `つないだ端末の機種：${wz.board ? BOARD_NAMES[wz.board] ?? wz.board : '決められません（フラッシュの大きさが読めず、端末のアプリにも機種の目印がありません）'}` +
+    (device ? `\n端末の今の声：${now ? LANG_NAMES[now] : '空（声がありません）'}` : '\nこの端末には nonkiact2 の区画表がありません。「5. 書く」で全体を書きます');
+  $('wzLangState').textContent = wz.lang ? LANG_TEXT[wz.lang].chosen : '話す言語を選んでください';
+  update();
+}
+function fillSelect(id, entries, empty) {
+  $(id).textContent = '';
+  const head = document.createElement('option'); head.value = ''; head.textContent = empty; $(id).appendChild(head);
+  for (const [value, text, disabled] of entries) {
+    const option = document.createElement('option'); option.value = value; option.textContent = text; option.disabled = Boolean(disabled); $(id).appendChild(option);
+  }
+  const first = entries.find(entry => !entry[2]);
+  $(id).value = first ? first[0] : '';
+}
+async function chooseLang(lang) {
+  if (!loader || busy || wz.loading) return;
+  wz.lang = lang; wz.loading = true; update();
+  const now = deviceLang();
+  $('wzLangState').textContent = LANG_TEXT[lang].loading;
+  try { await refreshRuns(); await refreshWake(); }
+  finally { wz.loading = false; }
+  const voices = runs.map((run, i) => [run, i]).filter(([run]) => runLang(run) === lang);
+  fillSelect('wzVoice', voices.map(([run, i]) => [String(i), `${run.voice} / ${run.label}`]), voices.length ? '声を選んでください' : LANG_TEXT[lang].none);
+  $('wzVoiceState').textContent = voices.length ? `${voices.length} 件` : $('catalogState').textContent;
+  fillSelect('wzWake', wakeList.map((model, i) => [String(i), `${model.name} / ${model.status}` + (model.problem ? ` / 使えません：${model.problem}` : ''), model.problem]), '起動語を選んでください');
+  $('wzWakeState').textContent = wakeList.length ? '起動語は日本語の呼びかけです（英語の声でも同じです）' : $('wakeListState').textContent;
+  $('wzLangState').textContent = LANG_TEXT[lang].chosen + (now && now !== lang ? LANG_TEXT[lang].rewrite : '');
+  update();
+}
+// 端末のアプリのままでは足りない理由（足りていれば null）。足りないときだけ中継サーバのアプリを書く。書けるかは S.check が照らす
+function wizardAppReason(run, wake) {
+  const app = device.app, board = S.readAppBoard(app), langs = S.readAppLangs(app), layout = S.readAppLayout(app);
+  if (!board.kind || board.invalid) return '端末のアプリに機種の目印がありません';
+  if (wz.board && board.kind !== wz.board) return `端末のアプリは別の機種（${board.kind}）向けです`;
+  if (device.flags?.SAAN_DEC_HEAD !== C.DEC_HEAD_WRITABLE) return `端末のアプリの出力頭の幅が ${C.DEC_HEAD_WRITABLE} ではありません`;
+  if (langs.invalid || !langs.langs.includes(runLang(run))) return LANG_TEXT[runLang(run)].unreadable;
+  if (!S.readAppWakeFormats(app).includes('WKH3') || layout.count !== 1 || layout.layoutId !== wake.layoutId) return '端末のアプリが選んだ起動語の重みに合いません';
+  return null;
+}
+async function wizardWrite() {
+  if (!loader || busy || wz.loading) return;
+  const run = runs[Number($('wzVoice').value)], wake = wakeList[Number($('wzWake').value)];
+  if (!$('wzVoice').value || !run || !$('wzWake').value || !wake) return;
+  const plan = text => { $('wzPlan').textContent = text; };
+  if (!device || staleDevice()) {
+    plan((device ? 'この端末の区画表は今の世代ではありません。' : 'この端末には nonkiact2 の区画表がありません。') +
+      '先に全体（区画表・アプリ・同梱の声と辞書・起動語）を書きます。書いた後につなぎ直して、もう一度「書く」を押すと、選んだ声と起動語を書きます');
+    await fetchFull();
+    if (!fullImage) return plan($('wzPlan').textContent + '\n' + $('fullState').textContent);
+    return writeFull();
+  }
+  dropMigration();
+  for (const kind of Object.keys(selected)) { delete selected[kind]; setUse(kind,false); $(kind+'State').textContent = '未選択'; }
+  invalidate();
+  const fail = (what, id) => plan(`${what}を選べません：${$(id).textContent}`);
+  const appReason = wizardAppReason(run, wake);
+  if (appReason) { await selectRelayApp(); if (!selected.app) return fail('アプリ', 'appState'); }
+  await loadRun(run);
+  if (!selected.model) return fail('声', 'modelState');
+  if (runLang(run) === 'en' && !selected.dict) return fail('英語の辞書', 'dictState');
+  if (runLang(run) === 'ja') { await select('dict',async () => (await fetchLocal('/api/dict.bin')).arrayBuffer(),'dict.bin（中継サーバ）'); if (!selected.dict) return fail('辞書', 'dictState'); }
+  await select('wake',async () => (await fetchLocal(wake.url)).arrayBuffer(),`${wake.name}（${wake.id}）`,wake);
+  if (!selected.wake) return fail('起動語', 'wakeState');
+  const result = await check();
+  if (!result) return plan('書けません：' + $('compatibility').textContent.replace(/^書き込めません：/, ''));
+  const changed = result.changed.map(p => names[p.target]), skipped = result.skipped.map(k => names[k]);
+  const text = (appReason ? `アプリも書きます（${appReason}）\n` : '') + (changed.length ? `書くもの：${changed.join('、')}\n` : '') + (skipped.length ? `書かないもの（端末と同じ中身）：${skipped.join('、')}` : '') +
+    [...(result.notes || []), ...(result.warnings || [])].map(line => '\n' + line).join('');
+  if (!changed.length) return plan(text + '\n書くものはありません。端末はもう選んだ言語・声・起動語です');
+  plan(text);
+  if (!confirm(`次を端末に書きます：${changed.join('、')}。書いている間は USB を抜かないでください。書きますか？`)) return;
+  await write();
+  plan(text + '\n' + $('result').textContent);
+}
+$('wzLangJa').addEventListener('click',() => chooseLang('ja'));
+$('wzLangEn').addEventListener('click',() => chooseLang('en'));
+$('wzVoice').addEventListener('change',update);
+$('wzWake').addEventListener('change',update);
+$('wzWrite').addEventListener('click',wizardWrite);
 if (!supported) { $('support').hidden = false; $('support').textContent = 'Web Serial が使えません。PC の Chrome / Edge で、HTTPS のページか手元の中継サーバ（http://localhost:8095/）を開いてください（安全な接続が必要です）'; }
 update();

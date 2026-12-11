@@ -77,6 +77,10 @@ esp_err_t nk_voice_config_save_volume(void);
 // NVS から再読み込み
 esp_err_t nk_voice_config_load(void);
 
+// DLS-310: 声の言語（TTS の初期化の後に重みの語彙から決まる。nk_tts_lang_en）を設定に伝える。前回の起動と違えば、書き換えられる文と
+// 名前をその言語の既定に戻して保存する。以後の既定の文（reset・抽選の組・起動とボタンの発話）はこの言語になる。起動のあいさつより前に呼ぶ
+void nk_voice_config_sync_lang(bool en);
+
 // デフォルト設定にリセット
 void nk_voice_config_reset_defaults(void);
 
@@ -139,6 +143,8 @@ bool nk_voice_config_change_ir_pin(uint8_t pin);
 // 話し終えたらその場で止まる。何もしていないときは顔の瞬きと同じ時に今の角度から 8° 動いて止まる。DLS-251）。
 // NVS のキーは servo_en。外付け IR（ir_pin=1）と同じ GPIO2 を使うので排他: ir_pin=1 のとき 1 にする要求は set が false を返して変えない。
 // 範囲外（0 / 1 以外）も false。NVS に両方が立っていたら、読み込みでサーボを無効にする（外付け IR の選択を優先する）。
+// DLS-284（nonkiai-stackchan-dev DLS-084）: StackChan のビルド（CONFIG_NK_BOARD_STACKCHAN）は、同じスイッチ（CTRL 0x29 / STATUS 0xA0）を首（stackchan_head.cpp）の入り切りに使う。
+// SG90 の PWM は出さず（GPIO2 は StackChan の Port A の SDA）、NVS のキーは head_en（SG90 の時代に残る servo_en = 0 を引き継がない）、キーが無いときは 1（首を動かす）。
 uint8_t nk_voice_config_get_servo_enabled(void);
 bool nk_voice_config_set_servo_enabled(uint8_t enabled);
 // 共有の変更（BLE の CTRL 0x29）: 排他・範囲を見る → ハードを合わせる（nk_servo_apply_config）→ NVS に保存 → STATUS 0xA0 で通知。
@@ -152,6 +158,22 @@ bool nk_voice_config_set_servo_blink(uint8_t enabled);
 // 共有の変更（BLE の CTRL 0x2B）: 範囲を見る → 動きの状態へ合わせる（nk_servo_apply_blink_config。即時に効く）→ NVS に保存 → STATUS 0xA1 で通知。
 // 保存に失敗したら設定と動きを元に戻して false。範囲外は何も変えず何も知らせない。
 bool nk_voice_config_change_servo_blink(uint8_t enabled);
+
+// DLS-095（nonkiai-stackchan-dev）/ DLS-284: 字幕の入切。発話（speech）と歌の歌詞（song）を別々に持つ。0 = 出さない / 1 = 出す（既定）。
+// 宣言はどのビルドでも見えるが、定義があるのは StackChan のビルド（NK_BOARD_STACKCHAN）だけで、AtomS3R・EchoS3R の既定のビルドは呼ばない（定義を持たない）。
+// NVS のキーは sub_speech / sub_song（キーが無い古い NVS と、0 / 1 でない保存値は 1）。0 / 1 以外は set が false を返して変えない。
+uint8_t nk_voice_config_get_subtitle_speech(void);
+uint8_t nk_voice_config_get_subtitle_song(void);
+bool nk_voice_config_set_subtitle(uint8_t speech, uint8_t song);
+// 共有の変更（BLE の CTRL 0x35）: 範囲を見る → 設定を替える（字幕は次の描画から従う）→ NVS に保存 → STATUS 0xA4 で通知。
+// 保存に失敗したら元に戻して false。範囲外は何も変えず何も知らせない。
+bool nk_voice_config_change_subtitle(uint8_t speech, uint8_t song);
+
+// DLS-331: 聞き取りのマイクの感度の段（0..6、表は mic_gain.h。既定 4 = +14 dB）。定義があるのは StackChan のビルドだけ。
+// NVS のキーは mic_gain（キーが無い・範囲外は既定の段）。共有の変更（BLE の CTRL 0x36）: 範囲を見る → 替える → NVS に保存 → STATUS 0xA7 で通知。
+// 保存に失敗したら元に戻して false。範囲外は何も変えず何も知らせない。次にマイクを開くときから効く。
+uint8_t nk_voice_config_get_mic_gain(void);
+bool nk_voice_config_change_mic_gain(uint8_t level);
 
 // ぬいぐるみの名前。名前は音声設定とは独立して NVS に保持する。
 const char *nk_voice_config_get_name(void);

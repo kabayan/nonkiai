@@ -20,11 +20,12 @@ constexpr unsigned kSongIdCount = kSongPresetCount + NK_SONG_MAX_ADDED;
 static_assert(kSongIdCount == NK_SONG_ID_COUNT, "NK_SONG_ID_COUNT = NK_SONG_PRESET_COUNT + NK_SONG_MAX_ADDED");
 constexpr uint8_t kSongPresetMask = static_cast<uint8_t>((1u << kSongPresetCount) - 1u);       // 本体の曲の bit（ID 0〜2）
 constexpr uint8_t kSongAddedMask = static_cast<uint8_t>((1u << NK_SONG_MAX_ADDED) - 1u);       // 足した曲の bit（足した曲の番号 1〜3 = bit 0〜2）
-// 曲に key= が無いときの移調（半音）。声（female2pf）の既定の移調と、シリアルの sing の既定に同じ値。key= があれば曲の値が使われる（nk_sing.h）。
+// 曲に key= が無いときの移調（半音）。基準の声（female2pf）の既定の移調と、シリアルの sing の既定に同じ値。key= があれば曲の値が使われる（nk_sing.h）。
+// どちらも基準の声で歌うときの値で、別の声（man6qx など）で歌うときは、声の既定との差が足される（nk_sing_adapt_voice。DLS-290）。
 constexpr int kSongDefaultKey = 5;
 // 曲を歌の領域（voice_player_song_append）へ 1 行ずつ移すときの行の入れ物（NUL を含む）。画面から足す行は NK_SONG_LINE_MAX（150 B）までだが、
-// 本体の 3 曲はコメントの行が長く、最長は 175 B（tools/test_song_store.cpp が、3 曲とも 1 行がこの入れ物に収まることを確かめる）。
-constexpr size_t kSongPlayerLineBytes = 256;
+// 本体の曲はコメントの行が長く、最長は英語の組（DLS-318）の E01 の 381 B（tools/test_song_store.cpp が、6 曲とも 1 行がこの入れ物に収まることを確かめる）。
+constexpr size_t kSongPlayerLineBytes = 512;
 
 inline int song_id_of_slot(unsigned slot)
 {
@@ -72,7 +73,40 @@ struct SongState {
     uint8_t preset_off = 0;      // bit i = 本体の曲 i（ID i）に「歌わない」印がある（NVS のキー preset_off と同じ並び）
     uint8_t added_used = 0;      // bit i = 足した曲の番号 i + 1（ID 3 + i）が NVS にある
     uint8_t added_ok = 0;        // bit i = その曲が歌える（解析器で読めた）。added_used の部分集合として扱う（読めない曲は一覧に残すが、歌わない）
+    uint8_t added_en = 0;        // bit i = その曲が英語の曲（lang=en の行がある。DLS-314）。本体の 3 曲は日本語
+    bool voice_en = false;       // 声が英語（語彙 85）。声と言語の違う曲は「歌って」の候補にも、選んで歌う曲にもしない（DLS-314）
 };
+
+// DLS-314: 曲の言語。lang=en の行（頭の空白と # 以降のコメントを除いて、ちょうど lang=en）があれば英語、無ければ日本語。
+// 書式は nonkiTTS-dev の英語の曲（tools/sing/meta/en_score.py。bpm= などと同じ形の 1 行）と同じ
+inline bool song_text_lang_en(const char *text, size_t len)
+{
+    size_t pos = 0;
+    const char *line;
+    size_t n;
+    while (pos < len) {
+        size_t end = pos;
+        while (end < len && text[end] != '\n') ++end;
+        line = text + pos; n = end - pos;
+        pos = end < len ? end + 1 : end;
+        size_t a = 0;
+        while (a < n && (line[a] == ' ' || line[a] == '\t')) ++a;
+        size_t b = a;
+        while (b < n && !(line[b] == '#' && (b == a || line[b - 1] == ' ' || line[b - 1] == '\t'))) ++b;
+        while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t' || line[b - 1] == '\r')) --b;
+        if (b - a == 7 && std::strncmp(line + a, "lang=en", 7) == 0) return true;
+    }
+    return false;
+}
+
+// 声の言語の曲を ID の bit で返す（足した曲は added_en の bit で決まる）。歌えるか（印・読めるか）は見ない。
+// 本体の曲（ID 0〜2）は声の言語の組を使う（日本語の声は日本語の 3 曲、英語の声は英語の 3 曲。song_store.cpp。DLS-318）ので、いつも声の言語の曲
+inline uint8_t song_lang_mask(const SongState &state)
+{
+    const unsigned presets = kSongPresetMask;
+    const unsigned added = static_cast<unsigned>(state.voice_en ? state.added_en : ~state.added_en) & kSongAddedMask;
+    return static_cast<uint8_t>(presets | (added << kSongPresetCount));
+}
 
 // 歌える曲を ID の bit で返す（本体の曲は印の無いもの、足した曲は NVS にあって読めたもの）。「歌って」の候補と、最後の 1 曲の判定が使う。
 inline uint8_t song_singable_mask(const SongState &state)
@@ -82,14 +116,26 @@ inline uint8_t song_singable_mask(const SongState &state)
     return static_cast<uint8_t>(presets | (added << kSongPresetCount));
 }
 
-// 一覧の曲を選んで歌わせる（PLAY）。NK_SONG_OK（歌える）か、NO_SUCH（範囲外・足した曲の番号が空・本体の曲に印がある）か、BAD_SONG（足した曲が読めない）。
+// 「歌って」の候補（DLS-314）: 歌える曲のうち、声の言語の曲。最後の 1 曲の判定（song_delete_check）は言語を見ない（声を書き替えると候補が変わるので、
+// 言語で数えると、別の言語の声のときに曲を消せてしまったり消せなかったりする）。
+inline uint8_t song_sing_mask(const SongState &state)
+{
+    return static_cast<uint8_t>(song_singable_mask(state) & song_lang_mask(state));
+}
+
+// 一覧の曲を選んで歌わせる（PLAY）。NK_SONG_OK（歌える）か、NO_SUCH（範囲外・足した曲の番号が空・本体の曲に印がある）か、BAD_SONG（足した曲が読めない）か、
+// OTHER_LANG（曲の言語が声の言語と違う。DLS-314）。
 inline uint8_t song_play_check(const SongState &state, unsigned id)
 {
     if (id >= kSongIdCount) return NK_SONG_ERR_NO_SUCH;
-    if (id < kSongPresetCount) return ((state.preset_off >> id) & 1u) ? NK_SONG_ERR_NO_SUCH : NK_SONG_OK;
-    const unsigned bit = id - kSongPresetCount;
-    if (((state.added_used >> bit) & 1u) == 0) return NK_SONG_ERR_NO_SUCH;
-    return ((state.added_ok >> bit) & 1u) ? NK_SONG_OK : NK_SONG_ERR_BAD_SONG;
+    if (id < kSongPresetCount) {
+        if ((state.preset_off >> id) & 1u) return NK_SONG_ERR_NO_SUCH;
+    } else {
+        const unsigned bit = id - kSongPresetCount;
+        if (((state.added_used >> bit) & 1u) == 0) return NK_SONG_ERR_NO_SUCH;
+        if (((state.added_ok >> bit) & 1u) == 0) return NK_SONG_ERR_BAD_SONG;
+    }
+    return ((song_lang_mask(state) >> id) & 1u) ? NK_SONG_OK : NK_SONG_ERR_OTHER_LANG;
 }
 
 // 消す（DELETE）。NK_SONG_OK（消せる）か、NO_SUCH（範囲外・足した曲の番号が空・本体の曲が消してある）か、

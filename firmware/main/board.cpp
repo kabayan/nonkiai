@@ -2,9 +2,14 @@
 
 #include <M5Unified.hpp>
 
+#include <cstdlib>
+
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+
+#include "wire_format.h"
 
 static const char *const kTag = "nk-board";
 
@@ -13,12 +18,39 @@ static bool s_has_display = false;
 static bool s_has_imu = false;
 static int s_codec_sda = 38;
 static int s_codec_scl = 39;
+static uint8_t s_board_kind = NK_BOARD_UNKNOWN;   // DLS-280: nk_board_init() が M5.getBoard() から一度だけ決める（BLE の STATUS 0xA5）
 
 bool nk_board_has_display(void) { return s_has_display; }
 bool nk_board_has_imu(void) { return s_has_imu; }
+uint8_t nk_board_kind(void) { return s_board_kind; }
 int nk_board_codec_sda(void) { return s_codec_sda; }
 int nk_board_codec_scl(void) { return s_codec_scl; }
 
+// DLS-280: M5.getBoard() を wire_format.h の NK_BOARD_* にする。このアプリが載るのは AtomS3R・EchoS3R（board_M5AtomVoiceS3R）と、StackChan のビルド（DLS-281）の
+// StackChan（board_M5StackChan）だけで、ほかは決めない（AtomS3R の派生 board_M5AtomS3RExt・board_M5AtomS3RCam は確かめていないので不明のまま。画面は不明を今までの出し分けにする）。
+static uint8_t board_kind_of(m5::board_t board)
+{
+    switch (board) {
+        case m5::board_t::board_M5AtomS3R:      return NK_BOARD_ATOMS3R;
+        case m5::board_t::board_M5AtomVoiceS3R: return NK_BOARD_ECHOS3R;
+        case m5::board_t::board_M5StackChan:    return NK_BOARD_STACKCHAN;
+        default:                                return NK_BOARD_UNKNOWN;
+    }
+}
+
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-281: StackChan に ES8311 は無い（スピーカーは AW88298、マイクは ES7210。どちらも M5Unified が設定する）。I2C には触れず、読めない・書けないと返す。
+// 音量は M5.Speaker のデジタルの音量だけで掛け（REG32 の鎖は使わない。voice_player.cpp の dsp_reconcile の StackChan の枝）、聞き取りもレジスタを書かないので、呼ばれない。
+// I2C port1 のピンを一時的に切り替える処理（下の AtomS3R・EchoS3R の分）は、StackChan では内部バス（タッチ・IMU・電源）を巻き込むので、ここには持ち込まない。
+bool nk_board_codec_read_reg(uint8_t, uint8_t *) { return false; }
+
+bool nk_board_codec_write_reg(uint8_t, uint8_t, uint8_t *read_back, bool *wrote)
+{
+    if (read_back != nullptr) *read_back = 0;
+    if (wrote != nullptr) *wrote = false;
+    return false;
+}
+#else
 // ES8311 の I2C アドレス（Echo Base / EchoS3R とも 0x18）。
 static constexpr uint8_t kEs8311Addr = 0x18;
 
@@ -42,7 +74,9 @@ bool nk_board_codec_write_reg(uint8_t reg, uint8_t value, uint8_t *read_back, bo
     if (wrote != nullptr) *wrote = did_write;
     return did_write && did_read;
 }
+#endif  // CONFIG_NK_BOARD_STACKCHAN
 
+#if !CONFIG_NK_BOARD_STACKCHAN
 // ---- EchoS3R の判別を M5Unified に任せきりにしない ----
 // M5Unified は画面が見つからず IMU も居ないとき、内部 I2C (SDA45 / SCL0) の ES8311 (0x18) が ACK を返すかを
 // M5GFX のソフト I2C で見て EchoS3R (board_M5AtomVoiceS3R) と判別する。そのソフト I2C は SCL を下げた直後に SDA を
@@ -75,6 +109,7 @@ struct DisplayBoardTag {
     friend type display_board_member(DisplayBoardTag);
 };
 template struct DisplayBoardAccess<DisplayBoardTag, &lgfx::LGFX_Device::_board>;
+#endif  // !CONFIG_NK_BOARD_STACKCHAN（EchoS3R の判別）
 
 void nk_board_init(void)
 {
@@ -83,6 +118,14 @@ void nk_board_init(void)
     // Grove GPIO1/2 belongs to the external IR unit, not an I2C peripheral.
     cfg.external_imu = false;
     cfg.external_rtc = false;
+#if CONFIG_NK_BOARD_STACKCHAN
+    // StackChan（DLS-281。CoreS3 系）: スピーカー（AW88298）もマイク（ES7210）も内蔵で、M5Unified が internal_spk / internal_mic で設定する。
+    // 外付けの Echo Base も、EchoS3R の ES8311 も無いので、下の AtomS3R・EchoS3R の設定（atomic_echo・ES8311 の探索）は持ち込まない。
+    cfg.internal_mic = true;
+    cfg.internal_spk = true;
+    constexpr auto expected_board = m5::board_t::board_M5StackChan;
+    const bool es8311_internal = false;
+#else
     // EchoS3R (board_M5AtomVoiceS3R) の I2S ピンと ES8311 の設定は、M5Unified が internal_mic の
     // ときだけ入れる (同じ分岐で internal_imu も落とす。EchoS3R に IMU は無い)。
     // AtomS3R では internal_mic の有無で Mic / Speaker の最終設定は変わらない: M5Unified の Mic の
@@ -104,8 +147,18 @@ void nk_board_init(void)
     // ES8311 が居ないので（Echo Base のは外部バスの 38/39）ここは偽で、何も変わらない。
     const bool es8311_internal = es8311_on_internal_bus();
     if (es8311_internal) M5.Display.*display_board_member(DisplayBoardTag{}) = m5gfx::board_t::board_M5AtomVoiceS3R;
+#endif
 
     M5.begin(cfg);
+
+#if CONFIG_NK_BOARD_STACKCHAN
+    // 想定の機種でなければ起動しない。StackChan のアプリを別の機種（AtomS3R など）に書くと、M5Unified がその機種の設定で動き、StackChan の想定
+    // （内蔵スピーカー・内部バス）とずれたまま鳴らず・設定を壊しかねない。USB の書き込み画面は、書く前に NKBOARD1 の目印でこの組み合わせを断る（app_board_kind.c）。
+    if (M5.getBoard() != expected_board) {
+        ESP_LOGE(kTag, "Expected board %d, detected board %d", (int)expected_board, (int)M5.getBoard());
+        abort();
+    }
+#endif
 
     // 画面と IMU の有無は、機種名ではなく M5.begin() が見つけた部品で決める。
     // 画面: M5GFX が panel を見つけて init できたときだけ M5Unified は表示を登録する
@@ -116,19 +169,24 @@ void nk_board_init(void)
     s_has_display = M5.getDisplayCount() > 0 && M5.Display.width() > 0 && M5.Display.height() > 0;
     s_has_imu = M5.Imu.isEnabled();
 
-    // ES8311 は AtomS3R では Echo Base 側の外部バス (38/39)、EchoS3R では内部バス (45/0)。
+    // ES8311 は AtomS3R では Echo Base 側の外部バス (38/39)、EchoS3R では内部バス (45/0)。StackChan には無い（-1）。
     const bool is_echos3r = M5.getBoard() == m5::board_t::board_M5AtomVoiceS3R;
     if (is_echos3r) {
         s_codec_sda = 45;
         s_codec_scl = 0;
     }
+#if CONFIG_NK_BOARD_STACKCHAN
+    s_codec_sda = -1;
+    s_codec_scl = -1;
+#endif
 
     if (es8311_internal && !is_echos3r) {
         ESP_LOGE(kTag, "ES8311 is on SDA45/SCL0 but M5Unified chose board=%d, not the EchoS3R preset (M5GFX init changed?)",
                  (int)M5.getBoard());
     }
-    ESP_LOGI(kTag, "M5 begun: board=%d display=%d imu=%d codec I2C SDA%d/SCL%d es8311_internal=%d",
-             (int)M5.getBoard(), (int)s_has_display, (int)s_has_imu, s_codec_sda, s_codec_scl, (int)es8311_internal);
+    s_board_kind = board_kind_of(M5.getBoard());
+    ESP_LOGI(kTag, "M5 begun: board=%d kind=%d display=%d imu=%d codec I2C SDA%d/SCL%d es8311_internal=%d",
+             (int)M5.getBoard(), (int)s_board_kind, (int)s_has_display, (int)s_has_imu, s_codec_sda, s_codec_scl, (int)es8311_internal);
     // IMU が無くて普通なのは EchoS3R だけ。AtomS3R 系で見つからないのは故障の疑いなので、
     // 従来 nk_imu_init() が出していたエラーをここで出す (main は IMU 無しなら nk_imu_init() を呼ばない)。
     if (!s_has_imu && !is_echos3r) {

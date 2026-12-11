@@ -27,11 +27,20 @@ int nonki_mora_unvoiced(float logit);
 /* ids[n] → mo[cap]。モーラ数を返す（負 = 失敗: -1 範囲外の id / -2 cap 不足）。
  * anom は参照実装の anom（子音が母音に続かないまま次の区切りに来た回数）。NULL 可 */
 int nonki_build_moras(const int32_t *ids, int n, nonki_mora *mo, int cap, int *anom);
+/* 英語（語彙 85）の音節。区間の b は母音（予測器を引く pos）。DLS-520 */
+int nonki_build_syllables_en(const int32_t *ids, int n, nonki_mora *mo, int cap, int *anom);
+
+/* DLS-527（レシピの moraF0.qext）: フレームの区間の終わりのトークンを fe[n_mora] に書く（moralib.frame_moras と 1 対 1）。
+ * 「？」系の記号の直前のモーラだけ、記号と直後の `_` まで延ばす。他のモーラは fe = b。 */
+void nonki_mora_frame_ends(const int32_t *ids, int n, const nonki_mora *mo, int n_mora, uint16_t *fe);
+/* blob に印の tensor mora.qext（DT_BYTES 1 B）があれば 1 */
+int nonki_mora_qext(const nonki_weights *w);
 
 /* フレーム区間 [f0, f1) の入力を out[3][f1 - f0]（行 c = out + c*(f1-f0)）に書く。
  * bnd[0..n_ids] は d̂ の累積（bnd[0] = 0, bnd[t+1] = bnd[t] + d[t]）。f1 <= bnd[n_ids] でなければ NONKI_ERR_RANGE。
- * 区間は他の区間に依存しない（モーラ外のフレームの「直前を保持」はモーラ表の逆引きで求める）。 */
-nonki_status nonki_mora_frame_input(const nonki_mora *mo, const nonki_mora_f0 *mf, int n_mora,
+ * 区間は他の区間に依存しない（モーラ外のフレームの「直前を保持」はモーラ表の逆引きで求める）。
+ * fe は nonki_mora_frame_ends の出力（モーラ k の区間 = bnd[a]..bnd[fe[k]+1]）。NULL なら b（今までどおり）。 */
+nonki_status nonki_mora_frame_input(const nonki_mora *mo, const uint16_t *fe, const nonki_mora_f0 *mf, int n_mora,
                                   const int32_t *bnd, int n_ids, int f0, int f1, float *out);
 
 /* --- (d)(e)(f) stream / 一括版で共有する部分（DLS-349 段 2 後半）------------------------------ */
@@ -52,6 +61,12 @@ int nonki_mora_f0_quant(const nonki_weights *w);
  * 失敗: NONKI_ERR_RANGE（語彙外の id）/ NONKI_ERR_SHAPE（cap 不足）/ NONKI_ERR_ARENA / NONKI_ERR_MISSING。 */
 nonki_status nonki_mora_f0_prepare(const nonki_weights *w, nonki_arena *a, const int32_t *ids, int n,
                                  nonki_mora *mo, nonki_mora_f0 *mf, int cap, int *n_mora);
+/* prepare と同じで、予測した値のうち先頭の min(モーラ数, ovr_n) 個を ovr[] で置き換える（歌の入口。DLS-542）。
+ * 置き換えは予測の直後で、集計（nonki_mora_f0_last_stat）と声の高さのずらしより前。ovr == NULL（または ovr_n <= 0）なら prepare そのもの。
+ * `nonki_mora_f0_prepare` はこれを ovr = NULL で呼ぶ薄いラッパ。 */
+nonki_status nonki_mora_f0_prepare_ovr(const nonki_weights *w, nonki_arena *a, const int32_t *ids, int n,
+                                     nonki_mora *mo, nonki_mora_f0 *mf, int cap, int *n_mora,
+                                     const nonki_mora_f0 *ovr, int ovr_n);
 
 /* 予測した F0 に全モーラ・全 3 点で一律に足すずらし（正規化値の単位。DLS-393 の声の高さ）。
  * 正規化値は (log2 F0 − 平均) / sd なので、n 半音 = n / (12·sd)。`nonki_pitch_shift(半音, sd)` がその換算。
@@ -71,6 +86,13 @@ size_t nonki_mora_f0_prepare_bytes(int n, int quant);
  * 設定は次に変えるまで残る。NULL で外す。値は置き場によらない。 */
 void nonki_mora_f0_set_scratch(void *buf, size_t nbytes);
 size_t nonki_mora_f0_scratch_bytes(int n, int quant);
+
+/* `-DNONKI_GRU_RECURRENT_SRAM=1` のコアだけが持つ（旗が無ければ関数も無い。nonkitts.c の冒頭を見る）。
+ * 合成開始前に一度設定する。int8 GRU の実行中だけ、片方向分の重みを 16 B 境界の領域に借りる。
+ * 確保関数が NULL を返したときは元の重みを使う。予測中には設定を変えない。 */
+#if defined(NONKI_GRU_RECURRENT_SRAM) && NONKI_GRU_RECURRENT_SRAM
+void nonki_mora_f0_set_recurrent_allocator(void *(*alloc)(size_t), void (*release)(void *));
+#endif
 
 /* DLS-474: 予測器が採る形（残差ブロック 3 段 + 両方向 GRU）か。blob に `pred.gru.f.wh` が在れば 1。 */
 int nonki_mora_f0_gru(const nonki_weights *w);

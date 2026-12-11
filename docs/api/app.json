@@ -1,1 +1,1 @@
-{"bytes": 1459968, "sha256": "246bc99952c8141f33aa4c05a0b86b4b3cc6771bf4ce6a12f9a141a19eba9423", "version": "1069ab7", "stt32LayoutId": 745319525, "stt32WakeFormats": ["WKH3"], "stt32WakeVarNc": {"encoderVersion": 1, "minNc": 17, "maxNc": 32, "appIntents": 20}}
+{"bytes": 1550896, "sha256": "4c71355824f514e2aeb339ef6cae20433064c969ca9466e525351b2a332c9cc2", "version": "f576fc6", "stt32LayoutId": 1115820457, "stt32WakeFormats": ["WKH3"], "board": "atoms3r", "stt32WakeVarNc": {"encoderVersion": 1, "minNc": 17, "maxNc": 32, "appIntents": 21}}

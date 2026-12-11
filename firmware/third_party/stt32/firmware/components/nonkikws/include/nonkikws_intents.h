@@ -3,7 +3,7 @@
 /*
  * Stable semantic IDs (DLS-240). Model outputs are the matching prefix of these IDs.
  * The legacy 17-output model ends at KAISHI, and the 18-output model adds NONKICHAN.
- * Later outputs are only appended (DLS-1123): 19 adds SING, 20 adds THANK_YOU.
+ * Later outputs are only appended (DLS-1123): 19 adds SING, 20 adds THANK_YOU, 21 adds STORY.
  */
 
 typedef enum {
@@ -27,5 +27,6 @@ typedef enum {
     NONKIKWS_INTENT_NONKICHAN = 17, /* のんきちゃん (wake word, DLS-251 / DLS-1082) */
     NONKIKWS_INTENT_SING = 18,     /* 歌って */
     NONKIKWS_INTENT_THANK_YOU = 19, /* ありがとう (DLS-1125) */
-    NONKIKWS_INTENT_COUNT = 20,
+    NONKIKWS_INTENT_STORY = 20,     /* 物語 (DLS-1133) */
+    NONKIKWS_INTENT_COUNT = 21,
 } nonkikws_intent_t;

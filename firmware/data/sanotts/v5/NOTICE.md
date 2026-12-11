@@ -2,6 +2,8 @@
 
 このディレクトリの pf の声（`man2pf-v5-int8.bin`・`female2pf-v5-int8.bin`）とユーザー辞書（`userdict_v5_20261129d.bin`・`userdict_v5_20261129d_region.bin`）は、nonkiTTS 公開版 v5-20261130-01（https://github.com/kabayan/nonkiTTS の `release.json`）と同じものです。帰属と注意は、同じ公開版の `NOTICE.md`（272cd0d、2026-11-30）に合わせています。
 
+幅 512 のこの pf の声の重み（`man2pf-v5-int8.bin`・`female2pf-v5-int8.bin`）は、公開版（nonkiai）には入りません（2026-12-07 に、公開版の声を幅 256 の 2 声だけにしました）。公開版の声は `../../../../artifacts/tts-r256/` の `female2pf-v5-r256-int8.bin`・`man6qx-v5-r256-int8.bin` で、帰属と注意はそこの `NOTICE.md` にあります。この文書の 3（ユーザー辞書）・4（本辞書）は、その 2 声にも当たります。
+
 ## 1. 声の重み
 
 MIT（同じディレクトリの `LICENSE`。nonkiTTS 公開版の `LICENSE` と同じ）。

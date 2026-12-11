@@ -13,7 +13,7 @@
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const size = bytes => `${Number(bytes).toLocaleString()} B`;
   const flagsText = flags => C.KEYS.map(key => `${key}=${flags?.[key] ?? '不明'}`).join('\n');
-  const voiceText = v => v ? `k=${v.k}${v.k === 1 ? '（整形なし）' : `（中心 ${v.centerHz} Hz / 範囲 ${v.loHz}〜${v.hiHz} Hz / τ ${v.tauMs} ms）`} / vnoise=${Number(v.vnoise.toPrecision(6))}` : '不明';
+  const voiceText = v => v ? `k=${v.k}${v.k === 1 ? '（整形なし）' : `（中心 ${v.centerHz} Hz / 範囲 ${v.loHz}〜${v.hiHz} Hz / τ ${v.tauMs} ms）`} / vnoise=${Number(v.vnoise.toPrecision(6))}${v.sing ? ' / 歌い方の値：Bluetooth では書けません（声の記録の NKVS は USB の書き込みで書きます）' : ''}` : '不明';
   const deviceVoiceText = m => !m ? '未接続' : m.voiceParams !== 1 ? '非対応のファームです（声の値は反映されません）' :
     m.params ? `${m.params.source === 'record' ? '書き込み済みの記録を使用' : '記録なし（既定）'}：k=${m.params.k}${m.params.kSource === 'nvs' && m.params.source === 'record' ? '（端末で変更した値）' : ''} / vnoise=${m.params.vnoise}` : '不明';
   const deviceDictText = m => !m ? '未接続' : !m.dict?.available ? 'dict 領域がありません（辞書は書けません）' :
@@ -40,6 +40,8 @@
     // 旧い区画表の端末（model 枠 1,503,232 B）には v5 の重み（1,576,544 B）が入らない。Bluetooth は区画表を書けないので、USB へ案内する。
     const slotIssue = !dictSel && selected && modelInfo && !fits ? C.slotProblem({capacity:modelInfo.partitionBytes, blobBytes:selected.bytes.length, route:'ble'}) : null;
     const voiceIssue = !dictSel && selected?.manifest && modelInfo ? C.voiceProblem(modelInfo, selected.manifest) : null;
+    // 出力頭の幅（DLS-278）。書く声は実テンソルの幅が 256 で、つないだ端末のアプリの幅と同じでなければならない。幅 512 などの端末へは、Bluetooth では書けない（USB でアプリと声を組にして移す）。
+    const widthIssue = !dictSel && selected?.manifest && modelInfo ? C.bleWidthProblem(selected.bytes, selected.manifest.model.SAAN_DEC_HEAD, modelInfo.model) : null;
     const versionIssue = modelInfo ? C.protocolProblem(modelInfo) : null;
     const supported = modelInfo?.protocol === C.WIRE_VERSION && modelInfo?.available && modelInfo?.maxData >= 32 && modelInfo?.bootReady !== false;
     const idle = !busy && !loading && !connecting && !reconnecting;
@@ -48,7 +50,7 @@
     $('btnReadInfo').disabled = !device?.gatt.connected || busy || connecting || reconnecting;
     $('btnWrite').textContent = dictSel ? 'この辞書を書き込む' : 'このモデルを書き込む';
     $('btnWrite').disabled = !ready || !supported || !selected || (!dictSel && !selected.manifest) || !fits || differences.length > 0 ||
-      Boolean(voiceIssue) || !idle;
+      Boolean(voiceIssue) || Boolean(widthIssue) || !idle;
     $('btnCheck').disabled = !ready || !supported || !selected || (!dictSel && !selected.manifest) || !fits || !idle;
     $('btnAbort').disabled = !busy || !active;
     $('btnReboot').disabled = !ready || !lastResult || lastResult.deviceId !== device?.id || busy || loading || expectingReboot || connecting || reconnecting;
@@ -66,6 +68,7 @@
     else if (!supported) { text = 'モデル書き込み用のファームと十分な MTU が必要です。端末の情報を読み直すか再接続してください'; cls = 'ng'; }
     else if (dictSel && dictIssue) { text = dictIssue; cls = 'ng'; }
     else if (!fits) { text = slotIssue || '重みが端末の model パーティションに収まりません'; cls = 'ng'; }
+    else if (widthIssue) { text = widthIssue; cls = 'ng'; }
     else if (differences.length) { text = 'フラグが一致しないため書き込めません。\n' + differences.join('\n'); cls = 'ng'; }
     else if (voiceIssue) { text = voiceIssue; cls = 'ng'; }
     else if (!dictSel && !selected.manifest) { text = 'フラグを照合できないので書けません。model-builder の bundle（.zip）を選んでください'; cls = 'ng'; }
@@ -234,8 +237,12 @@
     $('result').textContent = 'まだ書き込んでいません'; $('hashResult').textContent = '照合待ち';
     update(); return ++selectionToken;
   }
+  const ENGLISH_BLE = '英語の声と英語の辞書は Bluetooth では書けません。USB の書き込み画面で、声と辞書を組で書いてください';
   async function finishSelection(token, input, name, manifest) {
     const prepared = await C.prepareModel(input, name, manifest);
+    // 英語の声は dict 区画に英語の辞書のイメージ（2.5 MB）が組で要り、Bluetooth ではそれを書かない（DLS-306）
+    let vocab = null; try { vocab = C.weightsVocab(prepared.bytes); } catch (_) { /* 読めない重みは prepareModel の範囲外 */ }
+    if (C.langOfVocab(vocab) === 'en') throw new Error(ENGLISH_BLE);
     if (token !== selectionToken) return;
     selected = prepared;
     $('selectionState').textContent = `${name}：${size(selected.bytes.length)}\nSHA-256：${selected.sha}`;
@@ -249,8 +256,8 @@
     const token = beginSelection();
     try {
       const response = await fetchLocal(builderRequest(run.downloadUrl, runsBuilder));
-      // 一覧の run の voice は声の名前。build-flags の voice.vnoise は run.vnoise で届くので、manifest の形に戻す。
-      const manifest = {...run, voice:run.vnoise === undefined ? undefined : {vnoise:run.vnoise}};
+      // 一覧の run の voice は声の名前。build-flags の voice.vnoise は run.vnoise、voice.sing は run.sing で届くので、manifest の形に戻す。
+      const manifest = C.runManifest(run);
       await finishSelection(token, await response.arrayBuffer(), run.run + '.bin', manifest);
     } catch (error) { $('selectionState').textContent = error.message; log(error.message, 'ng'); }
     finally { loading = false; update(); }
@@ -267,6 +274,7 @@
     const token = beginSelection('dict');
     try {
       const prepared = await C.prepareDict(await file.arrayBuffer(), file.name);
+      if (prepared.lang !== 'ja') throw new Error(ENGLISH_BLE);
       if (token !== selectionToken) return;
       selected = prepared;
       $('dictState').textContent = `${file.name}：${size(prepared.bytes.length)}\nSHA-256：${prepared.sha}\n辞書の形：先頭 K1D1・版 ${prepared.bytes[4] | (prepared.bytes[5] << 8)}`;

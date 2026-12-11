@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8"><script src="i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="blue-plush-bear.png" type="image/png">
 <title>のんきちゃんの設定</title>
@@ -41,8 +41,8 @@
   .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 18px; background: var(--pink-pale); padding: 8px; object-fit: contain; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
   .brand h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
   .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-  /* 副題の後ろに出す 2 つの版は同じ見た目（同じクラス）: 画面の版 #pageVersion（読み込んだときから、DLS-239）と、接続中だけの端末のファームの版
-     #fwVersion（DLS-214）。inline-block にして「· 画面 <日時>」「· ファーム <版>」をそれぞれひとかたまりで次の行へ送る
+  /* 副題の後ろに出す 2 つの版は同じ見た目（同じクラス）: 画面の版 #pageVersion（読み込んだときから、コミット、DLS-298）と、接続中だけの端末のファームの版
+     #fwVersion（DLS-214）。inline-block にして「· <コミット>」「· ファーム <版>」をそれぞれひとかたまりで次の行へ送る
      （先頭の空白は消えるので margin で戻す）。かたまり自身が行より長いときだけ、空白と - で、それでも足りなければ途中で折る。 */
   .brand .fw-version { display: inline-block; max-width: 100%; margin-left: .3em; color: var(--muted); font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }
   .brand .fw-version:empty { display: none; }
@@ -116,9 +116,8 @@
   .select-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 20px; font-weight: 700; }
   .select-row select { min-width: 0; border: 2px solid var(--line); border-radius: 12px; padding: 8px 10px; color: var(--brown); background: #fffdfb; }
   .hint { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
-  .links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 19px; padding-left: 2px; }
-  .links a { color: var(--pink-dark); font-size: 13px; text-decoration: none; }
-  .links a:hover { text-decoration: underline; }
+  .links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 19px; }
+  .links a { color: var(--pink-dark); }   /* ほかの画面へのリンクは、設定・書き込み・IMU 収録の画面と同じ見た目 */
   .footer { margin-top: 20px; color: var(--muted); font-size: 12px; text-align: center; }
   @media (max-width: 700px) {
     .page { width: min(100% - 20px, 560px); padding-top: 18px; }
@@ -183,7 +182,7 @@
   <header class="topbar">
     <div class="brand">
       <img class="brand-mark" src="blue-plush-bear.png" alt="青い編みぐるみのくま">
-      <div><h1>のんきちゃん</h1><p>なまえをつけて、いっしょに遊ぼう<span id="pageVersion" class="fw-version"></span><span id="fwVersion" class="fw-version"></span></p></div>
+      <div><h1>のんきちゃん</h1><p>なまえをつけて、いっしょに遊ぼう<span id="pageVersion" class="fw-version" data-prefix=" · "></span><span id="fwVersion" class="fw-version"></span></p></div>
     </div>
     <div class="connect-box">
       <span id="connectionState" class="connection-state">つないでね</span>
@@ -324,8 +323,8 @@
       <label class="select-row" for="listenModeInput"><span>お話の聞きとりモード</span>
         <select id="listenModeInput" disabled><option value="0" selected>ぬいぐるみ</option><option value="1">おもちゃ</option></select></label>
       <p id="listenModeState" class="hint">本体につなぐと設定を読み込みます。</p>
-      <label class="toggle-row"><input id="servoInput" type="checkbox" disabled><span>サーボ（SG90）</span></label>
-      <p id="servoHint" class="hint">Groveにつないだサーボが、電源を入れたときに初期の位置へ動き、話している間だけゆっくり左右に動きます。話し終えたらその場で止まり、何もしていないときは顔の瞬きに合わせて少しだけ動きます。外付けのIRとは同じ端子を使うので、どちらか一方だけ使えます。使わないときは端子に何も出しません。</p>
+      <label class="toggle-row"><input id="servoInput" type="checkbox" disabled><span>サーボで動く</span></label>
+      <p id="servoHint" class="hint">話す・歌うときに、AtomS3R は Grove につないだサーボ（SG90）が、StackChan は首が動きます。AtomS3R のサーボは、電源を入れたときに初期の位置へ動き、話している間だけゆっくり左右に動きます。話し終えたらその場で止まり、何もしていないときは顔の瞬きに合わせて少しだけ動きます。AtomS3R では外付けのIRと同じ端子を使うので、どちらか一方だけ使えます（StackChan も、外付けのIRを選んでいる間は有効にできません）。使わないとき、AtomS3R は Grove の端子へサーボの信号（PWM）を出しません（外付けのIRを選んでいれば、その端子はIRが使います）。</p>
       <p id="servoState" class="hint" role="status">本体につなぐと設定を読み込みます。</p>
       <div class="links">
         <a href="settings.html">設定（モード・発話）へ →</a>
@@ -378,6 +377,7 @@
   <p class="footer">本体から動きが届くと、ここに大きく表示します。</p>
 </main>
 
+<script src="page-version.js" defer></script>
 <script>
 (() => {
   'use strict';
@@ -419,8 +419,11 @@
   const STATUS_IR_PIN = 0x9D;
   let irPin = null;
   let irPinSaving = false;
-  // DLS-250: サーボ（Grove 黄線 GPIO2 の SG90）。外付けIR（ir_pin=1）と同じ GPIO2 なので同時には使えず、本体は
+  // DLS-250: サーボ（AtomS3R は Grove 黄線 GPIO2 の SG90）。外付けIR（ir_pin=1）と同じ GPIO2 なので同時には使えず、本体は
   // 外付けIRを選んでいる間の有効化と、サーボが有効の間の外付けIRへの変更を拒む。画面は拒まれる側の操作を無効にして理由を示す。
+  // この画面は AtomS3R と StackChan で共通。同じ CTRL 0x29 / STATUS 0xA0 で「サーボで動く」を入り切りし、何を動かすかは端末が決める
+  // （StackChan は首の2軸。外付けIR（ir_pin=1）の間は有効にできないのも同じなので、下の拒否の文言は両機種で出る）。
+  // 状態の文言は、機種で違う動き（Grove の端子・初期の位置・瞬き）には「AtomS3R」と付ける。
   const CTRL_SERVO = 0x29;          // [0x29][有効 0/1]
   const STATUS_SERVO = 0xA0;        // 同じ 2 バイトで本体が通知する（変更後・購読開始時・設定の読み直し後。拒否したときも今の値）
   const SERVO_BLOCKED_BY_IR = '外付けIRを選んでいる間はサーボを使えません。';
@@ -428,6 +431,7 @@
   // 外付けIR（GPIO2）の送信が進行中・順番待ちの間は、送信先を内蔵へ替えた後でも有効にできない（本体が断る。進行中の送信から GPIO2 を奪わない）。
   const SERVO_WAIT_IR_SEND = '外付けIRの送信が終わってから、サーボを有効にできます。';
   const SERVO_REFUSED_IR_SEND = '本体が受け付けませんでした。外付けIRの送信が終わってから、もう一度試してください。';
+  const SERVO_OFF_NOTE = '無効です。サーボは動きません。AtomS3R では、Grove の端子へサーボの信号（PWM）を出していません。';   // 端子そのものは外付けのIR（ir_pin=1）が使うことがあるので、「何も出していない」とは言わない（DLS-280 の review P2）
   const SERVO_REPLY_TIMEOUT_MS = 4000;
   let servoEnabled = null;          // 本体が最後に通知したサーボの設定（true / false。まだ届いていなければ null）
   let servoSaving = false;          // 送ってから本体の返事（STATUS 0xA0）が届く（または SERVO_REPLY_TIMEOUT_MS たつ）まで true。この間は押せない
@@ -463,12 +467,12 @@
     updateServoInput();
     if (servoEnabled === null) return;
     $('servoState').textContent = servoEnabled
-      ? '有効です。電源を入れたとき初期の位置へ動き、話している間は左右に動き、何もしていないときは瞬きに合わせて少し動きます。'
+      ? '有効です。話す・歌うときに動きます。AtomS3R のサーボは、電源を入れたとき初期の位置へ動き、何もしていないときは瞬きに合わせて少し動きます。'
       : irPin === 1
         ? `${SERVO_BLOCKED_BY_IR}使うには、IRテスト送信の送信先を「内蔵」にしてください（「おもちゃ」モードで選べます）。`
         : irSendingExternal()
           ? SERVO_WAIT_IR_SEND
-          : '無効です。Groveの端子には何も出していません。';
+          : SERVO_OFF_NOTE;
   }
   // 送信先・サーボの状態・IRテストの進み具合が変わったとき。送った値の返事を待っている間は、文言（保存中…）を替えない。
   function refreshServo() {
@@ -490,7 +494,7 @@
   const STATUS_MOTION_SPEECH = 0x89;
   const STATUS_INTENT = 0x8A;
   const INTENT_LABELS = ['前進', '後退', '右', '左', '名前', '天気', 'なんじ', '元気', 'ほめる',
-    'はい', 'いいえ', 'おはよう', 'おやすみ', '上', '下', '停止', '開始', '歌って', 'ありがとう'];
+    'はい', 'いいえ', 'おはよう', 'おやすみ', '上', '下', '停止', '開始', '歌って', 'ありがとう', '物語'];
   const STATUS_VOICE_VOL = 0x91;
   const STATUS_NAME = 0x92;
   const STATUS_NAME_RESULT = 0x93;
@@ -586,11 +590,6 @@
   };
   const TOKYO_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
-  });
-  // 画面の版（DLS-239）の書式。秒まで出す（同じ分の中で画面を変えても版が変わるように）。hourCycle は h23（hour12: false だと深夜 0 時が「24」になる）。
-  const PAGE_VERSION_FORMAT = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   });
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -880,26 +879,6 @@
     renderWeather();
   }
 
-  // 画面（このページ）の版（DLS-239）。document.lastModified（ブラウザがページの更新日時を、その端末の時刻で "MM/DD/YYYY HH:mm:ss" と
-  // 書いたもの。サーバが Last-Modified を返さないときは開いた時刻）を、東京時刻の "YYYY-MM-DD HH:MM:SS" に直す。
-  // 読めない・日付として不正・書式が崩れたときは ''（版を出さない）。
-  function formatPageVersion(lastModified) {
-    if (typeof lastModified !== 'string') return '';
-    const time = Date.parse(lastModified);
-    if (!Number.isFinite(time)) return '';
-    const parts = Object.fromEntries(PAGE_VERSION_FORMAT.formatToParts(new Date(time)).map((part) => [part.type, part.value]));
-    const text = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
-    return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text) ? text : '';
-  }
-
-  // 画面の版を、副題の後ろに「 · 画面 <版>」で出す。ページを読み込んだときに 1 回だけ呼ぶ（接続・切断では書き換えない）。
-  // 読めなければ空のまま（:empty で場所を取らない）。文字は textContent だけで入れる。
-  function renderPageVersion() {
-    let version = '';
-    try { version = formatPageVersion(document.lastModified); } catch (error) { /* 読めなければ出さない */ }
-    $('pageVersion').textContent = version ? ` · 画面 ${version}` : '';
-  }
-
   // 接続中の端末で動いているファームの版を、副題の後ろに出す（DLS-214）。版は INFO の app（ビルド時の git describe）。
   // app の無い旧ファーム・INFO を読めなかったとき・未接続では空にする。文字は textContent だけで入れる。
   function renderFwVersion(connected) {
@@ -1181,6 +1160,9 @@
       toyLoaded.add(key);
       if (toyLoaded.size === 4 && !toySaving) $('toyReplyState').textContent = '本体の返事を読み込みました。';
       updateVoiceInputs();
+    } else if (op === 0xA6 && view.byteLength === 2) {
+      // 声の言語 [0xA6][lang:u8]（DLS-315、2 = 英語）。画面の言語をボタンで選んでいなければ、英語の声の端末で画面も英語にする（DLS-324）
+      globalThis.nkI18n?.followDevice(view.getUint8(1) === 2);
     } else if (op === STATUS_MOTION && view.byteLength >= 10) {
       const eventId = view.getUint8(1);
       speechMotion = { eventId, seq: view.getUint32(2, true) };
@@ -1226,7 +1208,7 @@
       if (requested !== null && requested !== servoEnabled) {
         $('servoState').textContent = irPin === 1 ? `本体が受け付けませんでした。${SERVO_BLOCKED_BY_IR}` : SERVO_REFUSED_IR_SEND;
       } else if (requested !== null) {
-        $('servoState').textContent = `本体に保存済みです。${servoEnabled ? '有効です。初期の位置へ動きます。' : '無効です。Groveの端子には何も出していません。'}`;
+        $('servoState').textContent = `本体に保存済みです。${servoEnabled ? '有効です。話す・歌うときに動きます（AtomS3R のサーボは、初期の位置へ動きます）。' : SERVO_OFF_NOTE}`;
       }
     } else if (op === STATUS_LISTEN_MODE && view.byteLength === 2 && view.getUint8(1) < LISTEN_MODE_TEXT.length) {
       const mode = listenMode = view.getUint8(1);
@@ -2150,7 +2132,6 @@
     $(key).addEventListener('input', updateVoiceInputs);
     $(key + 'Reset').addEventListener('click', () => { $(key).value = TOY_DEFAULTS[index]; updateVoiceInputs(); });
   });
-  renderPageVersion();
   initWeatherPlace();
   updateVoiceInputs();
   renderMode(false);

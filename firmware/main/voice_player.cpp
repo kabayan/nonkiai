@@ -29,11 +29,23 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+
+#if CONFIG_NK_BOARD_STACKCHAN
+#include "subtitle.h"          // DLS-284: 字幕。StackChan のビルドだけ（nonkiai-stackchan-dev ab4668f の移し）
+#include "stackchan_head.h"    // DLS-284: 首の動き（歌の流れに合わせる）。同上
+#endif
 
 #include "nk_tts.h"
+#if CONFIG_NK_BOARD_STACKCHAN
+#include "nk_sing.h"           // DLS-284: 歌詞の字幕（sing_lyrics_begin が曲を解析する）
+#include "nk_en_lyrics.h"      // DLS-320: 英字の歌詞の英語の曲の字幕（書いた語）
+#endif
 #include "boot_progress.h"
 #include "voice_config.h"
 #include "filler_table.h"
+#include "phrase_table.h"      // DLS-307: 言語ごとの決まり文句
+#include "listen_messages.h"   // DLS-338: 物語の前置き・題名・本文
 #include "imu_sampler.h"
 #include "trivia_table.h"
 #include "task_stack_sizes.h"
@@ -114,7 +126,15 @@ static int16_t *s_dsp_scratch = nullptr;                 // 永続の PCM（フ�
 static size_t s_dsp_scratch_cap = 0;
 
 // 利得の計算に使う REG32。確かめられていなければ、いちばん大きい DAC 利得（0xFF）を前提にする（実際の値はそれ以下なので、割れない側）。
-static uint8_t dsp_effective_reg() { return s_reg32_known ? s_reg32 : nk::dsp::kDacRegMax; }
+static uint8_t dsp_effective_reg() {
+#if CONFIG_NK_BOARD_STACKCHAN
+    // DLS-281: StackChan の AW88298 に、ES8311 の REG32 のような DAC の利得は無い（M5Unified が決めた固定の設定で、音量は M5 のデジタルの音量だけ）。
+    // 後ろの利得は M5 の減衰だけ（DAC の利得は 1 倍 = 0 dB の値）として数える。0xFF（+32 dB）で数えると、リミッタ入のとき上限が 1/40 に下がり、声がつぶれる。
+    return nk::dsp::kDacRegUnity;
+#else
+    return s_reg32_known ? s_reg32 : nk::dsp::kDacRegMax;
+#endif
+}
 
 static void dsp_refresh_live() {
     const uint8_t m5 = M5.Speaker.getVolume();            // 後ろの鎖が実際に掛ける M5 の音量（255 / 0 / 旧い鎖の値）
@@ -127,8 +147,12 @@ static void dsp_refresh_live() {
     const float down = nk::dsp::m5_gain(m5, s_spk_mag) * nk::dsp::dac_gain(reg);  // M5 の減衰 × DAC 利得（リミッタより後ろの鎖）
     // リミッタが要るのは、リミッタの後ろの利得が 1 倍を超えるか、ソフトの利得が 1 倍を超える（int16 に収まらない）とき。
     s_dsp.set_live(nk::dsp::limiter_ceiling(m5, s_spk_mag, reg), down > 1.0f || s_dsp.config().gain > 1.0f);
+#if CONFIG_NK_BOARD_STACKCHAN
+    s_dsp.set_would_clip_level(0);                        // ES8311 の旧い鎖が無いので、「旧い鎖で割れる標本」は数えない
+#else
     const float g_old = nk::dsp::old_chain_gain(v, s_spk_mag);
     s_dsp.set_would_clip_level(g_old > 1.0f ? static_cast<int>(32768.0f / g_old) : 0);
+#endif
 }
 
 // 遅らせている音量の引き上げ（なければ -1）。
@@ -186,6 +210,29 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
     c.eq = nk::dsp::request_eq(req);
     c.eq_cut_db = nk::dsp::request_eq_cut_db(req);
     s_spk_mag = M5.Speaker.config().magnification;
+#if CONFIG_NK_BOARD_STACKCHAN
+    // DLS-281: StackChan の AW88298 は M5Unified が初期化する（nonkiai-stackchan-dev の voice_player.cpp の dsp_reconcile と同じ組み立て）。ES8311 の REG32 は無いので、
+    // I2C は使わない（i2c_ok は見ない）。音量は M5 のデジタルの音量（M5.Speaker.setVolume）だけで掛け、論理音量 v をそのまま M5 の音量にする（M5 の音量 = v。
+    // Speaker.begin / end をまたいでも変わらないので、スピーカーが止まっている間も同じ）。ソフトの利得は足さない（リミッタ・EQ は設定どおり PCM に掛かる）。
+    // 遅らせていた音量の引き上げ（リミッタ入のとき、または再生が残っているとき）は、この関数で最新の要求として取り込む（dsp_commit_chain）。
+    (void)i2c_ok;
+    const int pending = dsp_peek_pending_volume();
+    const uint8_t volume = pending >= 0 ? static_cast<uint8_t>(pending) : s_vol_applied.load();
+    const uint8_t m5_before = M5.Speaker.getVolume();
+    const nk::dsp::VolumeCommit commit = dsp_commit_chain(volume, volume, dsp_queue_empty());
+    const uint8_t m5_after = M5.Speaker.getVolume();
+    c.gain = 1.0f;
+    c.ceiling = nk::dsp::kCeiling;
+    s_dsp.configure(c);
+    s_dsp_live_reg = static_cast<uint8_t>(~dsp_effective_reg());  // set_live を作り直させる
+    dsp_refresh_live();
+    s_dsp_guard.store(c.limiter);
+    if (c.limiter || c.eq || m5_before != m5_after) {
+        ESP_LOGI(kTag, "[DSP] %s: 音量=%u M5 の音量=%u -> %u（StackChan: M5 のデジタルの音量だけ。REG32 なし）リミッタ=%s EQ=%s（5 kHz を -%u dB）%s",
+                 why, (unsigned)commit.applied, (unsigned)m5_before, (unsigned)m5_after, c.limiter ? "入" : "切", c.eq ? "入" : "切", (unsigned)c.eq_cut_db,
+                 commit.pending >= 0 ? " ※音量の引き上げは次の機会に取り込む" : "");
+    }
+#else
     // スピーカーが止まっている（Speaker.end の後・begin の前）間は、次の begin（M5Unified が playRaw / tone の中で暗黙に呼ぶものも含む）が REG32 を 0xFF へ
     // 戻すので、計画の REG32 を前提にできない。I2C も使わず、旧い鎖（M5 の音量 = v、REG32 は 0xFF として見る）にしておく。止まっている間に M5 の音量を
     // 255 へ上げると、そのあと暗黙に begin されたとき 255 × 0xFF = 2.45 倍で鳴る。
@@ -308,6 +355,7 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
                  io_failed ? " ※ES8311 を書き換えなかった・書けなかった" : "",
                  s_reg32_known ? "" : " ※実際の値が分からないので、旧い鎖（M5 の音量 = v）・補償なし・上限は REG32=0xFF でも割れない値（次の機会に確かめ直す）");
     }
+#endif  // CONFIG_NK_BOARD_STACKCHAN
 }
 
 // 発話の頭（IMU を止めて idle を待ってから）に呼ぶ。設定の取り込みと、1 発話の統計の初期化。
@@ -441,10 +489,18 @@ struct HtsPlayStreamCtx {
     size_t prebuf_threshold = 0;
     size_t total_buffered = 0;
     bool playback_started = false;
+#if CONFIG_NK_BOARD_STACKCHAN
+    int *underruns = nullptr;
+    bool conversation = false;   // 会話の返事（nk_synthesize_conversation）。長い返事は先行と投入を大きくする
+    bool long_preroll = false;
+#endif
     uint32_t t_request = 0;
     uint32_t t_first_play = 0;
     // DLS-031: フィラー再生終了予定時刻 (t_request 基準の相対 ms)。フィラー無しの経路では 0。
     uint32_t filler_end_ms = 0;
+#if CONFIG_NK_BOARD_STACKCHAN
+    bool lead_filler = false;   // 本文の前にフィラーを鳴らし済み（分割する返事のフィラー nk_split_filler を重ねない）
+#endif
     std::vector<int16_t> prebuf;
     // DLS-033 (診断ログ): 本文 PCM の先頭無音・末尾無音を、本文全体を保持せずに計測する。
     // コールバックをまたいで通し番号を進め、最後に |x| > 500 を観測したグローバル位置だけ覚える。
@@ -550,6 +606,15 @@ static bool hts_stream_consumer_cb(const int16_t *samples, size_t count,
 constexpr size_t kTtsPullSamples = 2048;
 constexpr size_t kTtsPrerollSamples = 8192;
 constexpr int kTtsRingN = 3;
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-284（nonkiai-stackchan-dev DLS-085）: 通常の先行は4プル、投入は1プルずつ。StackChan の長い返答は8プル先行、4プルずつ投入する。
+// PCM バッファは playRaw が読み切るまで保持する。リングは再生中と待機中に加えて充填用の1本を持つ。
+constexpr size_t kTtsLongPacketSamples = 4 * kTtsPullSamples;
+constexpr size_t kTtsLongPrerollSamples = 8 * kTtsPullSamples;
+constexpr size_t kTtsLongSpeechSamples = 2 * kTtsLongPrerollSamples;
+constexpr size_t kTtsMaxPacketSamples = kTtsLongPacketSamples;
+constexpr size_t kTtsMaxPrerollSamples = kTtsLongPrerollSamples;
+#endif
 static int16_t *s_nk_pre = nullptr;
 static int16_t *s_nk_ring[kTtsRingN];
 static size_t s_nk_ridx = 0;
@@ -566,14 +631,32 @@ static bool s_diag_skip = false;
 static int s_diag_underruns = 0;
 static int64_t s_diag_first_us = 0;
 
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-093: 字幕。区間（1 回で合成する文なら文全体）の頭の音をスピーカーへ渡すときに、その音が鳴り始める時刻と区間の長さを知らせる。
+// 区間の頭（発話の最初の chunk・境目）で長さを預け、最初に渡すときに鳴り始めの時刻（それまでに渡した音の鳴り終わり）を決める。
+static uint32_t s_sub_seg_pending = 0;
+static void sub_segment_start() {
+    if (s_sub_seg_pending == 0) return;
+    const int64_t now = esp_timer_get_time();
+    nk_subtitle_segment(std::max(now, s_nk_play_end_us), static_cast<int64_t>(s_sub_seg_pending) * 1000000 / kTtsSampleRate);
+    s_sub_seg_pending = 0;
+}
+#endif
+
 static bool nk_stream_consumer_cb(const int16_t *samples, size_t count,
                                   size_t total_estimated_samples, void *user_ctx) {
     auto *ctx = static_cast<HtsPlayStreamCtx *>(user_ctx);
     if (s_abort_requested.load()) return false;
     if (s_nk_pre == nullptr) {
+#if CONFIG_NK_BOARD_STACKCHAN
+        s_nk_pre = static_cast<int16_t *>(heap_caps_malloc(kTtsMaxPrerollSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        for (int i = 0; i < kTtsRingN; ++i)
+            s_nk_ring[i] = static_cast<int16_t *>(heap_caps_malloc(kTtsMaxPacketSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#else
         s_nk_pre = static_cast<int16_t *>(heap_caps_malloc(kTtsPrerollSamples * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         for (int i = 0; i < kTtsRingN; ++i)
             s_nk_ring[i] = static_cast<int16_t *>(heap_caps_malloc(kTtsPullSamples * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#endif
         if (!s_nk_pre || !s_nk_ring[0] || !s_nk_ring[1] || !s_nk_ring[2]) {
             ESP_LOGE(kTag, "TTS 再生バッファの確保に失敗");
             // 次の発話で確保し直せるように、確保できた分も返して全部 nullptr に戻す
@@ -586,6 +669,50 @@ static bool nk_stream_consumer_cb(const int16_t *samples, size_t count,
             return false;
         }
     }
+#if CONFIG_NK_BOARD_STACKCHAN
+    if (ctx->total_buffered == 0) {
+        s_nk_fill = 0;
+        s_nk_in_preroll = true;
+        s_sub_seg_pending = nk_tts_segment_samples();   // DLS-093: 最初の区間（文全体）の長さ
+        // 分割する長い返事は total_estimated_samples が SIZE_MAX（全体の長さが未定）なので、長い返事として扱う。
+        // 全区間を PSRAM にためてから鳴らす作り（DLS-056）はやめ、合成しながら流す（DLS-085。RTF が 1 を下回った）。
+        ctx->long_preroll = ctx->conversation && total_estimated_samples >= kTtsLongSpeechSamples;
+    }
+    size_t prefill = kTtsPrerollSamples;
+    size_t packet = kTtsPullSamples;
+    if (ctx->long_preroll) {
+        prefill = kTtsLongPrerollSamples;
+        packet = kTtsLongPacketSamples;
+    }
+    while (count != 0) {
+        const size_t limit = s_nk_in_preroll ? prefill : packet;
+        int16_t *dst = s_nk_in_preroll ? s_nk_pre : s_nk_ring[s_nk_ridx];
+        const size_t n = std::min(count, limit - s_nk_fill);
+        std::memcpy(dst + s_nk_fill, samples, n * sizeof(int16_t));
+        samples += n;
+        count -= n;
+        s_nk_fill += n;
+        ctx->total_buffered += n;
+        if (s_nk_fill < limit && ctx->total_buffered < total_estimated_samples) continue;
+
+        if (s_diag_on) {
+            if (!s_nk_in_preroll) {
+                if (s_diag_skip) s_diag_skip = false;
+                else if (M5.Speaker.isPlaying(kVoiceChannel) == 0) ++s_diag_underruns;
+            }
+            if (s_diag_first_us == 0) s_diag_first_us = esp_timer_get_time();
+        }
+        if (ctx->underruns && !s_nk_in_preroll && !M5.Speaker.isPlaying(kVoiceChannel)) ++*ctx->underruns;
+        sub_segment_start();
+        const bool accepted = play_voice_pcm(dst, s_nk_fill);
+        if (s_nk_in_preroll) s_nk_in_preroll = false;
+        else s_nk_ridx = (s_nk_ridx + 1) % kTtsRingN;
+        s_nk_fill = 0;
+        if (!accepted || s_abort_requested.load()) return false;
+    }
+    return !s_abort_requested.load();
+}
+#else
     size_t seen = ctx->total_buffered;
     if (seen == 0) { s_nk_fill = 0; s_nk_in_preroll = true; }
     int16_t *dst = s_nk_in_preroll ? s_nk_pre : s_nk_ring[s_nk_ridx];
@@ -609,13 +736,23 @@ static bool nk_stream_consumer_cb(const int16_t *samples, size_t count,
     }
     return !s_abort_requested.load();
 }
+#endif
 
 
 // 半端にたまっている分を送る（合成の最後・区間の境目）
 static void nk_consumer_flush() {
     if (s_nk_fill == 0) return;
+#if CONFIG_NK_BOARD_STACKCHAN
+    if (s_abort_requested.load()) {
+        s_nk_fill = 0;
+        return;
+    }
+#endif
     int16_t *src = s_nk_in_preroll ? s_nk_pre : s_nk_ring[s_nk_ridx];
     if (s_diag_on && s_diag_first_us == 0) s_diag_first_us = esp_timer_get_time();
+#if CONFIG_NK_BOARD_STACKCHAN
+    sub_segment_start();
+#endif
     play_voice_pcm(src, s_nk_fill);
     if (s_nk_in_preroll) s_nk_in_preroll = false;
     else s_nk_ridx = (s_nk_ridx + 1) % kTtsRingN;
@@ -629,6 +766,9 @@ static int16_t *s_nk_zero = nullptr;
 static void nk_boundary_cb(void *) {
     if (s_diag_on) s_diag_skip = true;
     nk_consumer_flush();
+#if CONFIG_NK_BOARD_STACKCHAN
+    s_sub_seg_pending = nk_tts_segment_samples();   // DLS-093: 次の区間（文）の長さ。鳴り始めの時刻は、下の間の無音の後に最初の音を渡すときに決まる
+#endif
     const nk_boundary_info_t bi = nk_boundary_info();
     const int64_t now = esp_timer_get_time();
     const int64_t idle_us = now > s_nk_play_end_us ? now - s_nk_play_end_us : 0;
@@ -651,9 +791,42 @@ static void nk_boundary_cb(void *) {
     }
 }
 
+#if CONFIG_NK_BOARD_STACKCHAN
+static void nk_split_filler(void *user);   // 下の TtsFiller の後に置く（DLS-087）
+
+static esp_err_t nk_synthesize_conversation(const char *text, HtsPlayStreamCtx &ctx) {
+    ctx.conversation = true;
+    const int64_t started = esp_timer_get_time();
+    const bool report = !s_diag_on;
+    if (report) {
+        s_diag_on = true;
+        s_diag_skip = false;
+        s_diag_underruns = 0;
+        s_diag_first_us = 0;
+    }
+    // 区間の境目は nk_boundary_cb（文の間を 0.5 s に揃える無音。境目で合成を待った時間もこの 0.5 s に含める）
+    nk_tts_set_split_cb(nk_split_filler);
+    esp_err_t result = nk_tts_synthesize_text_stream(text, nk_stream_consumer_cb, &ctx);
+    nk_tts_set_split_cb(nullptr);
+    ctx.conversation = false;
+    const nk_utt_stats_t stats = nk_tts_last_stats();
+    const size_t prefill = ctx.long_preroll ? kTtsLongPrerollSamples : kTtsPrerollSamples;
+    const size_t packet = ctx.long_preroll ? kTtsLongPacketSamples : kTtsPullSamples;
+    nk_consumer_flush();
+    ESP_LOGI(kTag, "[TTS PLAYBACK] preroll=%u packet=%u underruns=%d samples=%u segments=%u "
+             "steady_us=%u budget_us=%u onset_ms=%d result=%s",
+             (unsigned)prefill, (unsigned)packet, s_diag_underruns, (unsigned)stats.samples, (unsigned)stats.segments,
+             (unsigned)stats.full_med_us, (unsigned)stats.chunk_us,
+             s_diag_first_us >= started ? (int)((s_diag_first_us - started) / 1000) : -1,
+             esp_err_to_name(result));
+    if (report) s_diag_on = false;
+    return result;
+}
+#endif
+
 // ---- 起動時に TTS でフィラーを合成して PSRAM にためる（22,050 Hz int16。末尾に kFillerPauseMs の無音を含む）----
 struct TtsFiller { const int16_t *pcm; size_t n; };   // 永続の PCM。書き換えない（DSP は作業領域へ写して通す）
-static TtsFiller s_nk_fillers[9];   // 0..7 = kFillerTable、8 = trivia_intro（kTriviaPrefix）
+static TtsFiller s_nk_fillers[9];   // 0..7 = kFillerTable、8 = trivia_intro（kTriviaPrefix、英語の声は kTriviaIntroEn）
 static const char kTriviaIntroPath[] = "/filler/trivia_intro.wav";
 static const TtsFiller *nk_filler_find(const char *wav_path) {
     if (wav_path == nullptr) return nullptr;
@@ -662,6 +835,25 @@ static const TtsFiller *nk_filler_find(const char *wav_path) {
     if (std::strcmp(kTriviaIntroPath, wav_path) == 0) return s_nk_fillers[8].pcm ? &s_nk_fillers[8] : nullptr;
     return nullptr;
 }
+#if CONFIG_NK_BOARD_STACKCHAN
+
+// 分割する長い返事（天気など）の頭に、考えている相づちを 1 つ鳴らす（ユーザー指定。DLS-087）。
+// 1 文目を先読みして鳴らし始めるまでの約 1.8 秒を埋める。フィラーを鳴らし済みの経路（lead_filler）では鳴らさない。
+static void nk_split_filler(void *user) {
+    nk_subtitle_split();   // DLS-093: 字幕を文ごとにする（区間の頭の音を渡すたびに sub_segment_start が次の文の時刻と長さを知らせる）
+    auto *ctx = static_cast<HtsPlayStreamCtx *>(user);
+    if (ctx->lead_filler || s_abort_requested.load()) return;
+    if (nk_tts_split_by_command()) return;   // DLS-332: 発話時コマンド `###` で分けた文は長い返事ではない。相づちを鳴らさない
+    static const struct { const char *text, *wav; } kLead[] = {
+        {"えーっと", "/filler/eetto.wav"}, {"えっとね", "/filler/ettone.wav"}, {"うーんと", "/filler/uunto.wav"}};
+    const auto &lf = kLead[esp_random() % (sizeof kLead / sizeof kLead[0])];
+    const TtsFiller *sf = nk_filler_find(lf.wav);
+    const bool queued = sf != nullptr && play_voice_pcm_shared(sf->pcm, sf->n);
+    ctx->lead_filler = queued;
+    ESP_LOGI(kTag, "[SPLIT FILLER] 分割する返事の頭に '%s' を鳴らす: %s", lf.text, queued ? "鳴らした" : "鳴らせなかった");
+}
+#endif
+
 // DLS-221: フィラーを DSP に通して渡すときの作業領域（PSRAM）。最長のフィラー 1 本分を最初に使うときに 1 回だけ取る。
 static int16_t *dsp_scratch(size_t count) {
     if (s_dsp_scratch == nullptr) {
@@ -707,8 +899,10 @@ static void nk_fillers_preload() {
     // プログレスバー用: 各フィラーの合成時間の見込み（ms。実測の比）と累計
     static const int kExpectMs[9] = {630, 633, 579, 564, 563, 506, 506, 561, 1226};
     int cum_ms = 0;
+    const bool en = nk_tts_lang_en();
     for (int i = 0; i < 9; ++i) {
-        const char *text = i < 8 ? kFillerTable[i].text : kTriviaPrefix;
+        // DLS-313: 豆知識の前置きは声の言語のもの（英語は本文の前の空白を除いた文）
+        const char *text = i < 8 ? nk_phrase_filler(i) : (en ? kTriviaIntroEn : kTriviaPrefix);
         PreloadCtx c{nullptr, 0, 0};
         const int64_t t1 = esp_timer_get_time();
         const esp_err_t err = nk_tts_synthesize_text_stream(text, nk_preload_cb, &c);
@@ -747,7 +941,7 @@ const char *nk_find_filler_wav(const char *text) {
     if (text == nullptr || *text == '\0') return nullptr;
     // 1. 完全一致
     for (size_t i = 0; i < kFillerTableCount; ++i) {
-        if (std::strcmp(text, kFillerTable[i].text) == 0) {
+        if (std::strcmp(text, nk_phrase_filler(i)) == 0) {
             return kFillerTable[i].wav_path;
         }
     }
@@ -760,13 +954,13 @@ const char *nk_find_filler_wav(const char *text) {
             s += 2;
             continue;
         }
-        if (text[s] == ',' || text[s] == '.') continue;
+        if (text[s] == ',' || text[s] == '.' || text[s] == '!' || text[s] == '?') continue;
         clean_text[d++] = text[s];
     }
     clean_text[d] = '\0';
     if (d > 0 && std::strcmp(clean_text, text) != 0) {
         for (size_t i = 0; i < kFillerTableCount; ++i) {
-            if (std::strcmp(clean_text, kFillerTable[i].text) == 0) {
+            if (std::strcmp(clean_text, nk_phrase_filler(i)) == 0) {
                 return kFillerTable[i].wav_path;
             }
         }
@@ -799,6 +993,21 @@ static void log_say_report(const char *text, bool completed, int64_t t_req_us) {
 bool play_phrase(const char *text, bool exact = false, bool diag = false, bool verbose = false, int64_t t_req_us = 0) {
     const int64_t t_play_phrase_us = esp_timer_get_time();
     if (text == nullptr || *text == '\0') return false;
+#if CONFIG_NK_BOARD_STACKCHAN
+    struct SpeechEventDone {
+        bool active = false;
+        void start(const char *body) {
+            if (!active) {
+                active = true;
+                nk::Event("speech").text("phase", "start").text("text", body).emit();
+                nk_subtitle_begin(body);   // DLS-093: 字幕
+            }
+        }
+        ~SpeechEventDone() {
+            if (active) { nk::Event("speech").text("phase", "done").emit(); nk_subtitle_end(); }
+        }
+    } speech_event;
+#else
     struct SpeechEventDone {
         bool active = false;
         void start(const char *body) {
@@ -806,7 +1015,12 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
         }
         ~SpeechEventDone() { if (active) nk::Event("speech").text("phase", "done").emit(); }
     } speech_event;
-    const bool trivia = std::strncmp(text, kTriviaPrefix, sizeof(kTriviaPrefix) - 1) == 0;
+#endif
+    // DLS-313: 豆知識の前置き（日本語か英語）。前置きは起動時に合成した 8 番を鳴らし、本文だけを合成する
+    // 起動時にためた前置きは声の言語のものなので、声と違う言語の前置きで始まる文は豆知識として扱わない（そのまま合成する）
+    const char *const trivia_found = nk_trivia_prefix_of(text);
+    const char *const trivia_prefix = trivia_found != nullptr && (trivia_found == kTriviaPrefixEn) == nk_tts_lang_en() ? trivia_found : nullptr;
+    const bool trivia = trivia_prefix != nullptr;
     s_playing.store(true);
     s_abort_requested.store(false);
 
@@ -848,9 +1062,9 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
     // 既存ロジックのままプリバッファ・逐次キューイングする。
     if (!exact && nk_tts_is_ready() && kFillerTableCount > 0) {
         uint32_t t_req = (uint32_t)(esp_timer_get_time() / 1000);
-        const nk_filler_entry_t trivia_intro = {kTriviaPrefix, "/filler/trivia_intro.wav"};
-        const nk_filler_entry_t *f_entry = trivia ? &trivia_intro
-            : &kFillerTable[esp_random() % kFillerTableCount];
+        const size_t f_index = esp_random() % kFillerTableCount;
+        const char *const f_text = trivia ? trivia_prefix : nk_phrase_filler(f_index);
+        const char *const f_path = trivia ? "/filler/trivia_intro.wav" : kFillerTable[f_index].wav_path;
 
         // フィラー PCM は M5.Speaker が実際に読み終える（または stop() で参照を断つ）まで
         // 生存させる必要がある。M5.Speaker.playRaw() はデータをコピーせず、再生タスクが
@@ -861,7 +1075,7 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
         uint32_t filler_end_ms = 0;
         int64_t filler_dur_us = 0;
 
-        const TtsFiller *sf = nk_filler_find(f_entry->wav_path);
+        const TtsFiller *sf = nk_filler_find(f_path);
         if (sf != nullptr) {
             const float filler_total_ms = (float)sf->n * 1000.0f / (float)kTtsSampleRate;
             filler_dur_us = static_cast<int64_t>(sf->n) * 1000000 / kTtsSampleRate;
@@ -869,17 +1083,17 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
             // 分割せず 1 回の playRaw でまとめて投入（ぶつ切れ防止の本体）。
             filler_queued = play_voice_pcm_shared(sf->pcm, sf->n);
             // Remove the prefix only after its audio was successfully queued.
-            if (trivia && filler_queued) text += sizeof(kTriviaPrefix) - 1;
+            if (trivia && filler_queued) text += std::strlen(trivia_prefix);
 
             const uint32_t t_first = (uint32_t)(esp_timer_get_time() / 1000);
             filler_end_ms = filler_queued ? (t_first - t_req) + (uint32_t)(filler_dur_us / 1000) : 0;
 
             ESP_LOGI(kTag, "[PIPELINE START] Lead filler '%s' (total=%.0f ms incl. %ums pause, single playRaw, "
                      "22050 Hz) -> queued=%u (latency=%u ms)",
-                     f_entry->text, filler_total_ms, (unsigned)kFillerPauseMs,
+                     f_text, filler_total_ms, (unsigned)kFillerPauseMs,
                      (unsigned)filler_queued, (unsigned)(t_first - t_req));
         } else {
-            ESP_LOGW(kTag, "TTS filler が無い (%s)、フィラー無しで続ける", f_entry->wav_path);
+            ESP_LOGW(kTag, "TTS filler が無い (%s)、フィラー無しで続ける", f_path);
         }
 
         // 本文用のストリームコンテキストは新規に作る（playback_started=false からの
@@ -887,12 +1101,19 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
         HtsPlayStreamCtx stream_ctx;
         stream_ctx.t_request = t_req;
         stream_ctx.filler_end_ms = filler_end_ms;
+#if CONFIG_NK_BOARD_STACKCHAN
+        stream_ctx.lead_filler = filler_queued;
+#endif
 
         // フィラーが再生されている「裏」で、直ちに本文の HTS 音声合成を開始！
         speech_event.start(text);
         ESP_LOGI(kTag, "[PIPELINE SYNTH] Starting concurrent HTS synth for body: '%s'...", text);
+#if CONFIG_NK_BOARD_STACKCHAN
+        esp_err_t err = nk_synthesize_conversation(text, stream_ctx);
+#else
         esp_err_t err = nk_tts_synthesize_text_stream(text, nk_stream_consumer_cb, &stream_ctx);
         nk_consumer_flush();
+#endif
         uint32_t t_synth_done = (uint32_t)(esp_timer_get_time() / 1000);
         ESP_LOGI(kTag, "[PIPELINE SYNTH DONE] Body synth finished in %u ms (total from request: %u ms)",
                  (unsigned)(t_synth_done - stream_ctx.t_request), (unsigned)(t_synth_done - t_req));
@@ -952,8 +1173,12 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
                 s_diag_on = true; s_diag_skip = false; s_diag_underruns = 0; s_diag_first_us = 0;
                 nk_tts_set_verbose(verbose);
             }
+#if CONFIG_NK_BOARD_STACKCHAN
+            const esp_err_t err = nk_synthesize_conversation(text, stream_ctx);
+#else
             const esp_err_t err = nk_tts_synthesize_text_stream(text, nk_stream_consumer_cb, &stream_ctx);
             nk_consumer_flush();
+#endif
             completed = err == ESP_OK && !s_abort_requested.load();
             if (diag) {
                 log_say_report(text, completed, t_req_us);
@@ -976,8 +1201,12 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
     if (nk_tts_is_ready()) {
         HtsPlayStreamCtx stream_ctx;
         stream_ctx.t_request = (uint32_t)(esp_timer_get_time() / 1000);
+#if CONFIG_NK_BOARD_STACKCHAN
+        esp_err_t err = nk_synthesize_conversation(text, stream_ctx);
+#else
         esp_err_t err = nk_tts_synthesize_text_stream(text, nk_stream_consumer_cb, &stream_ctx);
         nk_consumer_flush();
+#endif
         if (err == ESP_OK) {
             if (!stream_ctx.prebuf.empty() && !s_abort_requested.load()) {
                 queue_pcm_to_speaker(stream_ctx.prebuf.data(), stream_ctx.prebuf.size());
@@ -991,12 +1220,12 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
     }
 
     // 2. 声（TTS）が使えない場合: WAV の予備は無い（DLS-234）ので、play_phrase_wav_fallback が理由を出して発話を飛ばす
-    if (std::strncmp(text, kTriviaPrefix, sizeof(kTriviaPrefix) - 1) == 0) {
+    if (trivia) {
         // 「知ってる」の漢字を含む導入は、導入だけ別に扱う（本文と分けて 2 回呼ぶ。流れは DLS-194 以降の試験 tools/test_trivia_pipeline.py が見る）。
         if (!s_abort_requested.load()) {
-            play_phrase_wav_fallback("ねえ、しってる。");
+            play_phrase_wav_fallback(trivia_prefix == kTriviaPrefix ? "ねえ、しってる。" : kTriviaIntroEn);
         }
-        text += sizeof(kTriviaPrefix) - 1;
+        text += std::strlen(trivia_prefix);
     }
     play_phrase_wav_fallback(text);
     nk_imu_resume();
@@ -1009,6 +1238,7 @@ enum VoiceMsgType {
     VOICE_MSG_SAY_WAV_ONLY,
     VOICE_MSG_TEST_QUANT,
     VOICE_MSG_SING,         // sing32 DLS-010: ためた曲のテキストを歌う（diag = 音を鳴らさない、quant_mode = 移調 + 64）
+    VOICE_MSG_STORY,        // DLS-338: 物語を話す（quant_mode = 物語の番号）
 };
 
 struct VoiceMessage {
@@ -1146,6 +1376,45 @@ size_t s_song_len = 0;
 bool sing_should_abort() { return s_abort_requested.load(); }
 std::atomic<bool> s_singing(false);      // do_sing の頭（相づち）から歌い終わりまで。画面ボタンと sing stop が見る（sing32 DLS-019）
 
+#if CONFIG_NK_BOARD_STACKCHAN
+constexpr char kJinglePrefaceText[] = "ジングルベル。";   // DLS-339: 前置きは曲名だけ（「歌を歌うね」は別に持つ）
+struct SingPreface {
+    const char *text;
+    const int16_t *pcm = nullptr;
+    size_t samples = 0;
+    int64_t tail_us = 0;
+    uint8_t rate = 0;
+    double k = 0;
+};
+
+static SingPreface s_sing_prefaces[] = {
+    {kJinglePrefaceText},
+    {"どんぐりころころ。"},
+};
+// DLS-318: 英語の声の前置き（本体の英語の曲 ID 0・1 の曲名。do_sing の「<曲名>.」と同じ文。DLS-339）。起動時に声の言語で s_sing_prefaces の文を替える
+static const char *const kSingPrefaceTextEn[] = {"Jingle Bells.", "Twinkle Twinkle Little Star."};
+static_assert(sizeof(kSingPrefaceTextEn) / sizeof(kSingPrefaceTextEn[0]) == sizeof(s_sing_prefaces) / sizeof(s_sing_prefaces[0]), "前置きは日英で同じ数");
+
+static void sing_prepare_preface(SingPreface &preface) {
+    const uint8_t rate = nk_tts_get_rate_x100();
+    const double k = nk_tts_params().k;
+    PreloadCtx pcm{nullptr, 0, 0};
+    const esp_err_t err = nk_tts_synthesize_text_stream(preface.text, nk_preload_cb, &pcm);
+    if (err == ESP_OK && pcm.n) {
+        size_t voiced = pcm.n;
+        while (voiced && std::abs(static_cast<int>(pcm.buf[voiced - 1])) <= 500) --voiced;
+        if (voiced) {
+            const int64_t tail = static_cast<int64_t>(pcm.n - voiced) * 1000000 / kTtsSampleRate;
+            preface = {preface.text, pcm.buf, pcm.n, tail, rate, k};
+            ESP_LOGI(kTag, "[SING PREFACE] 起動時に確保 samples=%u tail_us=%u title=%s",
+                     (unsigned)pcm.n, (unsigned)tail, preface.text);
+            return;
+        }
+    }
+    heap_caps_free(pcm.buf);
+}
+#endif
+
 // 歌の再生（別のタスク）。合成（nk_voice のタスク）が句を足すたびに ready が進み、そこまでを、ふつうの発話と同じ受け口（音量・リミッタ・EQ の鎖）に流す。
 struct SingPlay {
     std::atomic<const int16_t *> pcm{nullptr};
@@ -1156,6 +1425,15 @@ struct SingPlay {
     int64_t first_us = 0;                   // 最初の音を流した時刻
     int64_t count_us = 0;                   // 「3、2、1。」を流し始めた時刻（言わなければ 0）
     uint32_t wait_ms = 0;                   // 鳴らし始めた後に、合成を待って止まった時間
+#if CONFIG_NK_BOARD_STACKCHAN
+    int underruns = 0;
+    size_t ready_at_count = 0;
+    size_t ready_at_start = 0;
+    const SingPreface *preface = nullptr;
+    int64_t preface_end_us = 0;
+    int64_t title_end_us = 0;               // 曲名を合成してから言ったとき、その音の終わり（末尾の無音を含む）
+    int64_t title_tail_us = 0;              // その末尾の無音
+#endif
     bool ok = true;
 };
 
@@ -1166,23 +1444,197 @@ void sing_ready_cb(void *ctx, const int16_t *pcm, size_t total, size_t ready, in
 
 // 歌い出しの直前に言う「3、2、1。」（sing32 DLS-014）。起動時に 1 回だけ合成して PSRAM に持つ（sing32 DLS-017。歌うときは合成の時間が要らない）。
 // 起動時に作れなかったときは、最初に歌うときに作る。
-constexpr char kSingCountText[] = "3、2、1。";
+// 文は声の言語で選ぶ（DLS-318。phrase_table.h の nk_phrase_sing_count。日本語「3、2、1。」/ 英語 "Three, two, one."）
 constexpr int64_t kSingCountGapUs = 300000;     // 数え終わりから歌い出しまでの間
 int16_t *s_sing_count = nullptr;
 size_t s_sing_count_n = 0;
+#if CONFIG_NK_BOARD_STACKCHAN
+int64_t s_sing_count_gap_after_pcm_us = kSingCountGapUs;
+int32_t s_sing_count_onset_ms[4] = {};   // 「3」「2」「1」の各発声の頭（カウントの PCM の頭から）。首のうなずきに使う（DLS-083）
+int s_sing_count_onsets = 0;
+
+// 10 ms ごとの平均振幅が口の開きと同じ 500 以上を声とし、80 ms 以上の無音の後の声の頭を数字の頭とする。
+// 「いち」は「い」と「ち」の間でも切れるので、数字の数（3）で打ち切る。
+static void sing_count_find_onsets(const int16_t *pcm, size_t n) {
+    constexpr size_t kWin = kTtsSampleRate / 100;
+    constexpr int kGapWins = 8;
+    constexpr int kDigits = 3;
+    s_sing_count_onsets = 0;
+    int silent = kGapWins;
+    for (size_t off = 0; off + kWin <= n && s_sing_count_onsets < kDigits; off += kWin) {
+        uint32_t sum = 0;
+        for (size_t i = 0; i < kWin; ++i) sum += static_cast<uint32_t>(std::abs(static_cast<int>(pcm[off + i])));
+        if (sum / kWin >= 500) {
+            if (silent >= kGapWins) s_sing_count_onset_ms[s_sing_count_onsets++] = static_cast<int32_t>(off * 1000 / kTtsSampleRate);
+            silent = 0;
+        } else {
+            ++silent;
+        }
+    }
+}
+#endif
+
+// DLS-339: 歌の前置きの頭「歌を歌うね。」（英語 "Let's sing a song."）。カウントと同じく起動時に 1 回合成して持ち、すぐ鳴らす（前の相づちの代わり）。
+// 起動時に作れなかったときは、最初に歌うときに作る。曲名の前に kSingIntroGapUs の間をおく。
+constexpr int64_t kSingIntroGapUs = 800000;
+int16_t *s_sing_intro = nullptr;
+size_t s_sing_intro_n = 0;
+void sing_intro_prepare(const char *when) {
+    if (s_sing_intro) return;
+    PreloadCtx c{nullptr, 0, 0};
+    const char *const text = nk_phrase_sing_intro();
+    const esp_err_t err = nk_tts_synthesize_text_stream(text, nk_preload_cb, &c);
+    if (err == ESP_OK && c.buf && c.n) { s_sing_intro = c.buf; s_sing_intro_n = c.n; }
+    else if (c.buf) heap_caps_free(c.buf);
+    ESP_LOGI(kTag, "[SING] 「%s」を%s合成して持った: %s / 音 %u ms", text, when, s_sing_intro ? "OK" : esp_err_to_name(err),
+             (unsigned)(s_sing_intro_n * 1000 / kTtsSampleRate));
+}
 
 void sing_count_prepare(const char *when) {
     if (s_sing_count) return;
     PreloadCtx c{nullptr, 0, 0};
     const int64_t t1 = esp_timer_get_time();
+    const char *const kSingCountText = nk_phrase_sing_count();
     const esp_err_t cerr = nk_tts_synthesize_text_stream(kSingCountText, nk_preload_cb, &c);
+#if CONFIG_NK_BOARD_STACKCHAN
+    if (cerr == ESP_OK && c.buf && c.n) {
+        s_sing_count = c.buf;
+        s_sing_count_n = c.n;
+        sing_count_find_onsets(c.buf, c.n);
+        // 普通の文境界と同じ振幅で末尾の無音を数え、PCM後の待ちに二重に足さない。
+        constexpr int kSilenceThreshold = 500;
+        size_t voiced_end = c.n;
+        while (voiced_end && std::abs(static_cast<int>(c.buf[voiced_end - 1])) <= kSilenceThreshold) --voiced_end;
+        if (voiced_end) {
+            const int64_t tail_us = static_cast<int64_t>(c.n - voiced_end) * 1000000 / kTtsSampleRate;
+            s_sing_count_gap_after_pcm_us = std::max<int64_t>(0, kSingCountGapUs - tail_us);
+            ESP_LOGI(kTag, "[SING COUNT GAP] samples=%u tail=%u wait_us=%u", (unsigned)c.n,
+                     (unsigned)(c.n - voiced_end), (unsigned)s_sing_count_gap_after_pcm_us);
+        }
+    } else if (c.buf) {
+        heap_caps_free(c.buf);
+    }
+#else
     if (cerr == ESP_OK && c.buf && c.n) { s_sing_count = c.buf; s_sing_count_n = c.n; }
     else if (c.buf) heap_caps_free(c.buf);
+#endif
     ESP_LOGI(kTag, "[SING] 「%s」を%s合成して持った: %s / 音 %u ms / 合成 %u ms", kSingCountText, when,
              s_sing_count ? "OK" : esp_err_to_name(cerr), (unsigned)(s_sing_count_n * 1000 / kTtsSampleRate),
              (unsigned)((esp_timer_get_time() - t1) / 1000));
 }
 
+#if CONFIG_NK_BOARD_STACKCHAN
+// 曲名とカウントは同じ再生リングを通し、曲名ごとのDSP作業領域を持たない。
+static bool sing_queue_prepared_pcm(const int16_t *pcm, size_t samples) {
+    HtsPlayStreamCtx ctx;
+    const bool accepted = nk_stream_consumer_cb(pcm, samples, samples, &ctx);
+    nk_consumer_flush();
+    return accepted;
+}
+
+void sing_play_task(void *arg) {
+    auto *sp = static_cast<SingPlay *>(arg);
+    // 曲名の発声の終わりから一定の間で数え始め、数え終わったら歌う。全曲 PCM の割合は待たない（DLS-081）。
+    // カウント中にも歌の合成が進む。カウントが使えなければ歌い出し時刻の見積もりを使う。
+    const bool after_title = s_sing_count != nullptr;
+    constexpr int64_t kCountAfterTitleUs = 500000;
+    const int64_t count_len_us = s_sing_count
+        ? (int64_t)s_sing_count_n * 1000000 / kTtsSampleRate + s_sing_count_gap_after_pcm_us : 0;
+    const SingPreface *preface = sp->preface;
+    while (!s_abort_requested.load()) {
+        if (sp->pcm.load()) {
+            // 合成タスクが曲のバッファを知らせた直後から、準備済みの案内を裏で流す。
+            if (preface) {
+                ESP_LOGI(kTag, "[SING PREFACE] 並行再生 title=%s", preface->text);
+                // 積む関数は大半を積み終わるまで戻らないので、首には積む前に鳴り始めの予定を渡す（DLS-083）
+                const int64_t title_start = std::max(esp_timer_get_time(), s_audio_next_us);
+                nk_head_sing_title(title_start, title_start + (int64_t)preface->samples * 1000000 / kTtsSampleRate
+                                                    - preface->tail_us);
+                if (sing_queue_prepared_pcm(preface->pcm, preface->samples)) {
+                    sp->preface_end_us = s_audio_next_us;
+                } else if (!s_abort_requested.load()) {
+                    ESP_LOGW(kTag, "[SING PREFACE] 曲名を再生できない");
+                }
+                preface = nullptr;
+            }
+            if (after_title) {
+                // 曲名の発声の終わり = 音の終わり − 末尾の無音。曲名を言っていなければすぐ数える
+                const int64_t voiced_end = sp->preface_end_us ? sp->preface_end_us - sp->preface->tail_us
+                    : sp->title_end_us ? sp->title_end_us - sp->title_tail_us : 0;
+                if (esp_timer_get_time() >= voiced_end + kCountAfterTitleUs) break;
+            } else if (esp_timer_get_time() >= sp->start_at.load() - count_len_us) {
+                break;
+            }
+        } else if (sp->finished.load()) {
+            break;  // 1句もできずに終わった
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    int64_t song_start = 0;
+    if (s_sing_count && sp->pcm.load() && !s_abort_requested.load()) {
+        sp->ready_at_count = sp->ready.load();
+        sp->count_us = esp_timer_get_time();
+        // 積み終わってからでは「3」「2」が過ぎている（実機で約 2.1 秒後）。積む前に鳴り始めの予定を渡す（DLS-083）
+        nk_head_sing_count(std::max(esp_timer_get_time(), s_audio_next_us), s_sing_count_onset_ms, s_sing_count_onsets);
+        sp->ok = sing_queue_prepared_pcm(s_sing_count, s_sing_count_n);
+        ESP_LOGI(kTag, "[SING COUNT] 積み終わり: 音の頭は %d ms 前", (int)((esp_timer_get_time() - (s_audio_next_us
+                 - (int64_t)s_sing_count_n * 1000000 / kTtsSampleRate)) / 1000));
+        const int64_t after_count = s_nk_play_end_us + s_sing_count_gap_after_pcm_us;
+        song_start = after_title ? after_count : std::max(sp->start_at.load(), after_count);
+        // StackChan は数え終わって上を向いて止まってから 0.5 秒で歌い出す（DLS-083。ユーザー指定）。
+        // 首が無ければ -1 で待たない。首が着かないまま 6 秒たったら、首を待たずに歌う
+        constexpr int64_t kSongAfterHeadUpUs = 500000, kHeadUpTimeoutUs = 6000000;
+        const int64_t head_wait_from = esp_timer_get_time();
+        int64_t head_up = 0;
+        while (sp->ok && !s_abort_requested.load() && (head_up = nk_head_sing_up_ready_us()) == 0
+               && esp_timer_get_time() - head_wait_from < kHeadUpTimeoutUs)
+            vTaskDelay(pdMS_TO_TICKS(5));
+        if (head_up > 0) {
+            song_start = std::max(song_start, head_up + kSongAfterHeadUpUs);
+            ESP_LOGI(kTag, "[SING HEAD] 上を向いて止まったのはカウントの終わりから %d ms、歌い出しはその %d ms 後",
+                     (int)((head_up - s_nk_play_end_us) / 1000), (int)(kSongAfterHeadUpUs / 1000));
+        } else if (head_up == 0) {
+            ESP_LOGW(kTag, "[SING HEAD] 首が上を向かないまま %d ms たった: 首を待たずに歌う", (int)(kHeadUpTimeoutUs / 1000));
+        }
+    }
+    while (sp->ok && !s_abort_requested.load()
+           && esp_timer_get_time() < song_start)
+        vTaskDelay(pdMS_TO_TICKS(5));
+    const int16_t *pcm = sp->pcm.load();
+    if (pcm && !s_abort_requested.load()) {
+        HtsPlayStreamCtx ctx;
+        ctx.t_request = (uint32_t)(esp_timer_get_time() / 1000);
+        ctx.underruns = &sp->underruns;
+        const size_t total = sp->total.load();
+        size_t pos = 0;
+        while (sp->ok && !s_abort_requested.load()) {
+            // 512 に満たない端数は、合成が終わった後の最後の 1 回だけ渡す。
+            // finished を先に読む（finished の後は ready が増えない）。
+            const bool fin = sp->finished.load();
+            const size_t ready = sp->ready.load();
+            if (pos >= ready || (!fin && ready - pos < 512)) {
+                if (fin) break;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                if (sp->first_us) sp->wait_ms += 10;
+                continue;
+            }
+            const size_t m = ready - pos < 512 ? ready - pos : 512;
+            if (!sp->first_us && pos + m >= std::min(total, kTtsPrerollSamples)) {
+                // DLS-095: この呼び出しでためた頭（曲の 0 標本目から）をスピーカーへ渡す。鳴り始めは、それまでに渡した音の鳴り終わりの後
+                nk_subtitle_lyrics_start(std::max(esp_timer_get_time(), s_nk_play_end_us));
+                sp->first_us = esp_timer_get_time();
+                sp->ready_at_start = ready;
+                nk_head_sing_song(sp->first_us);
+            }
+            sp->ok = nk_stream_consumer_cb(pcm + pos, m, total, &ctx);
+            pos += m;
+        }
+        nk_consumer_flush();
+    }
+    sp->done.store(true);
+    vTaskDelete(nullptr);
+}
+#else
 void sing_play_task(void *arg) {
     auto *sp = static_cast<SingPlay *>(arg);
     // 歌い出してよい時刻（start_at）から逆算して、数え終わりが歌い出しの kSingCountGapUs 前になる時刻に数え始める。
@@ -1233,8 +1685,60 @@ void sing_play_task(void *arg) {
     sp->done.store(true);
     vTaskDelete(nullptr);
 }
+#endif
 
-// 句ごとに合成しながら鳴らす（sing32 DLS-010）。歌の前に「えーっと、<曲名>を歌うね。」と言って、合成の待ちを埋める。
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-095: 歌詞の字幕。曲を解析して、句ごとのかな（'\n' でつなぐ）と始まりの時刻・長さを字幕へ渡す。解析の領域（約 13 KB）は PSRAM に一時的に取る。
+// 読めない曲は何もしない（歌の合成が同じ解析で失敗を知らせる）
+static void sing_lyrics_begin(const char *score, int key) {
+    auto *song = static_cast<nk_sing_song *>(heap_caps_malloc(sizeof(nk_sing_song), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    char *texts = static_cast<char *>(heap_caps_malloc(NK_SING_TEXT_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto *t0 = static_cast<float *>(heap_caps_malloc(sizeof(float) * 2 * NK_SING_MAX_PHRASES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    char err[64];
+    // DLS-320: 英字の歌詞の英語の曲は、歌うときと同じ音素の譜で句の時刻を取り、字幕には書いた語（Twinkle, twinkle, little star,）を出す。
+    // 句は休符で区切るので、元の曲の句と音素の譜の句は 1 対 1
+    const bool en_words = nk_en_lyrics_needed(score) != 0;
+    char *phonemes = en_words ? nk_tts_sing_en_score(score, err, sizeof err) : nullptr;
+    const char *parse_score = en_words ? phonemes : score;
+    const bool parsed = song && texts && t0 && parse_score && nk_sing_parse(parse_score, key, song, err, sizeof err) == 0;
+    const int en_phrases = parsed && en_words ? nk_en_lyrics_display(score, texts, NK_SING_TEXT_BYTES) : -1;
+    if (parsed && en_words && en_phrases != song->n_phrases) {
+        ESP_LOGW(kTag, "[SING LYRICS] 英語の歌詞の句の数が合わない（語 %d、譜 %d）。字幕を出さない", en_phrases, song->n_phrases);
+    } else if (parsed && song->lang == NK_SING_LANG_EN && !en_words) {
+        // 音素の記号だけの譜（PC の前処理が書いたもの）は元の語が無い。記号を字幕に出さない
+        ESP_LOGI(kTag, "[SING] 音素の譜の英語の曲は歌詞の字幕を出さない");
+    } else if (parsed) {
+        float *dur = t0 + NK_SING_MAX_PHRASES;
+        size_t used = 0;
+        int n = 0;
+        for (int p = 0; p < song->n_phrases && n < NK_SING_MAX_PHRASES; ++p) {
+            const nk_sing_phrase &ph = song->phrase[p];
+            if (ph.count == 0) continue;
+            if (!en_words) {
+                const char *kana = song->text + ph.text_off;
+                const size_t len = std::strlen(kana);
+                if (used + len + 2 > NK_SING_TEXT_BYTES) break;
+                if (n > 0) texts[used++] = '\n';
+                std::memcpy(texts + used, kana, len);
+                used += len;
+            }
+            const nk_sing_unit &first = song->unit[ph.first], &last = song->unit[ph.first + ph.count - 1];
+            t0[n] = first.t0;
+            dur[n] = last.t0 + last.dur - first.t0;
+            ++n;
+        }
+        if (!en_words) texts[used] = 0;
+        nk_subtitle_lyrics_begin(texts, t0, dur, n);
+        ESP_LOGI(kTag, "[SING LYRICS] 句 %d を字幕に渡した%s", n, en_words ? "（英語の語）" : "");
+    }
+    nk_tts_sing_en_free(phonemes);
+    heap_caps_free(song);
+    heap_caps_free(texts);
+    heap_caps_free(t0);
+}
+#endif
+
+// 句ごとに合成しながら鳴らす（sing32 DLS-010）。歌の前に「歌を歌うね。」（間）「<曲名>。」と言って（DLS-339）、合成の待ちを埋める。
 void do_sing(bool dry, int key) {
     s_singing.store(true);
     s_playing.store(true);
@@ -1247,19 +1751,57 @@ void do_sing(bool dry, int key) {
     if (!dry) {
         dsp_begin_utterance();
         char title[64], line[112];
-        // 頭に、起動時に合成してある相づち（えーっと / えっとね / うーんと のどれか）をすぐ鳴らし、その裏で前置きを合成する（sing32 DLS-016。ふつうの発話と同じ形）
-        static const struct { const char *text, *wav; } kLead[] = {
-            {"えーっと", "/filler/eetto.wav"}, {"えっとね", "/filler/ettone.wav"}, {"うーんと", "/filler/uunto.wav"}};
-        const auto &lf = kLead[esp_random() % (sizeof kLead / sizeof kLead[0])];      // 毎回どれか 1 つ
-        const TtsFiller *sf = nk_filler_find(lf.wav);
-        const bool lead = sf != nullptr && play_voice_pcm_shared(sf->pcm, sf->n);
-        if (nk_tts_sing_title(score, title, sizeof title)) std::snprintf(line, sizeof line, "%sを歌うね。", title);
-        else std::snprintf(line, sizeof line, "歌うね。");
+        // DLS-339: 頭に、起動時に合成してある「歌を歌うね。」をすぐ鳴らし（前の相づち〔sing32 DLS-016〕の代わり。合成の待ちを埋める）、
+        // kSingIntroGapUs の間をおいて曲名だけを言う。「歌を歌うね。」を持てなかったときは、曲名とつないで合成する
+        sing_intro_prepare("歌う前に");      // 起動時に作れていれば何もしない
+        const char *const intro_text = nk_phrase_sing_intro();
+        const bool lead = s_sing_intro != nullptr && play_voice_pcm_shared(s_sing_intro, s_sing_intro_n);
+        if (lead) {
+            static const int16_t kZeros[512] = {};
+            for (size_t left = static_cast<size_t>(kSingIntroGapUs * kTtsSampleRate / 1000000); left > 0 && !s_abort_requested.load();) {
+                const size_t n = std::min(left, sizeof kZeros / sizeof kZeros[0]);
+                if (!play_voice_pcm_silence(kZeros, n)) break;
+                left -= n;
+            }
+        }
+        const bool en = nk_tts_lang_en();   // DLS-318: 前置きは声の言語で（英語の声は英語の曲しか歌わない）
+        if (nk_tts_sing_title(score, title, sizeof title)) {
+            std::snprintf(line, sizeof line, "%s%s%s", lead ? "" : intro_text, title, en ? "." : "。");
+        } else std::snprintf(line, sizeof line, "%s", lead ? "" : nk_phrase_sing_plain());
+#if CONFIG_NK_BOARD_STACKCHAN
+        if (s_sing_count) {
+            const uint8_t rate = nk_tts_get_rate_x100();
+            const double k = nk_tts_params().k;
+            for (const auto &preface : s_sing_prefaces) {
+                if (preface.pcm && preface.rate == rate && preface.k == k && std::strcmp(line, preface.text) == 0) {
+                    sp.preface = &preface;
+                    break;
+                }
+            }
+        }
+        nk_head_sing_begin();
+        sing_lyrics_begin(score, key);   // DLS-095: 歌詞の字幕（歌の音が鳴り始めるまでは出ない）
+        if (!sp.preface && !line[0]) {
+            sp.title_end_us = std::max(esp_timer_get_time(), s_audio_next_us);   // DLS-339: 曲名が無い。「歌を歌うね。」と間の後に数える
+        } else if (!sp.preface) {
+            nk_head_sing_title(std::max(esp_timer_get_time(), s_audio_next_us), INT64_MAX);   // DLS-339: 揺れは「歌を歌うね。」と間の後の曲名から
+            HtsPlayStreamCtx fctx;
+            fctx.t_request = (uint32_t)(t0 / 1000);
+            const esp_err_t ferr = nk_tts_synthesize_text_stream(line, nk_stream_consumer_cb, &fctx);
+            nk_consumer_flush();
+            sp.title_end_us = s_audio_next_us;
+            sp.title_tail_us = (int64_t)nk_tts_last_tail_samples() * 1000000 / kTtsSampleRate;
+            nk_head_sing_title_end(sp.title_end_us - sp.title_tail_us);
+            ESP_LOGI(kTag, "[SING] 前置き「%s%s%s」%s（%u ms）", lead ? intro_text : "", lead ? "（間）" : "", line,
+                     ferr == ESP_OK ? "" : "は言えなかった", (unsigned)((esp_timer_get_time() - t0) / 1000));
+        }
+#else
         HtsPlayStreamCtx fctx;
         fctx.t_request = (uint32_t)(t0 / 1000);
-        const esp_err_t ferr = nk_tts_synthesize_text_stream(line, nk_stream_consumer_cb, &fctx);
+        const esp_err_t ferr = line[0] ? nk_tts_synthesize_text_stream(line, nk_stream_consumer_cb, &fctx) : ESP_OK;
         nk_consumer_flush();            // 鳴り終わるのは待たない（残りはスピーカーの待ち行列が流す）。すぐ歌の合成に入る
-        ESP_LOGI(kTag, "[SING] 前置き「%s%s%s」%s（%u ms）", lead ? lf.text : "", lead ? "、" : "", line, ferr == ESP_OK ? "" : "は言えなかった", (unsigned)((esp_timer_get_time() - t0) / 1000));
+        ESP_LOGI(kTag, "[SING] 前置き「%s%s%s」%s（%u ms）", lead ? intro_text : "", lead ? "（間）" : "", line, ferr == ESP_OK ? "" : "は言えなかった", (unsigned)((esp_timer_get_time() - t0) / 1000));
+#endif
         sing_count_prepare("歌う前に");      // 起動時に作れていれば何もしない
         playing = xTaskCreatePinnedToCore(sing_play_task, "nk_singplay", 6144, &sp, 4, nullptr, 1) == pdPASS;
         if (!playing) ESP_LOGW(kTag, "[SING] 再生のタスクを作れない");
@@ -1280,7 +1822,7 @@ void do_sing(bool dry, int key) {
         ESP_LOGI(kTag, "[SING] 合成完了: 句 %d / 音 %d / 曲 %u ms / 合成 %u ms（全体 %u ms）/ 合成÷音の最大 = %u.%03u / PCM %u B / PSRAM の空き 合成前 %u B・今 %u B / 移調 %+d%s",
                  rep.phrases, rep.units, (unsigned)rep.audio_ms, (unsigned)rep.synth_ms, (unsigned)wall_ms,
                  (unsigned)(rep.worst_x1000 / 1000), (unsigned)(rep.worst_x1000 % 1000), (unsigned)rep.pcm_bytes,
-                 (unsigned)rep.psram_free_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), key,
+                 (unsigned)rep.psram_free_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), rep.key,
                  dry ? "（dry: 音は鳴らさない）" : "");
     }
     if (playing) {
@@ -1290,14 +1832,59 @@ void do_sing(bool dry, int key) {
         if (completed) flush_silence_and_wait();
         else M5.Speaker.stop(kVoiceChannel);
         dsp_log_utterance();
+#if CONFIG_NK_BOARD_STACKCHAN
+        if (sp.preface_end_us && sp.count_us) {
+            ESP_LOGI(kTag, "[SING PREFACE] count_gap_ms=%d",
+                     (int)((sp.count_us - sp.preface_end_us + sp.preface->tail_us) / 1000));
+        } else if (sp.title_end_us && sp.count_us) {
+            ESP_LOGI(kTag, "[SING TITLE] count_gap_ms=%d tail_ms=%d",
+                     (int)((sp.count_us - sp.title_end_us + sp.title_tail_us) / 1000), (int)(sp.title_tail_us / 1000));
+        }
+        if (sp.first_us) {
+            ESP_LOGI(kTag, "[SING PCM] ready_at_count=%u ready_at_start=%u total=%u underruns=%d",
+                     (unsigned)sp.ready_at_count, (unsigned)sp.ready_at_start, (unsigned)sp.total.load(), sp.underruns);
+        }
+#endif
         ESP_LOGI(kTag, "[SING] 再生終了 completed=%d / 数え始めまで %u ms / 歌い出しまで %u ms / 途中で合成を待った時間 %u ms", (int)completed,
                  (unsigned)(sp.count_us ? (sp.count_us - t0) / 1000 : 0),
                  (unsigned)(sp.first_us ? (sp.first_us - t0) / 1000 : 0), (unsigned)sp.wait_ms);
     }
     if (pcm) heap_caps_free(pcm);
+#if CONFIG_NK_BOARD_STACKCHAN
+    nk_subtitle_end();   // DLS-095: 歌詞の字幕を消す
+    nk_head_sing_end();
+#endif
     nk_imu_resume();
     s_playing.store(false);
     s_singing.store(false);
+}
+
+// DLS-338: 物語。「お話を始めるね」→ 間（kStoryIntervalMs）→ 題名 → 本文（頭の ###SN で遅く）を、ふつうの発話（play_phrase）で順に話す。
+// StackChan の首は、題名の間は歌の前置きと同じ左右の揺れ、本文の間は歌と同じ動き（上を向き、口が開いている間に揺れる）。
+// 途中で止められたら（タップ・stop）、残りは話さない。
+constexpr uint32_t kStoryIntervalMs = 800;
+void do_story(uint8_t index) {
+    nk_listen_story_parts_t parts;
+    if (!nk_listen_story_parts(index, nk_tts_lang_en(), &parts)) return;
+    ESP_LOGI(kTag, "[STORY] %u: %s", (unsigned)index, parts.title);
+    if (!play_phrase(parts.intro, true) || s_abort_requested.load()) return;
+    for (uint32_t waited = 0; waited < kStoryIntervalMs && !s_abort_requested.load(); waited += 20) vTaskDelay(pdMS_TO_TICKS(20));
+    if (s_abort_requested.load()) return;
+#if CONFIG_NK_BOARD_STACKCHAN
+    nk_head_sing_begin();
+    nk_head_sing_title(esp_timer_get_time(), INT64_MAX);
+    struct HeadEnd { ~HeadEnd() { nk_head_sing_end(); } } head_end;
+#endif
+    const bool title_ok = play_phrase(parts.title, true);
+#if CONFIG_NK_BOARD_STACKCHAN
+    nk_head_sing_title_end(esp_timer_get_time());
+#endif
+    if (!title_ok || s_abort_requested.load()) return;
+#if CONFIG_NK_BOARD_STACKCHAN
+    nk_head_sing_song(esp_timer_get_time());
+#endif
+    const bool body_ok = play_phrase(parts.body, true);
+    ESP_LOGI(kTag, "[STORY] 終わり completed=%d", (int)body_ok);
 }
 
 void voice_task(void *arg) {
@@ -1339,6 +1926,8 @@ void voice_task(void *arg) {
                 do_play_test_quant(msg.quant_mode, msg.text);
             } else if (msg.type == VOICE_MSG_SING) {
                 do_sing(msg.diag, (int)msg.quant_mode - 64);
+            } else if (msg.type == VOICE_MSG_STORY) {
+                do_story(msg.quant_mode);
             }
             s_worker_busy.store(false);
         } else {
@@ -1363,6 +1952,14 @@ esp_err_t voice_player_init(void) {
     } else {
         nk_fillers_preload();
         sing_count_prepare("起動時に");      // 歌い出しの直前の「3、2、1。」（sing32 DLS-017）
+        sing_intro_prepare("起動時に");      // DLS-339: 「歌を歌うね。」
+#if CONFIG_NK_BOARD_STACKCHAN
+        nk_boot_progress("歌の前置き", 97);
+        // DLS-318: 英語の声は、英語の曲名の前置きを合成する（本体の英語の曲 ID 0・1）
+        if (nk_tts_lang_en())
+            for (size_t i = 0; i < sizeof(s_sing_prefaces) / sizeof(s_sing_prefaces[0]); ++i) s_sing_prefaces[i].text = kSingPrefaceTextEn[i];
+        for (auto &preface : s_sing_prefaces) sing_prepare_preface(preface);
+#endif
         nk_boot_progress("FILLER 9/9", 100);
     }
 
@@ -1464,6 +2061,36 @@ bool voice_player_sing_stop(void) {
     if (!s_singing.load()) return false;
     voice_player_stop();
     return true;
+}
+
+#if CONFIG_NK_BOARD_STACKCHAN
+bool voice_player_speech_stop(void) {
+    {
+        VoiceAudioGuard guard;   // voice_player_stop も同じロックを取るので、判定の後に手放す
+        if (s_listen_owned) return false;
+        const bool active = s_singing.load() || s_worker_busy.load() || voice_player_is_playing()
+            || (s_voice_queue && uxQueueMessagesWaiting(s_voice_queue) != 0)
+            || voice_player_tracked_status() == NK_SPEECH_PENDING;
+        if (!active) return false;
+    }
+    voice_player_stop();
+    return true;
+}
+#endif
+
+nk_say_result_t voice_player_tell_story(uint8_t index) {
+    VoiceAudioGuard guard;
+    if (index >= kListenStoryCount) return NK_SAY_EMPTY;
+    if (!s_voice_queue || !nk_tts_is_ready()) return NK_SAY_NOT_READY;
+    if (s_listen_owned && !s_listen_standby) return NK_SAY_LISTENING;
+    if (s_model_write_owned) return NK_SAY_MODEL_WRITE;
+    if (s_worker_busy.load() || voice_player_is_playing() || uxQueueMessagesWaiting(s_voice_queue) != 0
+        || voice_player_tracked_status() == NK_SPEECH_PENDING) return NK_SAY_BUSY;
+    VoiceMessage &msg = s_send_message;
+    msg = VoiceMessage{};
+    msg.type = VOICE_MSG_STORY;
+    msg.quant_mode = index;
+    return xQueueSend(s_voice_queue, &msg, 0) == pdTRUE ? NK_SAY_OK : NK_SAY_QUEUE_FULL;
 }
 
 nk_say_result_t voice_player_sing(bool dry, int key) {

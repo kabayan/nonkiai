@@ -1,0 +1,24 @@
+# Jingle Bells（詞と旋律: James Lord Pierpont, "One Horse Open Sleigh", 1857, パブリックドメイン）
+# 詞は 1857 年の原詩の 1 番とリフレイン（O'er は辞書で 2 音節なので Over と 2 音符に書いた。sleighing は辞書に無く G2P が S L AY1 G IH0 NG と読むので、同じ音の slaying〔S L EY1 IH0 NG〕と書いた）。旋律はこのプロジェクトで音符に書いたもの。1 音符 = 1 音節（語を区切る音符は - で終える）
+# en_score.py で音素の譜（tools/sing/songs/E01_jingle_bells_en.txt）にする
+lang=en
+title=Jingle Bells
+key=5
+hold=3
+bpm=120
+
+# ヴァース
+Dash-:G3:1 ing:E4:1 through:D4:1 the:C4:1 snow,:G3:2 -:R:1
+In:G3:0.5 a:G3:0.5 one:G3:1 horse:E4:1 o-:D4:1 pen:C4:1 sleigh,:A3:2 -:R:2
+O-:A3:0.5 ver:A3:0.5 the:F4:1 hills:E4:1 we:D4:1 go,:B3:2 -:R:2
+Laugh-:G4:1 ing:G4:1 all:F4:1 the:D4:1 way;:E4:2 -:R:2
+Bells:G3:1 on:E4:1 bob:D4:1 tail:C4:1 ring,:G3:2 -:R:2
+Mak-:G3:1 ing:E4:1 spir-:D4:1 its:C4:1 bright,:A3:2 -:R:2
+Oh:A3:1 what:F4:1 sport:E4:1 to:D4:1 ride:G4:1 and:G4:1 sing:G4:1 a:G4:1
+slay-:A4:1 ing:G4:1 song:F4:1 to-:D4:1 night.:C4:3 -:R:1
+
+# リフレイン
+Jin-:E4:1 gle:E4:1 bells,:E4:2 jin-:E4:1 gle:E4:1 bells,:E4:2
+jin-:E4:1 gle:G4:1 all:C4:1.5 the:D4:0.5 way;:E4:3 -:R:1
+Oh!:F4:1 what:F4:1 joy:F4:1.5 it:F4:0.5 is:F4:1 to:E4:1 ride:E4:1 in:E4:0.5 a:E4:0.5
+one:G4:1 horse:G4:1 o-:F4:1 pen:D4:1 sleigh.:C4:3 -:R:1

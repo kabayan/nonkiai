@@ -1,0 +1,65 @@
+{
+  "write_flash_args": [
+    "--flash_mode",
+    "dio",
+    "--flash_size",
+    "16MB",
+    "--flash_freq",
+    "80m"
+  ],
+  "flash_settings": {
+    "flash_mode": "dio",
+    "flash_size": "16MB",
+    "flash_freq": "80m"
+  },
+  "flash_files": {
+    "0x0": "bootloader.bin",
+    "0x10000": "nonkiact2_sampler.bin",
+    "0x8000": "partition-table.bin",
+    "0x1d7000": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
+    "0x321000": "../data/sanotts/k1_dict_4mb.bin",
+    "0x601000": "../data/stt32/sing/weights_partition.bin",
+    "0x800000": "../data/fonts/japan_gothic_p_32.u8g2"
+  },
+  "bootloader": {
+    "offset": "0x0",
+    "file": "bootloader.bin",
+    "encrypted": "false"
+  },
+  "app": {
+    "offset": "0x10000",
+    "file": "nonkiact2_sampler.bin",
+    "encrypted": "false"
+  },
+  "partition-table": {
+    "offset": "0x8000",
+    "file": "partition-table.bin",
+    "encrypted": "false"
+  },
+  "model": {
+    "offset": "0x1d7000",
+    "file": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
+    "encrypted": "false"
+  },
+  "dict": {
+    "offset": "0x321000",
+    "file": "../data/sanotts/k1_dict_4mb.bin",
+    "encrypted": "false"
+  },
+  "stt32w": {
+    "offset": "0x601000",
+    "file": "../data/stt32/sing/weights_partition.bin",
+    "encrypted": "false"
+  },
+  "font": {
+    "offset": "0x800000",
+    "file": "../data/fonts/japan_gothic_p_32.u8g2",
+    "encrypted": "false"
+  },
+  "extra_esptool_args": {
+    "after": "hard_reset",
+    "before": "default_reset",
+    "stub": true,
+    "chip": "esp32s3"
+  }
+}

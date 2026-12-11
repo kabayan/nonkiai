@@ -8,6 +8,7 @@
 //   16 model_sha256[32]    （この記録が属するモデルの SHA-256。起動時にモデルを読み直して照合する）
 //   48 k f64   56 center_hz f64   64 lo_hz f64   72 hi_hz f64   80 tau_ms f64
 //   88 vnoise f32          92 crc32 u32（0..91 の CRC-32/IEEE）
+// セクタの並び: 0..95 NKVP（上）/ 96..135 NKVN（任意。表示名）/ 136..159 NKVS（任意。歌い方の値。DLS-291）/ 残りは 0xFF。NKVN と NKVS はどちらかだけでも置ける。
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -123,6 +124,59 @@ static inline bool nk_vn_decode(const uint8_t in[40], char out[32]) {
         if (in[5 + i] < 0x20 || in[5 + i] > 0x7e) return false;
     for (unsigned i = in[4]; i < 31; ++i) if (in[5 + i] != 0) return false;
     memcpy(out, in + 5, in[4]); out[in[4]] = 0;
+    return true;
+}
+
+// Optional singing-values record at sector offset 136 (right after NKVN's 96..135; DLS-291). NKVP v1 and NKVN are unchanged
+// (an old firmware never reads NKVS, an old record has none). NKVN is not required: a record without a name may still carry NKVS.
+// Absent (0xFF), damaged or out of range -> the song is sung with the default values (nk_sing.h NK_SING_VOICE_FEMALE2PF).
+// Relative offsets (24 B, LE, float32 = IEEE754): 0 magic NKVS, 4 version u8 = 1, 5 pos_hold u8 (0..16), 6 vibrato u8 (0/1),
+// 7 level u8 (0/1), 8 key i8 (-24..24), 9..11 reserved = 0, 12 v_slope f32 (0 < x <= 100), 16 v_icpt f32 (|x| <= 1000),
+// 20 CRC-32/IEEE LE over bytes 0..19 (sector offsets 136..159).
+#define NK_VS_OFFSET 136u
+#define NK_VS_RECORD_BYTES 24u
+#define NK_VS_VERSION 1u
+#define NK_VS_HOLD_MAX 16u
+#define NK_VS_KEY_MAX 24
+#define NK_VS_SLOPE_MAX 100.0f
+#define NK_VS_ICPT_MAX 1000.0f
+
+typedef struct {
+    float v_slope, v_icpt;                 // モーラの高さの入力 v = v_slope·ln(Hz) + v_icpt（話し声で求めた直線）
+    uint8_t pos_hold, vibrato, level;      // 音の中の位置を止めるフレーム（0 = 止めない）/ 振動 0・1 / 小さい音の持ち上げ 0・1
+    int8_t key;                            // 既定の移調（半音）
+} nk_sing_values_t;
+
+// 値の検査。NaN は比較がすべて偽になるので必ず落ちる。tools/make_voice_record.py の sing_values と webui/model-flasher-core.js の validateSing が同じ範囲。
+static inline bool nk_vs_valid(const nk_sing_values_t *v) {
+    return v->v_slope > 0.0f && v->v_slope <= NK_VS_SLOPE_MAX &&
+           v->v_icpt >= -NK_VS_ICPT_MAX && v->v_icpt <= NK_VS_ICPT_MAX &&
+           v->pos_hold <= NK_VS_HOLD_MAX && v->vibrato <= 1 && v->level <= 1 &&
+           v->key >= -NK_VS_KEY_MAX && v->key <= NK_VS_KEY_MAX;
+}
+static inline void nk_vs_putf(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); nk_vp_put32(p, u); }
+static inline float nk_vs_getf(const uint8_t *p) { uint32_t u = nk_vp_get32(p); float f; memcpy(&f, &u, 4); return f; }
+
+// 区画を作る。値が不正なら false（out は触らない）。
+static inline bool nk_vs_encode(uint8_t out[NK_VS_RECORD_BYTES], const nk_sing_values_t *v) {
+    if (!nk_vs_valid(v)) return false;
+    uint8_t r[NK_VS_RECORD_BYTES]; memset(r, 0, sizeof r);
+    memcpy(r, "NKVS", 4); r[4] = (uint8_t)NK_VS_VERSION;
+    r[5] = v->pos_hold; r[6] = v->vibrato; r[7] = v->level; r[8] = (uint8_t)v->key;
+    nk_vs_putf(r + 12, v->v_slope); nk_vs_putf(r + 16, v->v_icpt);
+    nk_vp_put32(r + 20, nk_vp_crc32(r, 20));
+    memcpy(out, r, sizeof r);
+    return true;
+}
+// 区画を読む。magic・版・予約・CRC・値の範囲のどれかが合わなければ false（v は触らない）。
+static inline bool nk_vs_decode(const uint8_t in[NK_VS_RECORD_BYTES], nk_sing_values_t *v) {
+    if (memcmp(in, "NKVS", 4) != 0 || in[4] != NK_VS_VERSION || in[9] != 0 || in[10] != 0 || in[11] != 0 ||
+        nk_vp_get32(in + 20) != nk_vp_crc32(in, 20)) return false;
+    nk_sing_values_t t;
+    t.pos_hold = in[5]; t.vibrato = in[6]; t.level = in[7]; t.key = (int8_t)in[8];
+    t.v_slope = nk_vs_getf(in + 12); t.v_icpt = nk_vs_getf(in + 16);
+    if (!nk_vs_valid(&t)) return false;
+    *v = t;
     return true;
 }
 

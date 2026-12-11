@@ -23,13 +23,19 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "audio_cue.h"
+#include "board.h"
 #include "device_clock.h"
 #include "device_weather.h"
 #include "direction_ir.h"
 #include "imu_sampler.h"
 #include "listen_intents.h"
+#include "listen_messages.h"   // DLS-336: 物語の文（CTRL 0x37）
 #include "model_writer.h"
 #include "servo_option.h"
+#include "sdkconfig.h"
+#if CONFIG_NK_BOARD_STACKCHAN
+#include "subtitle.h"   // DLS-284: 字幕を出せるか（nk_subtitle_available）。StackChan のビルドだけ
+#endif
 #include "song_core.h"
 #include "song_store.h"
 #include "wire_format.h"
@@ -180,7 +186,7 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
 
     if (nk_model_writer_busy() && (payload[0] == NK_CTRL_BEEP || payload[0] == NK_CTRL_VOICE_SAY ||
         payload[0] == NK_CTRL_VOICE_TEST_QUANT || payload[0] == NK_CTRL_VOICE_SAY_WAV ||
-        payload[0] == NK_CTRL_LISTEN_DIAGNOSTIC)) return BLE_ATT_ERR_UNLIKELY;
+        payload[0] == NK_CTRL_LISTEN_DIAGNOSTIC || payload[0] == NK_CTRL_STORY_SAY)) return BLE_ATT_ERR_UNLIKELY;
 
     switch (payload[0]) {
         case NK_CTRL_START:
@@ -289,6 +295,15 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             ESP_LOGI(kTag, "CTRL test say: %s", text);
             voice_player_say(text);
             return 0;
+        }
+
+        case NK_CTRL_STORY_SAY: {
+            // DLS-336: [0x37][index]。「おはなし」と同じ文を、本体の声の言語で話す（設定の画面の「物語を試しに話す」）
+            if (len != 2 || payload[1] >= kListenStoryCount) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            // DLS-338: 「お話を始めるね」→ 間 → 題名 → 本文（聞き取りの「おはなし」と同じ流れ）。発話中などで受け付けなければ拒否する
+            const nk_say_result_t result = voice_player_tell_story(payload[1]);
+            ESP_LOGI(kTag, "CTRL story say: %u（%s）", (unsigned)payload[1], voice_player_say_result_text(result));
+            return result == NK_SAY_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
         }
 
         case NK_CTRL_VOICE_SET_VOL: {
@@ -438,6 +453,25 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             return 0;
         }
 
+#if CONFIG_NK_BOARD_STACKCHAN
+        case NK_CTRL_SUBTITLE: {
+            // DLS-284（nonkiai-stackchan-dev DLS-095）: [0x35][speech:u8 0/1][song:u8 0/1]。長さ違い・0/1 以外・字を出せない（font 区画を貼れていない）は拒否して何も変えない。
+            // 通ったら即時に効かせて NVS へ保存し、STATUS 0xA4 で今の値を返す（保存に失敗したら元に戻して拒否し、元の値を返す）。StackChan のビルドだけ。
+            if (len != 3 || !nk_subtitle_available() || !nk_voice_config_change_subtitle(payload[1], payload[2]))
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            ESP_LOGI(kTag, "CTRL subtitle: speech=%u song=%u", (unsigned)payload[1], (unsigned)payload[2]);
+            return 0;
+        }
+
+        case NK_CTRL_MIC_GAIN: {
+            // DLS-331: [0x36][level:u8 0..6]。長さ違い・範囲外は拒否して何も変えない。通ったら NVS へ保存し、STATUS 0xA7 で今の値を返す
+            // （保存に失敗したら元に戻して拒否し、元の値を返す）。次にマイクを開くときから効く。StackChan のビルドだけ。
+            if (len != 2 || !nk_voice_config_change_mic_gain(payload[1])) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            ESP_LOGI(kTag, "CTRL mic gain: level=%u", (unsigned)payload[1]);
+            return 0;
+        }
+
+#endif
         case NK_CTRL_IR_PIN: {
             if (len != 2 || !nk_voice_config_change_ir_pin(payload[1])) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             return 0;
@@ -718,6 +752,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                 event->subscribe.cur_notify != 0) {
                 // STATUS はイベントが発生するまで何も送らないため、接続時点で
                 // sleep / 較正 / 発声中を画面が知れるよう初回スナップショットを返す。
+                nk_ble_notify_board();        // DLS-280: つないだ機種。画面が項目を出し分ける材料なので、取りこぼしにくい先頭で送る
+                nk_ble_notify_lang();         // DLS-315: 声の言語（画面が既定の文の言語を決める）
                 nk_ble_notify_status_detector_state();
                 nk_ble_notify_status_posture();
                 nk_ble_notify_swap_nod_tilt();
@@ -725,6 +761,10 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                 nk_ble_notify_ir_pin();
                 nk_ble_notify_servo();        // DLS-250: サーボの有効・無効（0x9D の ir_pin と同じ場所）
                 nk_ble_notify_servo_blink();  // DLS-254: 瞬きに合わせて動く設定（0xA0 の次）
+#if CONFIG_NK_BOARD_STACKCHAN
+                nk_ble_notify_subtitle();     // DLS-284（DLS-095）: 字幕の入切（0xA1 の次。字幕を出せないときは送らない）
+                nk_ble_notify_mic_gain();     // DLS-331: マイクの感度（0xA4 の次）
+#endif
                 nk_ble_notify_voice_rate();   // DLS-223: 話す速さ（70〜150）。画面がつないだ直後に読み込む
             }
             return 0;
@@ -976,6 +1016,21 @@ void nk_ble_notify_status_motion(uint8_t event_id, uint32_t seq, uint32_t t_us)
     notify_status(buf, sizeof(buf));
 }
 
+// DLS-280: [0xA5][board:u8], 2B。購読を始めたときに 1 回だけ（機種は変わらない）。NK_BOARD_UNKNOWN（0）も送る（画面は 0 と、0xA5 が届かないことを同じに扱う）。
+void nk_ble_notify_board(void)
+{
+    const uint8_t buf[2] = {NK_STATUS_BOARD, nk_board_kind()};
+    notify_status(buf, sizeof(buf));
+}
+
+// DLS-315: [0xA6][lang:u8], 2B。TTS が使えない（言語が決まらない）ときは NK_LANG_UNKNOWN（0）
+void nk_ble_notify_lang(void)
+{
+    const uint8_t lang = !nk_tts_is_ready() ? NK_LANG_UNKNOWN : nk_tts_lang_en() ? NK_LANG_EN : NK_LANG_JA;
+    const uint8_t buf[2] = {NK_STATUS_LANG, lang};
+    notify_status(buf, sizeof(buf));
+}
+
 void nk_ble_notify_status_detector_state(void)
 {
     uint8_t buf[9];
@@ -1021,6 +1076,21 @@ void nk_ble_notify_servo_blink(void)
     const uint8_t buf[2] = {NK_STATUS_SERVO_BLINK, nk_voice_config_get_servo_blink()};
     notify_status(buf, sizeof(buf));
 }
+
+#if CONFIG_NK_BOARD_STACKCHAN
+void nk_ble_notify_subtitle(void)
+{
+    if (!nk_subtitle_available()) return;   // 字幕を出せない（font 区画を貼れていない）ときは、画面が字幕の節を出さないように何も送らない
+    const uint8_t buf[3] = {NK_STATUS_SUBTITLE, nk_voice_config_get_subtitle_speech(), nk_voice_config_get_subtitle_song()};
+    notify_status(buf, sizeof(buf));
+}
+
+void nk_ble_notify_mic_gain(void)
+{
+    const uint8_t buf[2] = {NK_STATUS_MIC_GAIN, nk_voice_config_get_mic_gain()};   // DLS-331
+    notify_status(buf, sizeof(buf));
+}
+#endif
 
 void nk_ble_notify_ir_pin(void)
 {
@@ -1088,9 +1158,19 @@ void nk_ble_notify_motion_speech(uint8_t event_id, uint32_t seq, const char *tex
     }
 }
 
-void nk_ble_notify_all_voice_configs(void)
+static bool notify_status_retry(const uint8_t *data, size_t len);
+
+// DLS-321: 声の設定の一覧（16 件）は、BLE のホストタスクの外の短い作業タスクから、1 件ずつ notify_status_retry で送る。
+// ホストタスクの中（CTRL の書き込みの処理）で続けて出すと、送り終えた通知の mbuf をホストタスクが返せず msys が尽き、
+// 終わりの件（toy_left など）が黙って落ちて、画面が「設定を読み込み中…（15/16）」で止まった（日本語・英語の両方の端末で再現）。
+// 送っている間にもう一度頼まれたら、送り終えた後にもう一度全部送る（画面は同じ件を重ねて受けても同じに扱う）。
+static std::atomic<bool> s_cfg_list_busy{false};
+static std::atomic<bool> s_cfg_list_again{false};
+
+static void send_all_voice_configs(void)
 {
     const size_t total = nk_voice_config_count();
+    unsigned failed = 0;
     for (size_t i = 0; i < total; ++i) {
         const nk_action_voice_config_t *cfg = nk_voice_config_get_at(i);
         if (!cfg) continue;
@@ -1103,8 +1183,34 @@ void nk_ble_notify_all_voice_configs(void)
         if (3 + klen + 1 + tlen + 1 > sizeof(buf)) continue;
         memcpy(&buf[3], cfg->key_name, klen + 1);
         memcpy(&buf[3 + klen + 1], cfg->text, tlen + 1);
-        notify_status(buf, 3 + klen + 1 + tlen + 1);
+        if (!notify_status_retry(buf, 3 + klen + 1 + tlen + 1)) {
+            if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || !s_status_subscribed) return;   // 切れた
+            ++failed;   // 1 件送れなくても残りは送る（画面は 1 件ずつ受ける）
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (failed) ESP_LOGW(kTag, "声の設定の一覧: %u 件を送れなかった（全 %u 件）", failed, (unsigned)total);
+}
+
+static void voice_config_list_task(void *)
+{
+    for (;;) {
+        s_cfg_list_again.store(false);
+        send_all_voice_configs();
+        if (s_cfg_list_again.load()) continue;
+        s_cfg_list_busy.store(false);
+        if (!s_cfg_list_again.load() || s_cfg_list_busy.exchange(true)) break;   // 手放した直後に頼まれた分も落とさない
+    }
+    vTaskDelete(nullptr);
+}
+
+void nk_ble_notify_all_voice_configs(void)
+{
+    if (s_cfg_list_busy.exchange(true)) { s_cfg_list_again.store(true); return; }
+    if (xTaskCreate(voice_config_list_task, "nk_cfg_list", 4096, nullptr, 5, nullptr) != pdPASS) {
+        ESP_LOGW(kTag, "声の設定の一覧の作業タスクを作れない: ホストタスクから送る");
+        send_all_voice_configs();
+        s_cfg_list_busy.store(false);
     }
 }
 
@@ -1114,8 +1220,8 @@ void nk_ble_notify_all_voice_configs(void)
 // 接続・購読が無いときと、切れて ENOTCONN になったときは notify_status と同じく黙る。ほかは WARN に rc（-1 = mbuf を確保できなかった）と msys の空きを残す。
 // ble_gatts_notify_custom は om を成否にかかわらず引き取る（失敗でも NimBLE が解放する。ble_gattc.c / ble_gatt.h の「consumes the supplied mbuf regardless of the outcome」）。
 // なので失敗した om は触らず、送り直しは om を取り直して行う（二重解放にもリークにもならない）。
-// vTaskDelay で待つので、NimBLE のホストタスクの GATT 書き込みの処理から呼ばれる曲の一覧（nk_ble_notify_song_list）だけが使う。
-// 声の設定の一覧（nk_ble_notify_all_voice_configs）は使わない: 画面は発話設定を取り直す手段を持たず、途中で打ち切ると残りが全部落ちて悪化する。今までどおり notify_status で、待たずに最後まで出す。
+// vTaskDelay で待つ。NimBLE のホストタスクの GATT 書き込みの処理から呼ばれる曲の一覧（nk_ble_notify_song_list）と、声の設定の一覧の作業タスクが使う。
+// 声の設定の一覧（nk_ble_notify_all_voice_configs）は、ホストタスクの外の作業タスクから 1 件ずつこれで送る（DLS-321。送れない件があっても残りは送る）。
 // ほかの notify_status の呼び出し元（タイマー・別タスク）も変えない。
 // 限界: ホストタスクの中で待つ間は、コントローラーが返す送信枠（Number of Completed Packets。NimBLE はホストタスクで処理する）も、続けて届いた書き込みも進まない。
 // なので、枠を使い切って mbuf が尽きた失敗は待っても直らない（WARN に残り、続きは送らず、画面が頼み直す）。待って直るのは、ほかのタスクが握る mbuf の一時的な不足など。

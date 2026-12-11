@@ -20,7 +20,7 @@
 #     model・dict・stt32w・userdict の位置がすべて動くので、DLS-234 の世代以前の端末は全体を書き直す（idf.py flash、または書き込み画面の「全体を書く」）。
 #     ⚠️ model・dict・stt32w・userdict の番地は、0x10000（MMU のページ）の境に揃わない（4 KB の境のみ）。ファームは区画を esp_partition_mmap で開き
 #        （番地を 0x10000 に切り下げて貼り、返す番地を動かす）、読み書きはラベルと part->size で行うので、番地の決め打ちは無い。
-#   この表（DLS-268）: DLS-247 の世代から、起動語の重みのイメージ WKH3（見出し 512 B に起動語と intent の名前の一覧。stt32 DLS-1117。19 出力で 1,651,008 B）が stt32w に入るよう、
+#   DLS-268 の世代: DLS-247 の世代から、起動語の重みのイメージ WKH3（見出し 512 B に起動語と intent の名前の一覧。stt32 DLS-1117。19 出力で 1,651,008 B）が stt32w に入るよう、
 #     factory を 0x1000 縮めて stt32w に回した。末尾は 0x800000 のまま、nvs・phy_init・userdict・model と dict の大きさは同じ。
 #     - factory 0x178000 -> 0x177000（-0x1000。アプリ 1,457,056 B［この表で作った 12/4 のビルド。WKH3 を読む stt32 を入れて、DLS-247 の世代の 1,456,640 B から +416 B］に対して、余りは 1,536,000 - 1,457,056 = 78,944 B（5.1%）。DLS-247 の世代では 1,540,096 - 1,456,640 = 83,456 B）
 #     - model 0x188000 -> 0x187000（位置だけ。大きさ 0x19A000 は同じで、上限 1,675,264 B・pf の blob 1,671,600 B の余り 3,664 B も同じ）
@@ -31,12 +31,19 @@
 #     factory・model・dict・stt32w の位置が動くので、DLS-247 の世代以前の端末は全体を書き直す（idf.py flash、または書き込み画面の「全体を書く」）。
 #     ⚠️ model・dict・stt32w・userdict の番地は、0x10000（MMU のページ）の境に揃わない（4 KB の境のみ。DLS-247 の世代と同じ）。ファームは区画を esp_partition_mmap で開き
 #        （番地を 0x10000 に切り下げて貼り、返す番地を動かす）、読み書きはラベルと part->size で行うので、番地の決め打ちは無い。
+#   この表（DLS-312）: DLS-268 の世代から、model を縮めて factory に回した（幅 512 の声はもう使わない。利用者 2026-12-10）。model の終わり 0x321000 と、
+#     dict・stt32w・userdict は動かない。英語の表（豆知識など）を足すとアプリの余りが尽きる（DLS-311 で 11,296 B）ため。
+#     - factory 0x177000 -> 0x1C7000（+0x50000 = +327,680 B。アプリ 1,524,704 B［DLS-311 の build_r256］に対して、余りは 1,863,680 - 1,524,704 = 338,976 B（18.2%）。それまでは 11,296 B）
+#     - model 0x187000・0x19A000 -> 0x1D7000・0x14A000（末尾の記録 4,096 B を除く上限 1,675,264 B -> 1,347,584 B。幅 256 の重みの最大 man6qx 1,255,152 B が 92,432 B の余りで入る。
+#       幅 512 の重み〔pf 1,671,600 B〕は入らない）
+#     並びは factory 0x10000・0x1C7000 / model 0x1D7000・0x14A000 / dict 0x321000・0x2E0000 / stt32w 0x601000・0x194000 / userdict 0x795000・0x6B000。
+#     factory と model の位置が動くので、DLS-268 の世代以前の端末は全体を書き直す（idf.py flash、または書き込み画面の「全体を書く」）。辞書・起動語・ユーザー辞書の区画は同じ番地。
 #   idf.py flash は model・dict・stt32w・アプリ・区画表を書く。userdict は書かない（ユーザー辞書は data/sanotts/v5/userdict_v5_20261129d_region.bin を 0x795000 に別に書く）。
 # Name,     Type, SubType, Offset,   Size,     Flags
 nvs,        data, nvs,     0x9000,   0x5000,
 phy_init,   data, phy,     0xe000,   0x1000,
-factory,    app,  factory, 0x10000,  0x177000,
-model,      data, 0x40,    0x187000, 0x19A000,
+factory,    app,  factory, 0x10000,  0x1C7000,
+model,      data, 0x40,    0x1D7000, 0x14A000,
 dict,       data, 0x41,    0x321000, 0x2E0000,
 stt32w,     data, 0x43,    0x601000, 0x194000,
 userdict,   data, 0x42,    0x795000, 0x6B000,

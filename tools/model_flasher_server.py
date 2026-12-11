@@ -3,12 +3,15 @@
 （firmware/data/stt32/wake/catalog.json の一覧）の読み取り専用中継。
 model-builder の bundle にユーザー辞書（userdict.bin）があれば、一覧の run に記録（userdict）を載せ、SUD1 のヘッダを付けた領域イメージを
 /api/runs/<run>/userdict.bin で配る（声のモデルと組で書くため。DLS-236）。
-手元の v5 の声（bundle が無い。DLS-247 から pf の声 female2pf・man2pf）にも、組のユーザー辞書（firmware/data/sanotts/v5/userdict_v5_20261129d.bin。共通の語表 + 英単語の v4 形式）を同じ形で載せて配る（DLS-237）。
+手元の声（bundle が無い。artifacts/tts-r256/ の幅 256 の pf の声 female2pf・man6qx。DLS-278・DLS-279）にも、組のユーザー辞書（firmware/data/sanotts/v5/userdict_v5_20261129d.bin。共通の語表 + 英単語の v4 形式）を同じ形で載せて配る（DLS-237）。
 固定の 5 語の領域イメージ（/api/userdict.bin）は、区画表の移行の一式だけが使う。
 一覧は /api/runs.json でも同じ応答を返す（/api/runs と同じ。画面は .json の名前で取る。静的なファイルにするとき、/api/runs/<run>/… の
 ディレクトリと同じ名前のファイルを置けないため）。
 make_handler(static=True) は、GitHub Pages のように静的なファイルだけを配る場所に書き出す応答（tools/export_static.py。DLS-249）を返す:
 model-builder は使わず（?builder=・?refresh= は受けない）、/api/config.json に "static": true を載せる。それ以外の応答のバイト列は同じ。
+書けるのは出力頭の幅 256 の声だけ（DLS-278）。幅は重みの表の実テンソル（decoder.hdown.weight の出力数 = decoder.hout.weight の入力数）で測り、bundle の申告
+（SAAN_DEC_HEAD）でなく、測れない・申告と違う・256 でない run は一覧に出さずに理由を warnings に出す（重みの取得も断る）。「全体を書く」の一式も、アプリの目印の幅と
+model の実テンソルの幅が、どちらも 256 で同じものだけを配る。
 標準ライブラリのみ。"""
 
 import argparse
@@ -20,6 +23,7 @@ import math
 import os
 import tempfile
 import re
+import subprocess
 import struct
 import threading
 import urllib.error
@@ -32,16 +36,25 @@ from pathlib import Path
 
 import build_userdict_region
 import local_bundles
+import make_en_dict_region
+import make_voice_record
 
 DEFAULT_BUILDER = ""
 ROOT = Path(__file__).resolve().parents[1]
-# 手元の v5 の重み（pf の声）・組のユーザー辞書（userdict_v5_20261129d.bin / .json）・固定の 5 語（userdict_region.bin）の置き場。model-builder が無くても、ここにある声は一覧に出る。
-LOCAL_WEIGHTS_DIR = ROOT / "firmware/data/sanotts/v5"
+# 手元の声の重み（幅 256 の pf の声。tools/local_bundles.py の VOICES）の置き場。model-builder が無くても、ここにある声は一覧に出る（DLS-278・DLS-279）。
+LOCAL_WEIGHTS_DIR = local_bundles.WEIGHTS_DIR
+LOCAL_EN_DIR = local_bundles.EN_WEIGHTS_DIR      # 手元の英語の声（語彙 85。DLS-306）。組の英語の dict 区画は EN_FRONT_DIR の 2 本から作って配る
+EN_FRONT_DIR = ROOT / "firmware/data/sanotts/en"
+# 組のユーザー辞書（userdict_v5_20261129d.bin / .json。両声で同じ 1 組。docs/tts-r256-port.md §2）と固定の 5 語（userdict_region.bin）の置き場。重みとは別のディレクトリ（既存のファイルを参照する）。
+LOCAL_USERDICT_DIR = ROOT / "firmware/data/sanotts/v5"
 USERDICT_FILE = "userdict_region.bin"   # 固定の 5 語の領域イメージ（64 KB）。区画表の移行の一式（/api/userdict.bin）だけが使う
 USERDICT_NAME = "userdict.bin"   # model-builder の bundle の中のユーザー辞書（SUD1 のヘッダの無い K1D1 の blob）
-LOCAL_USERDICT_BLOB = "userdict_v5_20261129d.bin"    # 手元の v5 の声（pf）に組で付けるユーザー辞書（nonkiTTS 公開版 v5-20261130-01 のもの。SUD1 のヘッダの無い K1D1 の blob。DLS-237・DLS-247）
+LOCAL_USERDICT_BLOB = "userdict_v5_20261129d.bin"    # 手元の声（pf）に組で付けるユーザー辞書（nonkiTTS 公開版 v5-20261130-01 のもの。SUD1 のヘッダの無い K1D1 の blob。DLS-237・DLS-247）
 LOCAL_USERDICT_INFO = "userdict_v5_20261129d.json"   # その記録。userBinSha256・bytes は blob のもの、dictSha256 は blob が組にしている本辞書の SHA-256
 MAX_BLOB_BYTES = 16 * 1024 * 1024
+# DLS-308: ディスクの写し（flags/）の形の版。read_flags が読む項目を増やしたら 1 つ上げる（上げると、次の一覧で全部の bundle を 1 回取り直す）。
+# 1 = englishFront を読む版（DLS-306）。それより前の写しは版を持たない。
+FLAGS_FORMAT = 1
 MODEL_KEYS = ("SAAN_DEC_HEAD", "SAAN_G_EXCITE", "SAAN_PHRASE_RULE_SBV2", "SAAN_TAIL_PAUSE", "SAAN_INT8_ACT")
 RENAMED_PREFIX = "NONKI_"   # nonkiTTS-dev の model-builder の bundle は同じフラグを NONKI_ の名前で書く（値は同じ）
 
@@ -77,7 +90,9 @@ def number(value):
 
 
 def read_voice(flags):
-    """声ごとの値（f0Shape と voice.vnoise）を画面に通す。判定（励起つきで vnoise 無しの拒否など）は画面側で行う。"""
+    """声ごとの値（f0Shape と voice.vnoise と、歌い方の値 voice.sing）を画面に通す。判定（励起つきで vnoise 無しの拒否など）は画面側で行う。
+    voice.sing（DLS-291）は任意。あれば、声の記録の NKVS に入れる 6 値（vSlope・vIcpt・posHold・vibrato・level・key）だけを検査して sing で通す（keyAuto・keyByEar・measure は通さない）。
+    形が不正なら、vnoise と同じく一覧に出さない。写し（flags/）に voice.sing を読む前の旧い flags があれば、一覧の「キャッシュを消して取り直す」で作り直す。"""
     out = {}
     shape = flags.get("f0Shape")
     if shape is not None:
@@ -94,6 +109,11 @@ def read_voice(flags):
         if vnoise is None or not 0 < vnoise <= 1:
             raise BuilderError("bundle の voice.vnoise が不正です")
         out["vnoise"] = vnoise   # 一覧の run では "voice" は声の名前なので、build-flags の voice.vnoise は vnoise で通す
+    if isinstance(voice, dict) and voice.get("sing") is not None:
+        try:
+            out["sing"] = make_voice_record.sing_values(voice["sing"])   # 同じく、build-flags の voice.sing は sing で通す
+        except ValueError as error:
+            raise BuilderError("bundle の voice.sing が不正です（" + str(error) + "）") from error
     return out
 
 
@@ -164,6 +184,21 @@ def userdict_blob(bundle, record):
     return blob
 
 
+def read_english_front(flags):
+    """build-flags.json の englishFront（英語の声の組の辞書と G2P。DLS-306）。無ければ None、形が不正なら BuilderError。"""
+    front = flags.get("englishFront")
+    if front is None:
+        return None
+    out = {}
+    for key, magic in (("dict", "END1"), ("g2p", "EG2P")):
+        item = front.get(key) if isinstance(front, dict) else None
+        sha, size = (item or {}).get("sha256"), (item or {}).get("bytes")
+        if not isinstance(sha, str) or not SHA256.fullmatch(sha) or type(size) is not int or size <= 0:
+            raise BuilderError(f"bundle の englishFront.{key} が不正です")
+        out[key] = {"file": item.get("file") if isinstance(item.get("file"), str) else None, "magic": magic, "sha256": sha.lower(), "bytes": size}
+    return out
+
+
 def read_flags(bundle):
     """巨大な展開や同名ファイルを拒否し、一覧に必要なメタデータだけを読む。
     userdict は、bundle にユーザー辞書があれば {sha256, bytes, dictSha256}、無ければ None（鍵は必ず持つ。userdict を読む前に作られた旧い写しの flags と見分けるため）。"""
@@ -191,12 +226,34 @@ def read_flags(bundle):
                 raise BuilderError("bundle の重みの大きさと blobBytes が一致しません")
             userdict = read_userdict(flags, archive, names)
             memo = read_memo(flags)
+            # 出力頭の幅は、bundle の申告（SAAN_DEC_HEAD）でなく、重みの表の実テンソルで測る（表だけを読む。重み全体は展開しない）。測った結果（測れなかった理由も）は写しに残し、
+            # 書けるかどうかの判定（dec_head_flags_problem）は一覧を作るたびにかける（256 でない bundle を、一覧を作るたびに取り直さない）。
+            with archive.open("model-int8.bin") as member:
+                measured = local_bundles.read_dec_head(member, size)
+            front = read_english_front(flags)
             return {"blobBytes": size, "blobSha256": sha.lower(),
                     "model": {key: str(int(model[key])) for key in MODEL_KEYS}, "userdict": userdict,
+                    **({"englishFront": front} if front else {}),
+                    "decHead": {"width": measured["width"], "problem": measured["problem"]},
                     **read_voice(flags), **({"memo": memo} if memo else {})}
     except (ValueError, KeyError, TypeError, AttributeError, EOFError, zlib.error,
             zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
         raise BuilderError("bundle の build-flags.json を読めません") from error
+
+
+def dec_head_record(value):
+    """写しの flags の decHead（{width, problem}）の形。width は int か None、problem は文字列か None で、測れたとき（width が int）は problem が None、測れないときは problem が文字列。"""
+    if not isinstance(value, dict) or set(value) != {"width", "problem"}:
+        return False
+    width, problem = value["width"], value["problem"]
+    return (type(width) is int and problem is None) or (width is None and isinstance(problem, str) and bool(problem))
+
+
+def dec_head_flags_problem(flags):
+    """read_flags の戻り値（decHead と model.SAAN_DEC_HEAD）から、この run を一覧に出せない理由を返す。出せるなら None。
+    順に: 測れない → bundle の申告と実測が違う → 256 でない（webui/model-flasher-core.js の checkDecHead と同じ）。"""
+    record = flags["decHead"]
+    return local_bundles.dec_head_problem({"width": record["width"], "problem": record["problem"]}, flags["model"]["SAAN_DEC_HEAD"])
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -249,7 +306,11 @@ class ModelBuilder:
             return None
         try:
             flags = json.loads(data)
-            if (not isinstance(flags, dict) or type(flags.get("blobBytes")) is not int
+            # DLS-308: 形の版が今と違う写し（古い版の中継サーバが作った写し）は使わずに bundle から読み直す。鍵の有無では見分けられない
+            # 項目（englishFront は日本語の声には無いのが正しい）があるため。版は写しにだけ書き、一覧（runs.json）には出さない。
+            if not isinstance(flags, dict) or flags.pop("flagsFormat", None) != FLAGS_FORMAT:
+                return None
+            if (type(flags.get("blobBytes")) is not int
                     or not 0 < flags["blobBytes"] <= MAX_BLOB_BYTES
                     or not isinstance(flags.get("blobSha256"), str)
                     or not SHA256.fullmatch(flags["blobSha256"])
@@ -258,7 +319,9 @@ class ModelBuilder:
                     # userdict の鍵が無い写し = ユーザー辞書を読む前に作った flags（キーは run・updatedAt・大きさなので、bundle にユーザー辞書が
                     # あっても気づけない）。形の崩れた userdict と同じく、使わずに bundle から取り直す。
                     or "userdict" not in flags
-                    or (flags["userdict"] is not None and userdict_record(flags["userdict"]) != flags["userdict"])):
+                    or (flags["userdict"] is not None and userdict_record(flags["userdict"]) != flags["userdict"])
+                    # decHead の鍵が無い写し = 出力頭の幅を測る前に作った flags（DLS-278。キーは run・updatedAt・大きさなので、幅が 512 でも気づけない）。使わずに bundle から測り直す。
+                    or "decHead" not in flags or not dec_head_record(flags["decHead"])):
                 return None
             return flags
         except (ValueError, UnicodeError):
@@ -327,24 +390,37 @@ class ModelBuilder:
                 if flags["blobBytes"] != blob["bytes"]:
                     raise BuilderError("一覧と bundle の重みの大きさが一致しません")
                 if fetched:
-                    self.cache_write(flags_path, json.dumps(flags).encode())
+                    self.cache_write(flags_path, json.dumps({**flags, "flagsFormat": FLAGS_FORMAT}).encode())
                 with self.lock:
                     # 同じ run の更新前のキャッシュを残さない。
                     self.cache = {k: v for k, v in self.cache.items() if k[1] != identifier}
                     self.cache[key] = flags
+                # 書けるのは出力頭の幅 256 の声だけ（DLS-278）。測れない・bundle の申告と違う・256 でない run は、一覧に出さず理由を出す
+                # （測った結果は上で写しに残してあるので、次の一覧でも同じ理由で外し、bundle を取り直さない。画面も選んだ重みを同じ検査で断る）。
+                problem = dec_head_flags_problem(flags)
+                if problem:
+                    raise BuilderError(problem)
             except BuilderError as error:
                 warnings.append(identifier + "：" + str(error))
                 continue
             model = models.get(str(run.get("modelId")), {})
             entry = {"run": identifier, "voice": model.get("label") or model.get("name") or run.get("modelId") or "名前なし",
-                     "label": run.get("label") or identifier, "updatedAt": run.get("updatedAt"), **flags,
+                     "label": run.get("label") or identifier, "updatedAt": run.get("updatedAt"),
+                     **{key: value for key, value in flags.items() if key != "decHead"},     # decHead（測った幅の記録）は一覧に載せない（書けるものだけを載せる）
                      "downloadUrl": "/api/runs/" + identifier + "/model-int8.bin"}
             # bundle にユーザー辞書があれば、声のモデルと組で書けるように記録（sha256・bytes・dictSha256）と配る URL を載せる。無い run には鍵を付けない
             # （写しの flags は userdict: None を持つ）。
-            if flags.get("userdict"):
+            if flags.get("userdict") and not flags.get("englishFront"):   # 英語の声には付けない（端末がユーザー辞書を開かない。DLS-316）
                 entry["userdict"] = {**flags["userdict"], "url": "/api/runs/" + identifier + "/userdict.bin"}
             else:
                 entry.pop("userdict", None)
+            # 英語の声（englishFront を持つ bundle）には、組の英語の dict 区画を付ける（中継サーバの firmware/data/sanotts/en の 2 本が組と同じときだけ。DLS-306）
+            if flags.get("englishFront"):
+                try:
+                    entry["enDict"] = {**en_dict_record(en_dict_region(flags["englishFront"])), "url": "/api/runs/" + identifier + "/dict.bin"}
+                except BuilderError as error:
+                    warnings.append(identifier + "：" + str(error))
+                    continue
             runs.append(entry)
         # updatedAt は Unix 秒。文字列比較では 9 と 10 の順序が逆になる。
         def timestamp(run):
@@ -352,6 +428,15 @@ class ModelBuilder:
             return value if value is not None and math.isfinite(value) else float("-inf")
         runs.sort(key=timestamp, reverse=True)
         return {"runs": runs, "warnings": warnings}
+
+    def en_dict(self, identifier):
+        """英語の声の run の組の dict 区画のイメージ（一覧の enDict が指すもの）。英語の声でなければ BuilderError。"""
+        if not RUN_ID.fullmatch(identifier):
+            raise BuilderError("run の名前が不正です")
+        selected = next((run for run in self.runs()["runs"] if run["run"] == identifier), None)
+        if selected is None or not selected.get("englishFront"):
+            raise BuilderError("この run には組の英語の辞書がありません。一覧を更新してください")
+        return en_dict_region(selected["englishFront"])
 
     def model(self, identifier):
         if not RUN_ID.fullmatch(identifier):
@@ -363,6 +448,9 @@ class ModelBuilder:
         data = self.cache_read(weights_path)
         if data is not None:
             if len(data) == selected["blobBytes"] and hashlib.sha256(data).hexdigest() == selected["blobSha256"]:
+                problem = local_bundles.dec_head_problem(local_bundles.weights_dec_head(data), selected["model"]["SAAN_DEC_HEAD"])
+                if problem:
+                    raise BuilderError(problem)
                 return data
             try:
                 (self.cache_dir / weights_path).unlink()
@@ -371,6 +459,10 @@ class ModelBuilder:
         data = self.fetch("api/models/runs/" + identifier + "/model-int8.bin", MAX_BLOB_BYTES)
         if len(data) != selected["blobBytes"] or hashlib.sha256(data).hexdigest() != selected["blobSha256"]:
             raise BuilderError("取得した重みが bundle の大きさ・SHA-256 と一致しません。一覧を更新してください")
+        # 配る重みそのものも、実テンソルの幅が 256 で bundle の申告と同じことを確かめてから配る（一覧は bundle の中の重みを測ったもの。ここは実際に配るバイト列。DLS-278）
+        problem = local_bundles.dec_head_problem(local_bundles.weights_dec_head(data), selected["model"]["SAAN_DEC_HEAD"])
+        if problem:
+            raise BuilderError(problem)
         self.cache_write(weights_path, data)
         return data
 
@@ -420,11 +512,64 @@ STATIC_FILES = {
     "/model-flasher-core.js": ("model-flasher-core.js", "text/javascript; charset=utf-8"),
     "/model-flasher-serial.js": ("model-flasher-serial.js", "text/javascript; charset=utf-8"),
     "/model-flasher-usb.js": ("model-flasher-usb.js", "text/javascript; charset=utf-8"),
+    "/page-version.js": ("page-version.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
+    "/i18n-en.js": ("i18n-en.js", "text/javascript; charset=utf-8"),
 }
 
 
 class FullPathError(ValueError):
     """一式の公開範囲外。"""
+
+
+FULL_VOICE_DIR = "artifacts/tts-r256"     # 一式が firmware の外で指してよい置き場（幅 256 の声の重み。tools/local_bundles.py の WEIGHTS_DIR と同じ）
+
+
+# 機種ごとの一式（DLS-326）。書き込みは 2 族（AtomS3R 系 = atoms3r、StackChan = stackchan）で決まる（DLS-280・DLS-299 原本 §3）。
+# atoms3r は今までどおり /api/full.json・/api/app.*・/api/migration.json で、firmware/build（開発のビルド）があればそれを先に配り、無ければ firmware/prebuilt。
+# stackchan は /api/board/stackchan/ の下の同じ名前で、firmware/prebuilt-stackchan だけを配る（開発のビルド build_stackchan は配らない。配るのは作り直して確かめた一式）。
+# 機種を URL の道で分ける（?board= にしない）のは、公開サイトの書き出し（tools/export_static.py）が応答をファイルに置くので、問い合わせの文字列では分けられないから。
+BOARD_DEFAULT = "atoms3r"
+BOARD_SETS = {"atoms3r": ("firmware/build", "firmware/prebuilt"), "stackchan": (None, "firmware/prebuilt-stackchan")}
+BOARD_LABELS = {"atoms3r": "AtomS3R 系（AtomS3R・EchoS3R）", "stackchan": "StackChan"}
+BOARD_PATH = re.compile(r"/api/board/([a-z0-9]+)(/.*)\Z")
+BOARD_SUBPATH = re.compile(r"/(full\.json|full/[A-Za-z0-9_-]+\.bin|app\.json|app\.bin|migration\.json|migration/[A-Za-z0-9_-]+\.bin)\Z")
+
+
+class BoardSetError(BuilderError):
+    """その機種のビルド済みの一式が無い（firmware/prebuilt-stackchan を作っていない）。"""
+
+
+def board_base(board):
+    """機種の一式の URL の頭。atoms3r は今までどおり /api（前の画面・試験・公開サイトの道を変えない）。"""
+    return "/api" if board == BOARD_DEFAULT else "/api/board/" + board
+
+
+def board_dir(board):
+    """機種の一式のディレクトリ（flasher_args.json のあるところ）。開発のビルドがあればそれ、無ければビルド済みの一式。どちらも無ければ BoardSetError。"""
+    build, prebuilt = BOARD_SETS[board]
+    for name in (build, prebuilt):
+        if name and (ROOT / name / "flasher_args.json").is_file():
+            return (ROOT / name).resolve()
+    raise BoardSetError(f"{BOARD_LABELS[board]} のビルド済みの一式（{prebuilt}）がありません。"
+                        + ("" if board == BOARD_DEFAULT else
+                           f"idf.py -B build_{board} … build の後に tools/make_prebuilt.py --build firmware/build_{board} --out {prebuilt} で作ってください"))
+
+
+def boards_listing():
+    """/api/boards.json: 機種ごとの一式の入口。書き込み画面は、つないだ端末の機種（フラッシュの大きさ、読めなければ残っているアプリの目印）でここから選ぶ。
+    一式の無い機種は problem を付けて出す（公開サイトの書き出しは problem の付いた項をたどらない）。"""
+    boards = {}
+    for board in BOARD_SETS:
+        base = board_base(board)
+        entry = {"label": BOARD_LABELS[board], "full": base + "/full.json", "app": base + "/app.json",
+                 "appBin": base + "/app.bin", "migration": base + "/migration.json"}
+        try:
+            board_dir(board)
+        except BoardSetError as error:
+            entry = {"label": BOARD_LABELS[board], "problem": str(error)}
+        boards[board] = entry
+    return {"default": BOARD_DEFAULT, "boards": boards}
 
 
 class FullImageError(BuilderError):
@@ -529,10 +674,55 @@ def full_image_problem(files):
     return None
 
 
-def full_image():
-    build = (ROOT / "firmware/build").resolve()
-    if not (build / "flasher_args.json").is_file():
-        build = (ROOT / "firmware/prebuilt").resolve()
+# アプリの先頭 4 KB にあるフラグの目印: NKFLAGS1<DEC_HEAD>,<G_EXCITE>,<PHRASE>,<TAIL>,<INT8> + NUL（firmware/CMakeLists.txt。書き込み画面の readAppFlags と同じ読み方）。
+APP_FLAGS_MARK = re.compile(rb"NKFLAGS1(\d+),(\d+),(\d+),(\d+),(\d+)\x00")
+FULL_APP_ADDRESS = 0x10000       # 一式のアプリ（factory の先頭。全世代で同じ。書き込み画面の runFull も 0x10000 を必要な番地とする）
+
+
+def app_dec_head(app):
+    """アプリのイメージの先頭 4 KB の目印（NKFLAGS1）から、出力頭の幅（SAAN_DEC_HEAD）を整数で読む。ちょうど 1 つあるときだけ返し、無い（目印の入る前のアプリ）・2 つ以上は None。"""
+    found = APP_FLAGS_MARK.findall(bytes(app[:4096]))
+    if len(found) != 1 or any(int(value) > 2 ** 53 - 1 for value in found[0]):      # 画面の readAppFlags と同じ（5 つの数が安全な整数でなければ読まない）
+        return None
+    return int(found[0][0])
+
+
+def full_image_width_problem(files):
+    """一式の（full_image の files。name・address・path）アプリと声の出力頭の幅（DLS-278）。一式は端末の今の中身に関係なく factory・model を書き直すので、書いた後の組 =
+    一式のアプリ + 一式の声。一式の区画表（0x8000 のファイル）が指す factory の先頭のファイル（アプリ）の目印（NKFLAGS1）の幅と、model の先頭のファイル（声）の実テンソルの幅
+    （decoder.hdown / hout）が、どちらも 256 で同じことを見る。声が無い・幅を測れない・256 でない・アプリに目印が無い・幅が違う一式は理由を返す（配らない）。
+    ブラウザの書き込み（webui/model-flasher-serial.js の fullImageWidthProblem）が、書く前に同じ検査をする。問題なければ None。"""
+    table = next((file for file in files if file["address"] == PARTITION_TABLE_ADDRESS), None)
+    if table is None:
+        return "一式に区画表（0x8000）がありません。アプリと声の出力頭の幅を確かめられません"
+    try:
+        rows = parse_partition_table(table["path"].read_bytes())
+    except ValueError as error:
+        return "一式の区画表を読めません（" + str(error) + "）"
+
+    def head(name):
+        row = next((row for row in rows if row["name"] == name), None)
+        return next((file for file in files if row is not None and file["address"] == row["address"]), None)
+
+    app, model = head("factory"), head("model")
+    if app is None:
+        return "一式に、区画表の factory の先頭に書くアプリがありません。アプリと声の出力頭の幅を確かめられないので書きません"
+    if model is None:
+        return f"一式に、区画表の model の先頭に書く声の重みがありません。幅 {local_bundles.DEC_HEAD_WRITABLE} の声が入っていると確かめられないので書きません"
+    measured = local_bundles.weights_dec_head(model["path"].read_bytes())
+    problem = local_bundles.dec_head_problem(measured)
+    if problem:
+        return f"一式の声（{model['name']}）：{problem}"
+    with app["path"].open("rb") as stream:
+        width = app_dec_head(stream.read(APP_SECTOR))
+    return local_bundles.dec_head_pair_problem(
+        width, measured["width"], f"一式のアプリ（{app['name']}）", f"一式の声（{model['name']}）",
+        f"アプリは、幅 {local_bundles.DEC_HEAD_WRITABLE} の声と組の、目印 NKFLAGS1{local_bundles.DEC_HEAD_WRITABLE},… を持つビルドにしてください"
+        "（firmware/build に古いビルドが残っているかもしれません。ビルドし直すか firmware/build を消して、firmware/prebuilt の一式を使ってください）")
+
+
+def full_image(board=BOARD_DEFAULT):
+    build = board_dir(board)
     config = json.loads((build / "flasher_args.json").read_text())
     settings = config["flash_settings"]
     names = {int(config[name]["offset"], 0): name for name in
@@ -544,14 +734,15 @@ def full_image():
         name = names.get(address, offset)
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError("不正なファイル名")
-        # flash_files の ../data は IDF の正規出力。firmware の外は公開しない。
+        # flash_files の ../data は IDF の正規出力。firmware の外は公開しない（例外は、既定の声の置き場 artifacts/tts-r256/。
+        # 既定の NK_MODEL_BIN が ../artifacts/tts-r256/... を指すので、ビルドの一式（firmware/build）もビルド済みの一式（firmware/prebuilt）も ../../artifacts/tts-r256/... を指す。DLS-278・DLS-279）。
         path = (build / filename).resolve()
-        if not path.is_relative_to(build.parent):
+        if not any(path.is_relative_to(base) for base in (build.parent, (ROOT / FULL_VOICE_DIR).resolve())):
             raise FullPathError("不正なファイルパス")
         paths[name] = path
         files.append({"name": name, "address": address, "path": path})
     # 配る前に、各ファイルが一式の区画表の書く先の区画に収まるかを確かめる（収まらない一式は、書くと後ろの区画を壊す。ブラウザも書く前に同じ検査をする）
-    problem = full_image_problem(files)
+    problem = full_image_problem(files) or full_image_width_problem(files)      # アプリと声の出力頭の幅（256 で同じ）も、配る前に確かめる（DLS-278）
     if problem:
         raise FullImageError("書き込みの一式を配れません：" + problem)
     return settings, files, paths
@@ -562,13 +753,13 @@ class PrebuiltError(BuilderError):
 
 
 def local_userdict(reasons=None):
-    """手元の v5 の声に組で付けるユーザー辞書（LOCAL_WEIGHTS_DIR の userdict_v5_20261129d.bin と userdict_v5_20261129d.json）。
+    """手元の声に組で付けるユーザー辞書（LOCAL_USERDICT_DIR の userdict_v5_20261129d.bin と userdict_v5_20261129d.json）。
     {"record": {sha256, bytes, dictSha256}, "image": 領域イメージ} を返す。record は model-builder の bundle の userdict と同じ形（sha256・bytes は blob の、
     dictSha256 は blob が組にしている本辞書の SHA-256）で、一覧の run に url を足して載せる。image は tools/build_userdict_region.py の region_image(blob)
     （SUD1 のヘッダ 64 B + blob。0xFF の詰めなし。ヘッダを付ける実装は 1 本だけ）。
     どちらのファイルも無いのは普通（公開物に無い場合など）なので、None を返して理由は出さない。片方だけ・読めない・json と blob の SHA-256 や大きさが合わない・
     dictSha256 の形が不正・blob が K1D1 でないときは、None を返し、付けられない理由を reasons に足す（呼び出し側が警告・エラーにする）。"""
-    blob_path, info_path = LOCAL_WEIGHTS_DIR / LOCAL_USERDICT_BLOB, LOCAL_WEIGHTS_DIR / LOCAL_USERDICT_INFO
+    blob_path, info_path = LOCAL_USERDICT_DIR / LOCAL_USERDICT_BLOB, LOCAL_USERDICT_DIR / LOCAL_USERDICT_INFO
     if not blob_path.exists() and not info_path.exists():
         return None
 
@@ -600,32 +791,89 @@ def local_userdict(reasons=None):
     return {"record": {"sha256": digest, "bytes": len(blob), "dictSha256": pair.lower()}, "image": image}
 
 
-def local_runs():
-    """手元の v5 の重みを /api/runs の run の形にする（model-builder の run と同じキー）。
+def local_runs(english=True):
+    """手元の声の重みを /api/runs の run の形にする（model-builder の run と同じキー）。
     build-flags.json は tools/local_bundles.py が作るものと同じ（bundle_zip の中身と一致することを試験が確かめる）。
     手元の声には bundle が無いので、組のユーザー辞書（local_userdict）を、model-builder の bundle のユーザー辞書と同じ形（userdict = {sha256, bytes, dictSha256, url}）で載せる
     （画面は model-builder の run と同じ道で、声と組で選ぶ。付けられないときは付けずに理由を warnings に出す）。"""
     warnings = []
     runs = []
     voices = local_bundles.voices(LOCAL_WEIGHTS_DIR, warnings)
+    if not english:                                                    # 日本語の声だけ（画面の試験が日本語の声の一覧で動かす。公開サイトも英語の声を出す、DLS-340）
+        voices = [item for item in voices if "englishFront" not in item["flags"]]
+    elif Path(LOCAL_EN_DIR) != Path(LOCAL_WEIGHTS_DIR):                  # 同じ置き場なら 1 度だけ探す（voices は日本語と英語の声の両方を探す）
+        voices += local_bundles.voices(LOCAL_EN_DIR, warnings)
     reasons = []
     userdict = local_userdict(reasons) if voices else None            # 声が 1 つも無いときは、付ける先が無いので、ユーザー辞書の理由は出さない
     warnings.extend(reason + "。手元の声にユーザー辞書を付けません" for reason in reasons)
     for item in voices:
         flags = item["flags"]
-        run = {"run": item["id"], "voice": item["voice"], "label": "sanoTTS-jp v5（手元の重み）",
+        english = "englishFront" in flags
+        run = {"run": item["id"], "voice": item["voice"], "label": "英語 v5（手元の重み）" if english else "sanoTTS-jp v5（手元の重み）",
                "updatedAt": item["updatedAt"], "blobBytes": flags["blobBytes"], "blobSha256": flags["blobSha256"],
                "model": dict(flags["model"]), "vnoise": flags["voice"]["vnoise"], "source": "local",
                "downloadUrl": "/api/runs/" + item["id"] + "/model-int8.bin"}
-        if userdict:
+        if "sing" in flags["voice"]:      # 重みの隣の sing-meta.json があるとき（local_bundles.sing_meta）。model-builder の run と同じ形（検査済みの 6 値）で通す
+            run["sing"] = make_voice_record.sing_values(flags["voice"]["sing"])
+        if english:
+            # 英語の声には組の英語の dict 区画を付ける（ユーザー辞書は日本語の本辞書の組なので付けない）。作れなければ声を出さずに理由を出す
+            try:
+                run["englishFront"] = flags["englishFront"]
+                run["enDict"] = {**en_dict_record(en_dict_region(flags["englishFront"])), "url": "/api/runs/" + item["id"] + "/dict.bin"}
+            except BuilderError as error:
+                warnings.append(f"{item['id']}：{error}")
+                continue
+        elif userdict:
             run["userdict"] = {**userdict["record"], "url": "/api/runs/" + item["id"] + "/userdict.bin"}
         runs.append(run)
     return {"runs": runs, "warnings": warnings}
 
 
+def local_find(identifier):
+    """手元の声（日本語の置き場と英語の置き場）から run の名前で探す。無ければ None。"""
+    if not identifier.startswith(local_bundles.RUN_PREFIX):
+        return None
+    return local_bundles.find(LOCAL_WEIGHTS_DIR, identifier) or local_bundles.find(LOCAL_EN_DIR, identifier)
+
+
+def en_dict_region(front):
+    """英語の声の組の dict 区画のイメージ（tools/make_en_dict_region.py の build。DLS-305・DLS-306）。
+    EN_FRONT_DIR の辞書と G2P の大きさ・SHA-256 が、声の englishFront（学習の ids を作った 2 本）と同じときだけ作る。違えば BuilderError（別の版では別の音になる）。"""
+    blobs = []
+    for key, name in (("dict", "en_dict.bin"), ("g2p", "en_g2p.bin")):
+        path = EN_FRONT_DIR / name
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            raise BuilderError(f"英語の{'辞書' if key == 'dict' else ' G2P'}（{path}）を読めません") from error
+        want = front.get(key) or {}
+        if len(data) != want.get("bytes") or hashlib.sha256(data).hexdigest() != want.get("sha256"):
+            raise BuilderError(f"{path} の大きさ・SHA-256 が、英語の声の組（englishFront.{key}）と違います")
+        blobs.append(data)
+    try:
+        return make_en_dict_region.build(*blobs)
+    except ValueError as error:
+        raise BuilderError("英語の dict 区画のイメージを作れません：" + str(error)) from error
+
+
+def en_dict_record(image):
+    return {"sha256": hashlib.sha256(image).hexdigest(), "bytes": len(image)}
+
+
+def local_en_dict_region(identifier):
+    """手元の英語の声に組で付ける dict 区画のイメージ。手元の声でなければ None。手元の声でも英語でなければ BuilderError。"""
+    item = local_find(identifier)
+    if item is None:
+        return None
+    front = item["flags"].get("englishFront")
+    if not front:
+        raise BuilderError("この声は英語の声ではありません（組の英語の辞書がありません）")
+    return en_dict_region(front)
+
+
 def local_model(identifier):
     """手元の声の重みを返す。無ければ None。読み直して SHA-256 を確かめる（一覧を作った後に差し替わった重みは配らない）。"""
-    item = local_bundles.find(LOCAL_WEIGHTS_DIR, identifier) if identifier.startswith(local_bundles.RUN_PREFIX) else None
+    item = local_find(identifier)
     if item is None:
         return None
     data = item["path"].read_bytes()
@@ -638,8 +886,11 @@ def local_userdict_region(identifier):
     """手元の声に組で付けるユーザー辞書を、画面が受ける領域イメージ（SUD1 のヘッダ 64 B + blob）で返す。手元の声でなければ None（model-builder の run として扱う）。
     手元の声なのに組のユーザー辞書が無い・合わないときは BuilderError（一覧に載せなかったユーザー辞書は配らない）。読み直して照合するので、一覧を作った後に
     差し替わったものは、画面が一覧の記録（sha256・bytes）と違うと見て断る。"""
-    if not identifier.startswith(local_bundles.RUN_PREFIX) or local_bundles.find(LOCAL_WEIGHTS_DIR, identifier) is None:
+    item = local_find(identifier)
+    if item is None:
         return None
+    if "englishFront" in item["flags"]:
+        raise BuilderError("英語の声にはユーザー辞書がありません")
     reasons = []
     userdict = local_userdict(reasons)
     if userdict is None:
@@ -647,10 +898,10 @@ def local_userdict_region(identifier):
     return userdict["image"]
 
 
-def prebuilt_migration():
+def prebuilt_migration(board=BOARD_DEFAULT):
     """旧い区画表の端末を新しい区画表へ移すための、区画表とアプリ（firmware/prebuilt のもの）を build-info.json と突き合わせて返す。
     build-info.json の大きさ・SHA-256 とファイルが合わなければ配らない（make_prebuilt.py で作り直す前の古い一式を書かせない）。"""
-    prebuilt = (ROOT / "firmware/prebuilt").resolve()
+    prebuilt = (ROOT / BOARD_SETS[board][1]).resolve()
     try:
         config = json.loads((prebuilt / "flasher_args.json").read_text(encoding="utf-8"))
         info = json.loads((prebuilt / "build-info.json").read_text(encoding="utf-8"))
@@ -665,13 +916,13 @@ def prebuilt_migration():
             record = records.get(config[key]["file"])
             if (record is None or int(record["address"], 0) != offset or record["bytes"] != len(data)
                     or record["sha256"] != hashlib.sha256(data).hexdigest()):
-                raise PrebuiltError("firmware/prebuilt の " + config[key]["file"] + " が build-info.json と合いません。"
+                raise PrebuiltError(BOARD_SETS[board][1] + " の " + config[key]["file"] + " が build-info.json と合いません。"
                                     "tools/make_prebuilt.py で作り直してください")
             files[name] = (path, offset, data)
     except PrebuiltError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise PrebuiltError("firmware/prebuilt の一式を読めません。ビルドして tools/make_prebuilt.py を実行してください") from error
+        raise PrebuiltError(f"{BOARD_SETS[board][1]} の一式を読めません。ビルドして tools/make_prebuilt.py を実行してください") from error
     return files, info
 
 
@@ -979,10 +1230,59 @@ def stt32_wake_var_nc(app):
     return {"encoderVersion": enc, "minNc": min_nc, "maxNc": max_nc, "appIntents": app_intents}
 
 
-def app_file():
-    """/api/app.bin が配るアプリ: firmware/build の今のビルド、無ければ firmware/prebuilt のもの。"""
-    path = ROOT / "firmware" / "build/nonkiact2_sampler.bin"
-    return path if path.is_file() else ROOT / "firmware/prebuilt/nonkiact2_sampler.bin"
+# アプリの先頭 4 KB にある、アプリのイメージが想定する機種の族の目印: "NKBOARD1" + kind + NUL（firmware/main/app_board_kind.c。DLS-280）。
+# kind は小文字の英数字 1〜32 文字（このリポジトリのアプリは atoms3r = AtomS3R と EchoS3R。StackChan のアプリは stackchan）。
+# 書き込み画面（webui/model-flasher-serial.js の readAppBoard）と同じ読み方: 目印が無ければ count 0、ちょうど 1 つで形が正しければ kind、2 つ以上・NUL で終わらない・kind の形が違うものは invalid（読めない扱い）。
+APP_BOARD_PREFIX = b"NKBOARD1"
+APP_BOARD_MARK = re.compile(rb"NKBOARD1([^\x00]*)\x00")
+APP_BOARD_KIND = re.compile(rb"[a-z0-9]{1,32}")
+
+
+def app_board(app):
+    """アプリのイメージの先頭 4 KB の機種の目印を読む。{"count": "NKBOARD1" の出現数, "invalid": 読めない形か, "kind": 読めた kind（無い・読めないは None）}。"""
+    head = bytes(app[:APP_SECTOR])
+    starts = head.count(APP_BOARD_PREFIX)
+    if not starts:
+        return {"count": 0, "invalid": False, "kind": None}
+    found = APP_BOARD_MARK.findall(head)
+    if starts == 1 and len(found) == 1 and APP_BOARD_KIND.fullmatch(found[0]):
+        return {"count": 1, "invalid": False, "kind": found[0].decode("ascii")}
+    return {"count": starts, "invalid": True, "kind": None}
+
+
+def app_board_kind(app):
+    """アプリの機種の目印の kind（atoms3r など）。目印が無い（古いビルド）・読めない形は None。/api/app.json・/api/full.json・/api/migration.json の board。"""
+    return app_board(app)["kind"]
+
+
+def app_board_notice(app=None):
+    """配るアプリの機種の目印（NKBOARD1）についての、起動時の一言（止めずに配る。目印の無い・不正なアプリは、書き込み画面が書かずに断る。DLS-280）。
+    配るのを止めないのは、書くことを止めるのが書き込み画面（S.check・S.run・S.runFull。手元のファイルも一式も同じ入口）だから。配る側が止めても安全は増えず、理由の見える画面を失う。
+    目印がある（読める形）ときは None。app は配るアプリの先頭 4 KB（省略すると app_file() の中身。読めなければ None）。"""
+    if app is None:
+        try:
+            with app_file().open("rb") as stream:
+                app = stream.read(APP_SECTOR)
+        except OSError:
+            return None
+    mark = app_board(app)
+    if mark["kind"]:
+        return None
+    if mark["invalid"]:
+        return (f"配るアプリの機種の目印（NKBOARD1）が不正です（{mark['count']} 個ある、または形が違います）。書き込み画面は、このアプリを書く前に断ります。"
+                "機種の目印が 1 つだけ入ったビルドに替えてください")
+    return ("配るアプリに機種の目印（NKBOARD1）がありません（目印が入る前の古いビルド）。止めずに配りますが、書き込み画面はこのアプリを書けません（どの機種向けか確かめられないので、書く前に断ります）。"
+            "ビルドして tools/make_prebuilt.py で firmware/prebuilt を作り直すと、目印が入ります")
+
+
+def app_file(board=BOARD_DEFAULT):
+    """/api/app.bin が配るアプリ: firmware/build の今のビルド、無ければ firmware/prebuilt のもの。
+    stackchan（/api/board/stackchan/app.bin）は firmware/prebuilt-stackchan のもの（DLS-326）。"""
+    build, prebuilt = BOARD_SETS[board]
+    if board != BOARD_DEFAULT:
+        board_dir(board)          # 一式が無ければ、作り方を添えて断る（BoardSetError）
+    path = ROOT / build / "nonkiact2_sampler.bin" if build else None
+    return path if path is not None and path.is_file() else ROOT / prebuilt / "nonkiact2_sampler.bin"
 
 
 def app_stt32_layout_id():
@@ -1033,8 +1333,25 @@ def default_builder_url(override=None):
 LOG_CONTROL_CHARS = {c: rf"\x{c:02x}" for c in (*range(0x20), *range(0x7f, 0xa0))}
 
 
-def make_handler(builder, host="127.0.0.1", port=8095, static=False):
-    """static=True のときは、静的なファイルに書き出す応答（公開サイト用）を返す。model-builder は使わず、builder・refresh の指定も受けない。
+VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
+
+
+def page_version(root=ROOT):
+    """画面の版（DLS-298）: ファームの版（ESP-IDF の既定）と同じ `git describe --always --tags --dirty`。git が無い・読めない・形が違えば None。
+    問い合わせのたびに読む（中継サーバを動かしたままコミットしても、開き直せば新しい版になる）。"""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "describe", "--always", "--tags", "--dirty"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = done.stdout.strip()
+    return text if done.returncode == 0 and VERSION_RE.fullmatch(text) else None
+
+
+def make_handler(builder, host="127.0.0.1", port=8095, static=False, version=None):
+    """version: /api/version.json が返す画面の版。None なら問い合わせのたびに page_version() で git から読む（DLS-298。公開サイトの書き出しは
+    .git の無い木で動くので、tools/export_static.py が元のコミットの版を渡す）。
+    static=True のときは、静的なファイルに書き出す応答（公開サイト用）を返す。model-builder は使わず、builder・refresh の指定も受けない。
     違いは次の 2 つだけ: /api/config.json は {"builder": "", "static": true}（画面が model-builder の欄を出さない目印）、
     /api/runs.json は手元の声だけ（model-builder が未設定という警告も出さない）。手元の声でない run の重みとユーザー辞書は 404。"""
     builders = {builder.base_url: builder}
@@ -1108,33 +1425,48 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
             try:
+                board = BOARD_DEFAULT
+                if match := BOARD_PATH.match(path):
+                    # /api/board/<機種>/… は、機種の一式（full・app・migration）だけ（DLS-326）。辞書・声・起動語は機種に依らないので /api/… のまま
+                    if match.group(1) not in BOARD_SETS or not BOARD_SUBPATH.match(match.group(2)):
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    board, path = match.group(1), "/api" + match.group(2)
+                base = board_base(board)
                 if path in STATIC_FILES:
                     name, mime = STATIC_FILES[path]
                     self.send_data(200, (ROOT / "webui" / name).read_bytes(), mime)
+                elif path == "/api/boards.json":
+                    self.send_json(200, boards_listing())
                 elif path == "/api/full.json" or path.startswith("/api/full/"):
                     name = path[len("/api/full/"):-4] if path.endswith(".bin") else None
                     if path != "/api/full.json" and (not name or not re.fullmatch(r"[A-Za-z0-9_-]+", name)):
                         self.send_json(404, {"error": "指定されたページはありません"})
                         return
-                    settings, files, paths = full_image()
+                    settings, files, paths = full_image(board)
                     if path == "/api/full.json":
-                        listing = []
+                        listing, board = [], None
                         for file in files:
                             data = file["path"].read_bytes()
+                            if file["address"] == FULL_APP_ADDRESS:
+                                board = app_board_kind(data)
                             listing.append({"name": file["name"], "address": file["address"], "bytes": len(data),
                                             "sha256": hashlib.sha256(data).hexdigest(),
-                                            "url": "/api/full/" + file["name"] + ".bin"})
+                                            "url": base + "/full/" + file["name"] + ".bin"})
+                        # board: 一式のアプリ（0x10000）の機種の目印 NKBOARD1 の kind（目印が無い古いビルドは null。止めずに配るが、書き込み画面は目印の無いアプリを書けない。DLS-280）
                         self.send_json(200, {"flashMode": settings["flash_mode"], "flashFreq": settings["flash_freq"],
-                                             "flashSize": settings["flash_size"], "files": listing})
+                                             "flashSize": settings["flash_size"], "board": board, "files": listing})
                     elif name in paths:
                         self.send_data(200, paths[name].read_bytes(), "application/octet-stream")
                     else:
                         self.send_json(404, {"error": "指定されたページはありません"})
+                elif path == "/api/version.json":
+                    self.send_json(200, {"version": version if version is not None else page_version()})
                 elif path == "/api/config.json":
                     self.send_json(200, {"builder": "", "static": True} if static else {"builder": builder.base_url})
                 elif path in ("/api/runs", "/api/runs.json"):
                     if static:
-                        self.send_json(200, local_runs())
+                        self.send_json(200, local_runs())          # 公開サイトにも英語の声を出す（英語の重みと辞書も公開物に入れた。DLS-340）
                         return
                     try:
                         selected_builder = self.request_builder()
@@ -1149,12 +1481,15 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                         catalog = selected_builder.runs(refresh=refresh)
                     except BuilderError as error:
                         if not local["runs"]:
+                            if local["warnings"]:
+                                # 手元の声が全部出せないとき（幅 256 でない・測れないなど。DLS-278）は、builder のエラーに、手元の声を出せない理由も添える（理由が見えなくなるのを避ける）
+                                raise BuilderError(f"{error}。手元の声も出せません：" + "。".join(local["warnings"])) from error
                             raise
                         catalog = {"runs": [], "warnings": [str(error)]}
                     self.send_json(200, {"runs": local["runs"] + catalog["runs"],
                                          "warnings": local["warnings"] + catalog["warnings"]})
                 elif path == "/api/userdict.bin":
-                    filename = LOCAL_WEIGHTS_DIR / USERDICT_FILE
+                    filename = LOCAL_USERDICT_DIR / USERDICT_FILE
                     if not filename.is_file():
                         self.send_json(404, {"error": "ユーザー辞書（" + USERDICT_FILE + "）が見つかりません"})
                         return
@@ -1171,13 +1506,14 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                         return
                     self.send_data(200, data, "application/octet-stream")
                 elif path == "/api/migration.json" or path.startswith("/api/migration/"):
-                    files, info = prebuilt_migration()
+                    files, info = prebuilt_migration(board)
                     if path == "/api/migration.json":
                         listing = {}
                         for name, (_path, offset, data) in files.items():
                             listing[name] = {"address": offset, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                                             "url": "/api/migration/" + name + ".bin"}
+                                             "url": base + "/migration/" + name + ".bin"}
                         listing["app"]["version"] = app_version(files["app"][2])
+                        listing["app"]["board"] = app_board_kind(files["app"][2])      # 機種の目印 NKBOARD1 の kind（目印が無い古いビルドは null。書き込み画面は目印の無いアプリを書けない。DLS-280）
                         self.send_json(200, {"sourceCommit": info.get("sourceCommit"), "sourceDirty": info.get("sourceDirty"), **listing})
                     else:
                         name = path[len("/api/migration/"):-4] if path.endswith(".bin") else None
@@ -1186,13 +1522,14 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                             return
                         self.send_data(200, files[name][2], "application/octet-stream")
                 elif path in ("/api/app.bin", "/api/app.json", "/api/dict.bin"):
-                    filename = ROOT / "firmware/data/sanotts/k1_dict_4mb.bin" if path == "/api/dict.bin" else app_file()
+                    filename = ROOT / "firmware/data/sanotts/k1_dict_4mb.bin" if path == "/api/dict.bin" else app_file(board)
                     data = filename.read_bytes()
                     if path == "/api/app.json":
                         # stt32LayoutId: アプリの目印 NKSTT32L の値（整数。無い・2 つ以上は null）。起動語の重みの layout_id と同じなら、一緒に書ける目安
                         # stt32WakeFormats: アプリが読める起動語の重みの形式の目印（NKSTT32WKH3 など。無いと []）。WKH3 が無いアプリには、NKSTT32L が同じ値でも WKH3 の起動語を書けない
+                        # board: アプリの機種の目印 NKBOARD1 の kind（atoms3r・stackchan。目印が無い古いビルド・読めない形は null。止めずに配るが、書き込み画面は書けない。DLS-280）
                         payload = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "version": app_version(data),
-                                   "stt32LayoutId": stt32_layout_id(data), "stt32WakeFormats": stt32_wake_formats(data)}
+                                   "stt32LayoutId": stt32_layout_id(data), "stt32WakeFormats": stt32_wake_formats(data), "board": app_board_kind(data)}
                         var_nc = stt32_wake_var_nc(data)
                         if var_nc is not None:
                             payload["stt32WakeVarNc"] = var_nc
@@ -1217,6 +1554,25 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                         self.send_json(400, {"error": str(error)})
                         return
                     self.send_data(200, selected_builder.model(identifier), "application/octet-stream")
+                elif path.startswith("/api/runs/") and path.endswith("/dict.bin"):
+                    # 英語の声の組の dict 区画のイメージ（DLS-306）。一覧の run の enDict.url が指す。手元の英語の声と、englishFront を持つ model-builder の run
+                    identifier = path[len("/api/runs/"):-len("/dict.bin")]
+                    if not RUN_ID.fullmatch(identifier):
+                        self.send_json(400, {"error": "run の名前が不正です"})
+                        return
+                    local = local_en_dict_region(identifier)
+                    if local is not None:
+                        self.send_data(200, local, "application/octet-stream")
+                        return
+                    if static:
+                        self.send_json(404, {"error": "指定されたページはありません"})
+                        return
+                    try:
+                        selected_builder = self.request_builder()
+                    except ValueError as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
+                    self.send_data(200, selected_builder.en_dict(identifier), "application/octet-stream")
                 elif path.startswith("/api/runs/") and path.endswith("/userdict.bin"):
                     # model-builder の bundle のユーザー辞書（SUD1 のヘッダを付けた領域イメージ）。一覧の run の userdict.url が指す。
                     # 大きさ・SHA-256 が build-flags.json と合わない・K1D1 でないときは理由つきで断る（502）。
@@ -1244,6 +1600,8 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False):
                 self.send_json(403, {"error": str(error)})
             except FullPathError:
                 self.send_json(404, {"error": "指定されたページはありません"})
+            except BoardSetError as error:
+                self.send_json(404, {"error": str(error)})
             except BuilderError as error:
                 self.send_json(502, {"error": str(error)})
             except (OSError, ValueError, KeyError, TypeError):
@@ -1280,7 +1638,12 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(1, "中継サーバを起動できません。待ち受け先・ポート・接続先を確認してください：" + str(error) + "\n")
     print(f"書き込み画面（USB / Bluetooth）：http://localhost:{server.server_port}/\n"
-          f"手元の声：{LOCAL_WEIGHTS_DIR}\nモデルの取得先：{builder.base_url or '（未設定）'}\nキャッシュの置き場：{builder.cache_dir}", flush=True)
+          f"手元の声：{LOCAL_WEIGHTS_DIR}（組のユーザー辞書：{LOCAL_USERDICT_DIR}）\nモデルの取得先：{builder.base_url or '（未設定）'}\nキャッシュの置き場：{builder.cache_dir}", flush=True)
+    if notice := app_board_notice():
+        print("注意：" + notice, flush=True)
+    for board, entry in boards_listing()["boards"].items():      # 一式の無い機種（StackChan など）は、書き込み画面がその機種にアプリ・全体を書けない（DLS-326）
+        if "problem" in entry:
+            print("注意：" + entry["problem"], flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

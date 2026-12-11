@@ -18,9 +18,11 @@
   //           v4 のユーザー辞書は入るが、pf の重み（1,671,600 B。model 枠は記録を除いて 1,634,304 B）と v5-20261129d のユーザー辞書（437,441 B）は入らない
   //   dls247  DLS-247 の世代: factory 0x178000・model 0x188000（0x19A000）のうえ、dict（0x322000）・stt32w（0x602000、0x193000 = 1,650,688 B）・userdict（0x795000、0x6B000 = 438,272 B）が
   //           すべて動く。LittleFS は無いまま。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に 1,600 B 入らない
-  //   current 今の世代（DLS-268）: DLS-247 の世代から factory を 0x1000 縮めて stt32w に回した。factory 0x177000・model 0x187000（0x19A000）・dict 0x321000・
+  //   dls268  DLS-268 の世代: DLS-247 の世代から factory を 0x1000 縮めて stt32w に回した。factory 0x177000・model 0x187000（0x19A000）・dict 0x321000・
   //           stt32w（0x601000、0x194000 = 1,654,784 B。WKH3 の重み 1,652,288 B が 2,496 B の余りで入る）。userdict（0x795000、0x6B000）は動かない
-  // legacy と v5 は factory と model の位置と大きさだけで見分ける（dict 以降は 2 世代で同じ）。dls234・dls247・current は dict と userdict も照らす
+  //   current 今の世代（DLS-312）: DLS-268 の世代から model を縮めて factory に回した。factory 0x1C7000・model 0x1D7000（0x14A000。幅 256 の重みだけが入り、幅 512 は入らない）。
+  //           model の終わり 0x321000 と dict・stt32w・userdict は動かない
+  // legacy と v5 は factory と model の位置と大きさだけで見分ける（dict 以降は 2 世代で同じ）。dls234・dls247・dls268・current は dict と userdict も照らす
   // （dict 以降が前の 2 世代と違うので、model 枠だけで決めると、dict の位置が違う表をこの世代と取り違える）。stt32w は、dict と userdict の間の隙間で決まるので、照らさない。
   const LAYOUT = {
     legacy:{factory:{address:0x10000, size:0x1c0000}, model:{address:0x1d0000, size:0x170000}},
@@ -29,7 +31,9 @@
       dict:{address:0x360000, size:0x2e0000}, userdict:{address:0x7e0000, size:0x20000}},
     dls247:{factory:{address:0x10000, size:0x178000}, model:{address:0x188000, size:0x19a000},
       dict:{address:0x322000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
-    current:{factory:{address:0x10000, size:0x177000}, model:{address:0x187000, size:0x19a000},
+    dls268:{factory:{address:0x10000, size:0x177000}, model:{address:0x187000, size:0x19a000},
+      dict:{address:0x321000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
+    current:{factory:{address:0x10000, size:0x1c7000}, model:{address:0x1d7000, size:0x14a000},
       dict:{address:0x321000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
   };
   const STT32W_CURRENT = 0x194000;      // 今の世代の stt32w の大きさ（1,654,784 B）。LAYOUT は stt32w を持たないので、起動語の重みが古い世代の stt32w に入らないときの案内に使う
@@ -96,17 +100,19 @@
   }
   const pickPartitions = rows => Object.fromEntries(rows.filter(p => ['factory','model','dict','userdict','stt32w'].includes(p.name)).map(p => [p.name,p]));
   function parsePartitions(input) { return pickPartitions(parsePartitionRows(input)); }
-  // 'legacy'（旧い世代）/ 'v5'（前の世代）/ 'dls234'（DLS-234 の世代）/ 'dls247'（DLS-247 の世代）/ 'current'（今の世代）/ 'other'（ほか）。LAYOUT の行がすべて合うもので決める。
+  // 'legacy'（旧い世代）/ 'v5'（前の世代）/ 'dls234'（DLS-234 の世代）/ 'dls247'（DLS-247 の世代）/ 'dls268'（DLS-268 の世代）/ 'current'（今の世代）/ 'other'（ほか）。LAYOUT の行がすべて合うもので決める。
   function layoutOf(partitions) {
     const same = (p, q) => Boolean(p) && p.address === q.address && p.size === q.size;
     return Object.keys(LAYOUT).find(name => Object.keys(LAYOUT[name]).every(key => same(partitions?.[key], LAYOUT[name][key]))) || 'other';
   }
-  // 今の世代ではない、見分けのつく表（旧い世代・前の世代・DLS-234 の世代・DLS-247 の世代）。新しい区画表へは「全体を書く」でだけ移れる（model・dict・音声認識の重みの位置が動く。
+  // 今の世代ではない、見分けのつく表（旧い世代・前の世代・DLS-234 の世代・DLS-247 の世代・DLS-268 の世代）。新しい区画表へは「全体を書く」でだけ移れる（model・dict・音声認識の重みの位置が動く。
   // DLS-247 の世代からは、アプリとモデルの位置と大きさが変わるだけに見えても、dict と stt32w も 0x1000 動くので、アプリとモデルだけを書く移行にはできない）。
-  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234' || layout === 'dls247';
+  // DLS-268 の世代からは factory と model の位置と大きさが変わる（DLS-312）ので、アプリだけ・モデルだけの書き込みでは移れない。
+  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234' || layout === 'dls247' || layout === 'dls268';
   function layoutText(partitions) {
     const layout = layoutOf(partitions), capacity = partitions.model.size - SECTOR, fmt = n => n.toLocaleString('ja-JP');
-    return layout === 'current' ? `今の世代（factory 0x177000・model 0x187000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書と WKH3 の起動語の重み（1,652,288 B）が入る。model 枠 ${fmt(capacity)} B）`
+    return layout === 'current' ? `今の世代（factory 0x1C7000・model 0x1D7000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。幅 256 の声と v5-20261129d のユーザー辞書と WKH3 の起動語の重み（1,652,288 B）が入る。model 枠 ${fmt(capacity)} B）`
+      : layout === 'dls268' ? `DLS-268 の世代（factory 0x177000・model 0x187000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。アプリの区画が今の世代より 320 KB 小さい。model 枠 ${fmt(capacity)} B）。今の世代へは「区画表の移行」（区画表・アプリ・声を書く。辞書・起動語の重み・ユーザー辞書は残る）で移せます`
       : layout === 'dls247' ? `DLS-247 の世代（factory 0x178000・model 0x188000・dict 0x322000・stt32w 0x602000 / 0x193000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
       : layout === 'dls234' ? `DLS-234 の世代（factory 0x1C0000・model 0x1D0000・dict 0x360000・userdict 0x7E0000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
         : layout === 'v5' ? `前の世代（factory 0x1A0000・model 0x1B0000。pf 前の v5 の重みは入る（pf の重みは入らない）。userdict は 64 KB で、v4 のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
@@ -115,6 +121,105 @@
   }
   const legacyHint = partitions => layoutOf(partitions) === 'legacy'
     ? '端末の区画表は旧い世代（factory 0x1C0000・model 0x1D0000・0x170000）です。v5 の声は「全体を書く」（区画表ごと書き直す）でだけ入れられます' : '';
+  // ---- 機種の目印と、書くアプリが端末の機種に合うかの照合（DLS-280）----
+  // アプリの先頭 4 KB にある、アプリのイメージが想定する機種の族の目印: "NKBOARD1" + kind + NUL（firmware/main/app_board_kind.c。例 NKBOARD1atoms3r）。
+  // kind は小文字の英数字 1〜32 文字（このリポジトリのアプリは atoms3r = AtomS3R と EchoS3R。StackChan のアプリは stackchan）。実機の判別ではなく、そのアプリが載る族の名前。
+  // 戻り値 = {count: 見つけた数（"NKBOARD1" の出現数）, invalid, kind}。目印の無いアプリ（この目印が入る前のビルド・空）は count 0・invalid false・kind null。
+  // ちょうど 1 つで形が正しければ invalid false・kind。2 つ以上、NUL で終わらない、kind が小文字の英数字 1〜32 文字でないものは invalid true・kind null（読めない扱い）。
+  function readAppBoard(input) {
+    const data = bytes(input).subarray(0,SECTOR), text = new TextDecoder().decode(data);
+    const starts = text.split('NKBOARD1').length - 1, matches = [...text.matchAll(/NKBOARD1([^\x00]*)\x00/g)];
+    if (!starts) return {count:0, invalid:false, kind:null};
+    const kind = matches.length === 1 ? matches[0][1] : null;       // NUL で終わらない（先頭 4 KB の端で切れた）目印は matches に入らない = null（RegExp.test に null を渡すと "null" になるので、文字列のときだけ検査する）
+    return starts === 1 && typeof kind === 'string' && /^[a-z0-9]{1,32}$/.test(kind) ? {count:1, invalid:false, kind} : {count:starts, invalid:true, kind:null};
+  }
+  // DLS-309: アプリの先頭 4 KB にある、読める声の言語の目印: "NKLANG1" + 言語のコンマ区切り + NUL（components/sanotts_embed/nk_tts.c の nk_app_langs。例 NKLANG1ja,en）。
+  // 戻り値 = {marker: 目印があるか, invalid, langs}。目印の無いアプリ（DLS-305 より前のビルド）は英語の前処理を持たないので langs ['ja']。
+  function readAppLangs(input) {
+    const text = new TextDecoder().decode(bytes(input).subarray(0,SECTOR));
+    const starts = text.split('NKLANG1').length - 1, matches = [...text.matchAll(/NKLANG1([^\x00]*)\x00/g)];
+    if (!starts) return {marker:false, invalid:false, langs:['ja']};
+    const list = matches.length === 1 ? matches[0][1].split(',') : [];
+    return starts === 1 && list.length && list.every(l => /^[a-z]{2}$/.test(l)) ? {marker:true, invalid:false, langs:list} : {marker:true, invalid:true, langs:[]};
+  }
+  const LANG_NAMES = {ja:'日本語', en:'英語'};
+  const langNames = langs => langs.map(l => LANG_NAMES[l] || l).join('・');
+  // DLS-309: 書いた後に端末に載るアプリが、書いた後に載る声の言語を読めるか。読めない組（例: 英語の前処理の無い古いアプリ + 英語の声）は、
+  // アプリが英語の声を日本語として開き dict 区画を漢字辞書として読もうとして TTS を止め、声が全く出ない。消す前に断る。
+  //   アプリ = 同じ操作で書くアプリ、無ければ端末のアプリ（device.app。先頭 4 KB）。声 = 同じ操作で書くモデル、無ければ端末の model（アプリだけを書くときの device.modelHead）
+  //   どちらかが無い・読めないときは照らさない（声の無い端末にアプリだけを書く、など）。
+  function appLangProblem(items, device = {}) {
+    const appItem = items.find(i => i.kind === 'app'), model = items.find(i => i.kind === 'model');
+    const app = appItem ? appItem.bytes : device.app;
+    if (!app || !bytes(app).length || (!appItem && !model)) return null;     // アプリも声も変えない書き込み（辞書だけ等）は組が変わらない
+    let vocab = null;
+    if (model) { try { vocab = core.weightsVocab(model.bytes); } catch (_) { return null; } }
+    else if (device.modelHead?.state === 'ok') vocab = device.modelHead.vocab;
+    if (vocab === null || vocab === undefined) return null;
+    const voiceLang = core.langOfVocab(vocab), read = readAppLangs(app);
+    const appWhere = appItem ? '書くアプリ' : '端末に残るアプリ', voiceWhere = model ? '書く声' : '端末に残る声';
+    if (read.invalid) return {problem:`${appWhere}の言語の目印（NKLANG1）が不正です。読める声の言語を確かめられないので書きません`};
+    if (read.langs.includes(voiceLang)) return null;
+    return {problem:`${voiceWhere}は${LANG_NAMES[voiceLang]}（重みの語彙 ${vocab} 行）ですが、${appWhere}が読める声は${langNames(read.langs)}だけです` +
+      `${read.marker ? '' : '（言語の目印 NKLANG1 の無い、英語の声に対応する前のアプリ）'}。この組では声が出ないので書きません。` +
+      (appItem ? '英語の声を読めるアプリ（言語の目印に英語があるもの）を選んでください' : '英語の声を読めるアプリもいっしょに書いてください')};
+  }
+  // 機種（kind）と、その機種のフラッシュの大きさ（KB）。端末の機種を、端末の実際のフラッシュの大きさから決めるのに使う（8 MB = atoms3r、16 MB = stackchan。DLS-280 の review）。
+  // この画面が知る機種はここにあるものだけ。ESP イメージのヘッダのフラッシュの大きさ（flash_size）は使わない: 8 MB の設定でビルドした StackChan 用の旧いアプリが、AtomS3R に書けてしまうため。
+  const BOARD_FLASH_KB = {atoms3r:8192, stackchan:16384};
+  // 端末のフラッシュの大きさ（KB）。esptool-js の ESPLoader.getFlashSize()（JEDEC ID の容量コード → KB。256 KB〜16 MB だけ。表に無い容量は undefined）を使い、
+  // 無い・表に無いときは readFlashId() の容量コード（返す整数は メーカー | タイプ << 8 | 容量 << 16 の形で、(id >> 16) & 0xff。0x17 = 8 MB・0x18 = 16 MB）を自分の表（32 MB まで）で読む。読めなければ {kb:null, problem}。投げない。
+  const JEDEC_CAPACITY_KB = {0x12:256, 0x13:512, 0x14:1024, 0x15:2048, 0x16:4096, 0x17:8192, 0x18:16384, 0x19:32768};
+  async function readFlashSize(loader) {
+    try {
+      if (typeof loader.getFlashSize === 'function') {
+        const kb = await loader.getFlashSize();
+        if (Number.isSafeInteger(kb) && kb > 0) return {kb, problem:null};
+      }
+      if (typeof loader.readFlashId === 'function') {
+        const id = Number(await loader.readFlashId()) >>> 0, code = (id >> 16) & 0xff, kb = JEDEC_CAPACITY_KB[code];
+        return kb ? {kb, problem:null} : {kb:null, problem:`フラッシュの ID（0x${id.toString(16)}）の容量コード 0x${code.toString(16)} は、この画面が知らない大きさです`};
+      }
+      return {kb:null, problem:'フラッシュの大きさを読む手段（getFlashSize・readFlashId）がありません'};
+    } catch (error) { return {kb:null, problem:`フラッシュの ID を読めません（${error.message}）`}; }
+  }
+  const BOARD_LABEL = '機種の照合：';                    // 機種の照合の notes の文頭（試験が、ほかの notes と見分ける）
+  const sizeText = kb => kb >= 1024 ? `${kb / 1024} MB` : `${kb} KB`;
+  const kindsOfSize = kb => Object.keys(BOARD_FLASH_KB).filter(kind => BOARD_FLASH_KB[kind] === kb);
+  const knownSizes = () => Object.keys(BOARD_FLASH_KB).map(kind => `${kind} = ${sizeText(BOARD_FLASH_KB[kind])}`).join('、');
+  // 書くアプリ（nextBytes）が、端末の機種に合うかを、書く前（何も書かず・消さない前）に確かめる。currentBytes = 端末に残っているアプリ（factory の先頭 4 KB）、
+  // flash = 端末のフラッシュの大きさ（readFlashSize の戻り値 {kb, problem}。まだ読んでいなければ undefined）。戻り値 = {needFlash, problem, note}。problem・needFlash が無ければ合う。
+  //   needFlash  端末のフラッシュの大きさが要る（flash が未読）。呼び出し側が readFlashSize で読んで、もう一度呼ぶ
+  //   problem    書けない理由（目印が無い・不正・違う機種・端末の機種を決められない）。何が合わないかと、どうすればよいかを書く
+  //   note       確かめて合った文。端末に残るアプリが別の機種向けのときは、その旨を添える
+  // 規則（DLS-280 の review）:
+  //   1 書くアプリに機種の目印（NKBOARD1）が無い・不正なら、どの機種向けか決められないので断る。ESP イメージのヘッダのフラッシュの大きさでは決めない
+  //     （8 MB の設定でビルドした StackChan 用の旧いアプリが、AtomS3R に書けてしまう）。アプリ単独・アプリと声・全体書き・手元の bin・中継サーバの一式のどれも同じ
+  //   2 端末の機種は、端末の実際のフラッシュの大きさで決める（BOARD_FLASH_KB。8 MB = atoms3r、16 MB = stackchan）。読めない・表に無い大きさのときだけ、
+  //     端末に残っているアプリの機種の目印を使う。どちらも無ければ断る
+  //   3 書くアプリの kind が、端末の機種と同じなら通し、違えば断る。大きさで決めた機種と、端末に残るアプリの目印が食い違うときは、大きさを正とし、
+  //     残っているアプリが別の機種向けである旨を添える（別の機種のアプリが書かれたままの端末を、端末の機種向けのアプリで戻せる）
+  function boardPair(nextBytes, currentBytes, flash) {
+    const next = readAppBoard(nextBytes), remaining = readAppBoard(currentBytes).kind;     // 端末に残るアプリの目印が無い・不正なら null（無いのと同じに扱う）
+    if (next.invalid) return {problem:`書くアプリの機種の目印（NKBOARD1）が不正です（${next.count} 個ある、または形が違います）。機種の目印が 1 つだけ入ったビルドのアプリを選んでください`};
+    if (!next.kind) return {problem:'このアプリには機種の目印（NKBOARD1）が無く、どの機種向けか確かめられないので書けません。新しいビルドか、作り直した一式を選んでください'};
+    if (!flash) return {needFlash:true};
+    const bySize = flash.kb ? kindsOfSize(flash.kb) : [];                  // 端末の実際のフラッシュの大きさから決まる機種
+    const sizeWhy = flash.kb ? `端末のフラッシュは ${sizeText(flash.kb)} で、この画面が知っている機種の大きさ（${knownSizes()}）のどれでもありません`
+      : `端末のフラッシュの大きさを読めません（${flash.problem ?? '不明'}）`;
+    if (!bySize.length && !remaining)
+      return {problem:`端末の機種を決められません。${sizeWhy}。端末に残っているアプリにも機種の目印（NKBOARD1）が無く、書くアプリ（機種 ${next.kind}）が合うか確かめられないので、書きません。` +
+        (flash.kb ? 'この画面が知っている機種の端末につないでください' : '端末をつなぎ直して、もう一度試してください')};
+    const device = bySize.length ? bySize : [remaining];                    // 端末の機種（大きさが決まらないときだけ、残っているアプリの目印）
+    const basis = bySize.length ? `端末のフラッシュは ${sizeText(flash.kb)}（機種 ${bySize.join('・')} の大きさ）`
+      : `${sizeWhy}。そこで、端末に残っているアプリの機種の目印（NKBOARD1）から機種 ${remaining} と見ます`;
+    const stale = bySize.length && remaining && !bySize.includes(remaining)
+      ? `端末に残っているアプリは機種 ${remaining} 向けで、端末の機種（${bySize.join('・')}）と違います（別の機種のアプリが書かれたままの端末です）` : '';
+    if (!device.includes(next.kind))
+      return {problem:`書くアプリの機種（${next.kind}）が、端末の機種（${device.join('・')}）と違います。${basis}。別の機種のアプリを書くと、その端末では動かなくなります。` +
+        `機種 ${device.join('・')} 向けのアプリ（そのビルド・一式）を選んでください${stale ? `。${stale}。端末の機種向けのアプリで戻せます` : ''}`};
+    return {note:`${BOARD_LABEL}書くアプリは ${next.kind}。${basis}${stale ? `。${stale}。書くアプリで置き換わります` : ''}`};
+  }
   // アプリの先頭 4 KB にある、起動語の量子化の表の目印: NKSTT32L + 8 桁の 16 進（小文字、0x なし）+ NUL（firmware/main/app_stt32_layout.c。例 NKSTT32L49294d29）。
   // 値は qlayout.h の STT32_WH_LAYOUT_ID（stt32_wakehubert が起動時に、stt32w の重みの見出しの layout_id と照らす、アプリに焼いた量子化の表の版）。
   // 戻り値 = {count: 見つけた数, layoutId: ちょうど 1 つのときの値（u32）、それ以外は null, ids: 見つけた値の全部}。目印の入る前のアプリは count 0。
@@ -252,6 +357,16 @@
   //  - 辞書を書かない → 中継サーバの本辞書（/api/dict.bin）の SHA-256 が dictSha256 と同じで、端末の dict 区画の先頭からその長さぶんの MD5 が、中継サーバの本辞書の MD5 と同じ
   //    （readDictPair が端末から読んだ relay。取れない・読めないときは relay.problem に理由が入っている）
   // どれかが確かめられなければ書かない。満たすときは画面に出す確認の文を返し、そうでなければ理由を投げる（wakePair と同じ形）。
+  // DLS-316: 英語の声（重みの語彙 85）の端末はユーザー辞書を開かない（nk_tts.c。ユーザー辞書は日本語の本辞書の組）。英語の声と同じ操作でユーザー辞書を書くとき、
+  // bundle のユーザー辞書（声の組のつもりのもの）は断り（{problem}）、手元のファイル・区画表の移行の一式の userdict_region.bin は書いても読まれないことを添える（{note}）。
+  // 英語の声を書かない・ユーザー辞書を書かない・重みを読めない（後の検査が断る）ときは null
+  function userdictLangProblem(items) {
+    const userdict = items.find(i => i.kind === 'userdict'), model = items.find(i => i.kind === 'model');
+    if (!userdict || !model) return null;
+    try { if (core.langOfVocab(core.weightsVocab(model.bytes)) !== 'en') return null; } catch (_) { return null; }
+    if (userdict.bundle) return {problem:'英語の声はユーザー辞書を使いません（ユーザー辞書は日本語の本辞書の組です）。「ユーザー辞書を書く」のチェックを外して書いてください'};
+    return {note:'ユーザー辞書：書く声は英語なので、端末はユーザー辞書を開きません（書いても読まれません）'};
+  }
   async function userdictPair(userdict, dict, relay) {
     const want = userdict.bundle.dictSha256, brief = sha => sha.slice(0, 12) + '…';
     const uncheck = '「ユーザー辞書を書く」のチェックを外すと、ユーザー辞書なしで書けます';
@@ -328,13 +443,16 @@
       out.set(new TextEncoder().encode(name),101);
       v.setUint32(132,core.crc32(out.subarray(96,132)),true);
     }
+    // 歌い方の値 NKVS（DLS-291）。NKVN の次（136〜159）。名前が無くても置く。無ければ 0xFF のまま（歌は女性の声 female2pf の値）。
+    if (voice.sing !== undefined && voice.sing !== null) out.set(core.singRecord(voice.sing),136);
     return out;
   }
   // 区画表を書き換える書き込みの検査。書き換えで位置・大きさが変わってよいのは factory（アプリ）と model（モデルと記録）だけで、
   // その 2 つは同じ書き込みで必ず書き直す。ほかの区画（nvs・phy_init・dict・userdict・stt32w など）は位置も大きさも同じで、
   // 中身に触れない。それ以外が変わる表は、この書き込みでは扱わず「全体を書く」へ回す。
-  // 今の世代（DLS-268）の表は、旧い世代・前の世代・DLS-234 の世代から dict・stt32w・userdict がすべて動き、DLS-247 の世代からも dict と stt32w が 0x1000 動く（userdict は動かない）ので、
+  // DLS-268 の世代の表は、旧い世代・前の世代・DLS-234 の世代から dict・stt32w・userdict がすべて動き、DLS-247 の世代からも dict と stt32w が 0x1000 動く（userdict は動かない）ので、
   // この検査が必ず断る（アプリとモデルだけを書いて表を替えると、辞書・音声認識の重みが新しい位置に無いまま、読めなくなる）。
+  // 今の世代（DLS-312）の表は、DLS-268 の世代から factory と model だけが動くので、この検査を通る（区画表の移行で移れる）。
   function tablePlanProblem(deviceRows, newRows, items) {
     const same = (a, b) => ['address','size','type','subtype','flags'].every(k => a[k] === b[k]);
     const oldBy = new Map(deviceRows.map(p => [p.name, p])), newBy = new Map(newRows.map(p => [p.name, p]));
@@ -368,12 +486,48 @@
     (isStaleLayout(layout) && length <= STT32W_CURRENT
       ? `今の区画表の stt32w は ${fmt(STT32W_CURRENT)} B で、入ります。「全体を書く」で今の区画表に書き直してください` : '');
   // 全対象を検証してから返す。モデルの最後のセクタを重みが侵食しない。
-  // device = {rows, modelVocab}：端末の表の全行と、端末の model に入っている声の語彙（読めたとき）。区画表を書くときは rows が要る。
+  // device = {rows, modelVocab, modelHead}：端末の表の全行と、端末の model に入っている声の語彙（読めたとき）・声の情報（readModelHead の戻り値。語彙と出力頭の幅）。区画表を書くときは rows が要る。
+  // 書いた後の声と dict 区画の言語の組（DLS-306）。戻り値 = {problem} か {note} か null（照らすものが無い）。
+  //   書いた後の声 = 同じ操作で書くモデル、無ければ端末の model（device.dictVoice = readModelHead の戻り値。辞書だけを書くときに readDevice が読む）
+  //   書いた後の辞書 = 同じ操作で書く辞書、無ければ端末の dict 区画の先頭 128 B（device.dictHead。モデルだけを書くときに readDevice が読む）
+  // 英語の声には NKEN の辞書が要り、声の bundle が englishFront を持つときは見出しの 2 本の SHA-256 も同じであること。日本語の声に NKEN の辞書は断る。
+  // 日本語の声で、端末の辞書が空・読めないときは今までどおり照らさない（漢字辞書を後から書く流れを止めない）。
+  function langPairProblem(items, device = {}) {
+    const model = items.find(i => i.kind === 'model'), dict = items.find(i => i.kind === 'dict');
+    if (!model && !dict) return null;
+    const brief = sha => sha.slice(0, 12) + '…';
+    let vocab = null;
+    if (model) { try { vocab = core.weightsVocab(model.bytes); } catch (_) { return null; } }   // 読めない重みは、後の検査が断る
+    else if (device.dictVoice?.state === 'ok') vocab = device.dictVoice.vocab;
+    else return null;   // 辞書だけを書き、端末に声が無い・読めない（組にする相手が無い）
+    const voiceLang = core.langOfVocab(vocab);
+    const head = dict ? dict.bytes : device.dictHead;
+    const dictLang = head ? core.dictLang(head) : null;
+    const where = dict ? '同じ操作で書く辞書' : '端末の dict 区画に残る辞書';
+    const voiceWhere = model ? '書く声' : '端末に残る声';
+    const fixEn = model ? '英語の声の run を選び直すと、組の英語の辞書も選ばれます（いっしょに書いてください）' : '英語の声もいっしょに書くか、漢字辞書を選んでください';
+    if (voiceLang === 'ja') {
+      if (dictLang === 'en') return {problem:`${voiceWhere}は日本語（重みの語彙 ${vocab} 行）ですが、${where}は英語の辞書（NKEN）です。この組では声が出ないので書きません。` +
+        (dict ? '漢字辞書（K1D1）を選んでください' : '漢字辞書（中継サーバの辞書）もいっしょに選んで書いてください')};
+      return null;
+    }
+    if (dictLang !== 'en') return {problem:`${voiceWhere}は英語（重みの語彙 ${vocab} 行）ですが、${where}は英語の辞書（NKEN）ではありません` +
+      `（${dictLang === 'ja' ? '漢字辞書 K1D1' : head ? '空か読めない' : '読んでいない'}）。この組では声が出ないので書きません。${fixEn}`};
+    let front = null;
+    if (model) { try { front = core.englishFrontOf(model.manifest); } catch (error) { return {problem:error.message}; } }
+    if (!front) return {note:`声と辞書の組：${voiceWhere}は英語で、${where}は英語の辞書（NKEN）です（端末に残る声の組の辞書の版は確かめられません）`};
+    let header;
+    try { header = core.readEnDictHeader(head); } catch (error) { return {problem:`${where}の見出しを読めません（${error.message}）。英語の声との組を確かめられないので書きません`}; }
+    if (header.dict.sha256 !== front.dictSha256 || header.g2p.sha256 !== front.g2pSha256)
+      return {problem:`${where}（英語の辞書 ${brief(header.dict.sha256)}・G2P ${brief(header.g2p.sha256)}）が、書く声の組（辞書 ${brief(front.dictSha256)}・G2P ${brief(front.g2pSha256)}）と違います。` +
+        `別の版の辞書では ids が変わり、別の音になるので書きません。${fixEn}`};
+    return {note:`声と辞書の組：書く声は英語で、${where}の辞書と G2P の SHA-256 が声の組（englishFront）と同じなので合います`};
+  }
   async function createPlan(partitions, items, currentApp, device = {}) {
     if (!Array.isArray(items) || !items.length || new Set(items.map(i => i.kind)).size !== items.length) throw new Error('書く対象が空または重複しています');
     if (items.some(i => !KINDS.includes(i.kind))) throw new Error('書く対象が不正です');
     const app = items.find(i => i.kind === 'app'), tableItem = items.find(i => i.kind === 'table'), plan = [];
-    plan.warnings = [];
+    plan.warnings = []; plan.notes = [];
     // 書き込み先の番地は端末の表で決める。区画表もいっしょに書くときだけ、書いた後の表（新しい表）で決める。
     let target = partitions;
     if (tableItem) {
@@ -383,8 +537,16 @@
       if (problem) throw new Error(problem);
       target = pickPartitions(newRows);
     }
+    // 書くアプリが端末の機種に合うか（DLS-280）。書く前（消す前）に確かめ、機種の目印の無いアプリ・別の機種のアプリは、フラグや幅の検査より前にこれで断る。
+    // 端末のフラッシュの大きさ（device.flash）は、アプリを書くときに readDevice が読む。読んでいない呼び出し（device に flash が無い）は、決められないので書かない。
+    // 壊れたアプリ・書く先の factory に収まらないアプリは、機種を見ずに、あとの検査（領域の大きさと appProblem）が理由を出して断る（ここで飛ばしても、書けるようにはならない）。
+    if (app && target.factory && app.bytes.length && app.bytes.length <= target.factory.size && !await appProblem(app.bytes)) {
+      const board = boardPair(app.bytes, currentApp, device.flash);
+      if (board.needFlash) throw new Error('端末のフラッシュの大きさを読んでいないので、書くアプリが端末の機種に合うか確かめられません');
+      if (board.problem) throw new Error(board.problem);
+      if (board.note) plan.notes.push(board.note);
+    }
     // 起動語（stt32w）。旧い世代の端末にはアプリが旧い形式の重み用なので書かない。書くのは、イメージが WKH3 で自己整合で、書き込みの後に端末に載るアプリの目印と layout_id が同じときだけ。
-    plan.notes = [];
     const wake = items.find(i => i.kind === 'wake');
     if (wake) {
       if (layoutOf(partitions) === 'legacy')
@@ -405,7 +567,10 @@
     }
     // bundle 由来のユーザー辞書は、書き込みの後に端末に載る本辞書が組の本辞書（dictSha256）と同じときだけ書く（手元のファイルや中継サーバの userdict_region.bin には、この組はない）。
     const userdict = items.find(i => i.kind === 'userdict');
-    if (userdict?.bundle) plan.notes.push(await userdictPair(userdict, items.find(i => i.kind === 'dict'), device?.dictPair));
+    const englishUserdict = userdictLangProblem(items);
+    if (englishUserdict?.problem) throw new Error(englishUserdict.problem);
+    if (englishUserdict) plan.notes.push(englishUserdict.note);
+    else if (userdict?.bundle) plan.notes.push(await userdictPair(userdict, items.find(i => i.kind === 'dict'), device?.dictPair));
     if (app && !items.some(i => i.kind === 'model')) {
       const current = readAppFlags(currentApp), next = readAppFlags(app.bytes);
       if (current && next) {
@@ -424,7 +589,18 @@
             `要る組（PHRASE=${want.phrase}・TAIL=${want.tail}）と違います。アプリだけを書くと声が旧いまま食い違い、音が黙って変わります。新しいアプリに合うモデルもいっしょに選んでください` +
             (legacyHint(partitions) ? '。' + legacyHint(partitions) : ''));
       }
+      // 出力頭の幅（DLS-278）。アプリだけを書くと、書いた後は 新しいアプリ + 端末に残る声 の組になる。残る声の幅は端末の model から直接読み（decoder.hdown / hout の実テンソル）、
+      // 新しいアプリの目印（NKFLAGS1）の幅と同じでなければ書かない。端末の model に声が無い（空・書きかけで無効）なら組にする相手が無いので照らさない。
+      const widthProblem = appOnlyWidthProblem(next, device.modelHead, legacyHint(partitions));
+      if (widthProblem) throw new Error(widthProblem);
     }
+    // 声と dict 区画の言語の組（DLS-306）。ファームは、語彙 85 の声なら dict 区画を英語の辞書（NKEN）、ほかの声なら漢字辞書（K1D1）として開き、
+    // 開けなければ TTS を止める（声が全く出ない）。書いた後に端末に載る声と辞書がそろわない書き込みは、消す前に断る。
+    const langNote = langPairProblem(items, device);
+    if (langNote?.problem) throw new Error(langNote.problem);
+    const appLang = appLangProblem(items, {...device, app:device.app ?? currentApp});      // DLS-309: アプリが声の言語を読めるか（端末のアプリは createPlan の currentApp）
+    if (appLang?.problem) throw new Error(appLang.problem);
+    if (langNote?.note) plan.notes.push(langNote.note);
     for (const item of [...items].sort((a,b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind))) {
       if (item.kind === 'table') continue;                     // 最後に足す
       const data = copy(item.bytes), p = target[PARTITION[item.kind] || item.kind];
@@ -435,14 +611,24 @@
         (item.kind === 'wake' && data.length && wakeSlotProblem(data.length, capacity, layoutOf(target))) ||
         (item.kind === 'userdict' && data.length && userdictSlotProblem(data.length, capacity, layoutOf(target))) || `${item.kind} が領域に収まりません`);
       if (item.kind === 'app') { const problem = await appProblem(data); if (problem) throw new Error(problem); }
-      if (item.kind === 'dict' && core.dictFormatProblem(data)) throw new Error(core.dictFormatProblem(data));
+      if (item.kind === 'dict') { const problem = await core.usbDictProblem(data); if (problem) throw new Error(problem); }
       if (item.kind === 'userdict') { const problem = await core.userdictProblem(data); if (problem) throw new Error(problem); }
       plan.push({target:item.kind,address:p.address,bytes:data});
       if (item.kind === 'model') {
         const manifest = core.validateManifest(item.manifest);
         if (manifest.blobBytes !== data.length || manifest.blobSha256 !== await core.sha256(data)) throw new Error('bundle の大きさ・SHA-256 が一致しません');
+        // 出力頭の幅（DLS-278）。書く声の実テンソルの幅が 256 で bundle の申告と同じこと（どの入口から来た声でも、消去の前にここで止める）。
+        const widthProblem = core.decHeadProblem(data, manifest.model.SAAN_DEC_HEAD);
+        if (widthProblem) throw new Error(widthProblem);
         const flags = readAppFlags(app ? app.bytes : currentApp);
         if (!flags) throw new Error('アプリのフラグを読めないためモデルを書けません');
+        // 書いた後の組（同じ操作で書くアプリ、アプリを書かないときは端末のアプリ）と声の幅。アプリだけが 512 のままの端末に 256 の声だけを書くと、声が鳴らなくなる。
+        const widthPair = core.decHeadPairProblem(flags.SAAN_DEC_HEAD, core.DEC_HEAD_WRITABLE, app
+          ? {app:'書くアプリ', model:`書く声（幅 ${core.DEC_HEAD_WRITABLE}）`, fix:`幅 ${core.DEC_HEAD_WRITABLE} のアプリ（目印 NKFLAGS1${core.DEC_HEAD_WRITABLE},…）を選んでください`}
+          : {app:'端末のアプリ', model:`書く声（幅 ${core.DEC_HEAD_WRITABLE}）`,
+            fix:`アプリとモデルをいっしょに書いてください（幅 ${core.DEC_HEAD_WRITABLE} のアプリと幅 ${core.DEC_HEAD_WRITABLE} の声の組。旧い幅 512 の端末は、この組を書いて移します）` +
+              (legacyHint(partitions) ? '。' + legacyHint(partitions) : '')});
+        if (widthPair) throw new Error(widthPair);
         const differences = core.compareFlags(flags,manifest.model);
         if (differences.length) throw new Error('モデルのフラグが一致しません：' + differences.join('、'));
         const pairProblem = core.voiceFlagsProblem(data, manifest.model);
@@ -458,15 +644,35 @@
     if (data.length < 80 || new DataView(data.buffer,data.byteOffset,data.length).getUint32(32,true) !== 0xabcd5432) return '不明';
     return new TextDecoder().decode(data.subarray(48,80)).split('\0')[0];
   }
-  // 端末の model に入っている声の語彙（重みの行数）。blob の先頭（SAAN）から表の終わりまでだけを読む。読めない・空なら null。
-  async function readModelVocab(loader, model) {
+  // 端末の model に入っている声。blob の先頭（SAAN）から表の終わりまでだけを読み、語彙（重みの行数）と、出力頭の幅（decoder.hdown / hout の実テンソル。DLS-278）を返す。
+  // 戻り値 = {state, vocab, width}。width は core.weightsDecHead の戻り値（{width, down, out, problem}）。
+  //   state 'none'       先頭が SAAN でない（空・書きかけで無効にした）= 声が無い。vocab・width は null
+  //   state 'unreadable' 先頭は SAAN だが、表を読めない（表の大きさが枠に収まらない・読み出しの失敗）。vocab は null、width.problem に理由
+  //   state 'ok'         表を読めた。vocab は語彙の行数（版が合わないなど読めなければ null）。width.width は測れたときだけ（測れなければ width.problem に理由）
+  async function readModelHead(loader, model) {
+    const unreadable = problem => ({state:'unreadable', vocab:null, width:{width:null, down:null, out:null, problem}});
     try {
       const head = bytes(await loader.readFlash(model.address,16));
-      if (head.length < 16 || String.fromCharCode(...head.subarray(0,4)) !== 'SAAN') return null;
+      if (head.length < 16 || String.fromCharCode(...head.subarray(0,4)) !== 'SAAN') return {state:'none', vocab:null, width:null};
       const count = new DataView(head.buffer,head.byteOffset,head.length).getUint32(8,true), need = 16 + count * 104;
-      if (!count || need > Math.min(model.size - SECTOR, 1 << 20)) return null;
-      return core.weightsVocab(bytes(await loader.readFlash(model.address,need)));
-    } catch (_) { return null; }
+      if (!count || need > Math.min(model.size - SECTOR, 1 << 20)) return unreadable('重みの表の大きさが不正です');
+      const table = bytes(await loader.readFlash(model.address,need));
+      let vocab = null;
+      try { vocab = core.weightsVocab(table); } catch (_) { /* 版が合わないなど。語彙は読めない（幅の側の problem に同じ理由が出る） */ }
+      return {state:'ok', vocab, width:core.weightsDecHead(table, model.size - SECTOR)};
+    } catch (error) { return unreadable(`端末の model を読めません（${error.message}）`); }
+  }
+  // アプリだけを書くときの、書いた後に残る声（readModelHead の戻り値。端末の model）との出力頭の幅の組（DLS-278）。書けるなら null、書けないなら理由。
+  // remaining が無い（読んでいない）・声が無い（空・書きかけ）ときは照らさない（組にする相手が無い）。声があるのに幅を測れない・新しいアプリに幅の目印が無いときは、組を確かめられないので書かない。
+  function appOnlyWidthProblem(next, remaining, hint = '') {
+    if (!remaining || remaining.state === 'none') return null;
+    const fix = 'モデルもいっしょに選んでください（アプリと声の幅をそろえて書きます。旧い幅 512 の端末は、幅 256 のアプリと幅 256 の声の組を書いて移します）' + (hint ? '。' + hint : '');
+    const width = remaining.width?.width ?? null;
+    if (width === null)
+      return `端末に残る声の出力頭の幅を測れません（${remaining.width?.problem ?? '読めません'}）。新しいアプリとの組を確かめられないので、アプリだけは書けません。${fix}`;
+    if (!next)
+      return `新しいアプリには出力頭の幅の目印（NKFLAGS1）がなく、端末に残る声（幅 ${width}）との組を確かめられないので、アプリだけは書けません。${fix}`;
+    return core.decHeadPairProblem(next.SAAN_DEC_HEAD, width, {app:'新しいアプリ', model:'端末に残る声', fix});
   }
   async function readTable(loader) {
     const rows = parsePartitionRows(await loader.readFlash(TABLE_ADDRESS,TABLE_BYTES));
@@ -481,11 +687,14 @@
   async function inspect(loader) {
     const {rows, partitions} = await readTable(loader);
     const app = bytes(await loader.readFlash(partitions.factory.address,SECTOR));
-    const vocab = await readModelVocab(loader, partitions.model);
-    return {rows,partitions,app,version:appVersion(app),flags:readAppFlags(app),layout:layoutOf(partitions),
-      voice:vocab ? {vocab,family:core.requiredFlags(vocab).family} : null, wake:await readWake(loader, partitions.stt32w)};
+    const head = await readModelHead(loader, partitions.model), vocab = head.vocab;
+    // modelWidth = 端末の声の出力頭の幅（実テンソル）。state は readModelHead の none（声が無い）・unreadable・ok。width は測れたときだけの数、problem は測れない理由
+    // board = 端末のアプリの機種の目印（readAppBoard）、flash = 端末のフラッシュの大きさ（readFlashSize の戻り値 {kb, problem}。読めなくても接続は続ける）
+    return {rows,partitions,app,version:appVersion(app),flags:readAppFlags(app),board:readAppBoard(app),flash:await readFlashSize(loader),layout:layoutOf(partitions),
+      voice:vocab ? {vocab,family:core.requiredFlags(vocab).family} : null,
+      modelWidth:{state:head.state, width:head.width?.width ?? null, problem:head.width?.problem ?? null}, wake:await readWake(loader, partitions.stt32w)};
   }
-  // 書く前に端末から読むもの。アプリを変えるだけのとき（モデルは書かない）は、端末の model の声の語彙も読む。
+  // 書く前に端末から読むもの。アプリを変えるだけのとき（モデルは書かない）は、端末の model の声の語彙と出力頭の幅も読む（DLS-278）。
   // 端末の factory の先頭 4 KB（今のアプリ）は、モデルかアプリか起動語を書くときに読む（起動語は、アプリを書かないとき、今のアプリの目印で組を確かめる）。
   // アプリを書いて起動語を書かないときは、端末の stt32w の見出し（今の起動語）も読む（新しいアプリの目印と組か、createPlan が照らす。DLS-260）。
   // bundle 由来のユーザー辞書を、辞書を書かずに書くときだけ、端末に載っている本辞書を確かめる材料（dictPair）も読む。
@@ -497,9 +706,22 @@
     const appOnly = items.some(i => i.kind === 'app') && !items.some(i => i.kind === 'model');
     const pairing = items.some(i => i.kind === 'userdict' && i.bundle) && !items.some(i => i.kind === 'dict');
     const appWithoutWake = items.some(i => i.kind === 'app') && !items.some(i => i.kind === 'wake') && layoutOf(partitions) !== 'legacy';   // 旧い世代は createPlan も照らさない
-    return {rows, partitions, app, modelVocab:appOnly ? await readModelVocab(loader, partitions.model) : null,
+    const modelHead = appOnly ? await readModelHead(loader, partitions.model) : null;
+    // 書くアプリの機種の照合（DLS-280）が端末のフラッシュの大きさを要るとき（アプリを書くとき。目印が無い・不正なアプリは、読まずに createPlan が断る）に読む。
+    const appItem = items.find(i => i.kind === 'app');
+    const flash = appItem && boardPair(appItem.bytes, app).needFlash ? await readFlashSize(loader) : undefined;
+    // 声と辞書の言語の組（DLS-306。langPairProblem）: モデルだけを書くなら端末の dict 区画の見出しを、辞書だけを書くなら端末の model の声を読む
+    const writesModel = items.some(i => i.kind === 'model'), writesDict = items.some(i => i.kind === 'dict');
+    const dictHead = writesModel && !writesDict ? await readDictHead(loader, partitions.dict) : undefined;
+    const dictVoice = writesDict && !writesModel ? await readModelHead(loader, partitions.model) : undefined;
+    return {rows, partitions, app, flash, modelVocab:modelHead ? modelHead.vocab : null, modelHead, dictHead, dictVoice,
       dictPair:pairing ? await readDictPair(loader, partitions, options) : null,
       wake:appWithoutWake ? await readWake(loader, partitions.stt32w) : undefined};
+  }
+  // 端末の dict 区画の先頭（英語の辞書の見出しの大きさ 128 B）。区画が無い・読めなければ null。
+  async function readDictHead(loader, part) {
+    if (!part) return null;
+    try { return bytes(await loader.readFlash(part.address, core.EN_DICT_HEADER)); } catch (_) { return null; }
   }
   // 辞書を書かないときの、端末に載っている本辞書の材料。中継サーバの本辞書（options.relayDict() の /api/dict.bin）の SHA-256・MD5 と、端末の dict 区画の先頭から
   // 同じ長さぶんの MD5（flashMd5sum）を並べて返す。取れない・収まらない・読めないときは problem に理由を入れて返す（createPlan が、書かずに理由を投げる）。
@@ -680,6 +902,36 @@
     }
     return null;
   }
+  // 「全体を書く」の一式の、アプリと声の出力頭の幅（DLS-278）。一式は端末の今の中身に関係なく factory・model を書き直すので、書いた後の組 = 一式のアプリ + 一式の声。
+  // 一式の区画表（0x8000 のファイル）が指す factory の先頭のファイル（アプリ）の目印（NKFLAGS1）の幅と、model の先頭のファイル（声）の実テンソルの幅（decoder.hdown / hout）が、
+  // どちらも 256 で同じことを見る。声が無い・幅を測れない・256 でない・アプリに目印が無い・幅が違う一式は、何も書かずに断る（名前でなく、区画表が指す先頭の番地で探す）。
+  // 一式にはフラグの宣言（bundle の SAAN_DEC_HEAD）が無いので、声の側は申告と照らさない。戻り値 = 理由（書けないとき）か null。
+  function fullImageWidthProblem(image) {
+    if (!Array.isArray(image?.files)) return '一式が不正です';
+    const table = image.files.find(f => f.address === TABLE_ADDRESS);
+    if (!table) return '一式に区画表（0x8000）がありません。アプリと声の出力頭の幅を確かめられません';
+    let rows;
+    try { rows = parsePartitionRows(table.bytes); } catch (error) { return `一式の区画表を読めません（${error.message}）`; }
+    const head = name => { const row = rows.find(r => r.name === name); return row ? image.files.find(f => f.address === row.address) : undefined; };
+    const app = head('factory'), model = head('model');
+    if (!app) return '一式に、区画表の factory の先頭に書くアプリがありません。アプリと声の出力頭の幅を確かめられないので書きません';
+    if (!model) return `一式に、区画表の model の先頭に書く声の重みがありません。幅 ${core.DEC_HEAD_WRITABLE} の声が入っていると確かめられないので書きません`;
+    const voice = core.checkDecHead(bytes(model.bytes));
+    if (voice.problem) return `一式の声（${model.name}）：${voice.problem}`;
+    const flags = readAppFlags(app.bytes);
+    return core.decHeadPairProblem(flags?.SAAN_DEC_HEAD ?? null, voice.width, {app:`一式のアプリ（${app.name}）`, model:`一式の声（${model.name}）`,
+      fix:`アプリは、幅 ${core.DEC_HEAD_WRITABLE} の声と組の、目印 NKFLAGS1${core.DEC_HEAD_WRITABLE},… を持つビルドにしてください（firmware/build に古いビルドが残っているかもしれません。ビルドし直すか firmware/build を消して、firmware/prebuilt の一式を使ってください）`});
+  }
+  // 「全体を書く」の一式のアプリ（0x10000 のファイル。imageApp = そのバイト列）が端末の機種に合うか（DLS-280）を、書く前（消す前）に確かめる。戻り値は boardPair と同じ {problem, note}（needFlash は返さない）。投げない。
+  // 端末に載っているアプリは、factory の先頭 4 KB を番地（0x10000。factory は全世代で同じ）で読む（全体書き込みは端末の区画表に依存しないので、表を読まない）。端末の機種は、端末のフラッシュの大きさで決める（読めないときだけ、そのアプリの目印）。
+  // 端末のアプリを読めなくても、フラッシュの大きさで機種が決まれば書ける（壊れた端末へ書き直す道を塞がない）。
+  async function fullBoardCheck(loader, imageApp) {
+    if (!imageApp || !bytes(imageApp).length) return {problem:'一式に、0x10000 のアプリがありません。端末の機種に合うか確かめられないので書きません'};
+    let deviceApp = new Uint8Array();
+    try { deviceApp = bytes(await loader.readFlash(0x10000,SECTOR)); } catch (_) { /* 目印の無い端末として扱う */ }
+    const first = boardPair(imageApp,deviceApp);
+    return first.needFlash ? boardPair(imageApp,deviceApp,await readFlashSize(loader)) : first;
+  }
   // 全体書き込みは端末の既存パーティション表に依存しない。
   async function runFull(loader, image, options = {}) {
     const completed = [], warnings = []; let pending = [], phase = '検証';
@@ -707,6 +959,9 @@
       // 区画に収まらないファイルは、何も書かずに断る（収まらない分は後ろの区画を上書きして壊す）。eraseUncovered の消去用の行を足す前の、一式そのものを確かめる。
       const fit = fullImageProblem({files:plan.map(p => ({name:p.target,address:p.address,bytes:p.bytes}))});
       if (fit) throw Error(fit);
+      // アプリと声の出力頭の幅（256 で同じ）も、何も書く前に確かめる（DLS-278）。eraseUncovered の消去用の行を足す前の、一式そのものを見る。
+      const widths = fullImageWidthProblem({files:plan.map(p => ({name:p.target,address:p.address,bytes:p.bytes}))});
+      if (widths) throw Error(widths);
       if (options.eraseUncovered) {
         const uncovered = partitions.filter(p => p.type === 1 &&
           !plan.some(f => f.address < p.address+p.size && p.address < f.address+f.bytes.length));
@@ -715,8 +970,11 @@
           plan.push({target:p.name,address:p.address,bytes:new Uint8Array(p.size).fill(255)});
         }
       }
-      const problem = await appProblem(plan.find(p => p.address === 0x10000).bytes);
+      const imageApp = plan.find(p => p.address === 0x10000).bytes, problem = await appProblem(imageApp);
       if (problem) throw Error(problem);
+      // 一式のアプリが端末の機種に合うか（DLS-280）。何も書く前（消す前）に確かめる（fullBoardCheck）。
+      const board = await fullBoardCheck(loader,imageApp);
+      if (board.problem) throw Error(board.problem);
       // 古い表で新しい内容が見える期間を短くするため、表は最後に確定する。
       plan.sort((a,b) => Number(a.address === 0x8000)-Number(b.address === 0x8000));
       pending = plan.map(p => p.target);
@@ -742,5 +1000,5 @@
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
   return {validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,run,fullImageProblem,runFull};
+    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
 });

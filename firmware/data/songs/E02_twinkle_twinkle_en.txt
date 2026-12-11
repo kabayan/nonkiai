@@ -1,0 +1,14 @@
+# Twinkle, Twinkle, Little Star（詞: Jane Taylor, "The Star", 1806 / 旋律: フランスの古謡 "Ah! vous dirai-je, maman"。どちらもパブリックドメイン）
+# 詞は 1 番。旋律はこのプロジェクトで音符に書いたもの。1 音符 = 1 音節（語を区切る音符は - で終える）
+lang=en
+title=Twinkle Twinkle Little Star
+key=5
+hold=3
+bpm=100
+
+Twin-:G3:1 kle,:G3:1 twin-:D4:1 kle,:D4:1 lit-:E4:1 tle:E4:1 star,:D4:1.5 -:R:0.5
+How:C4:1 I:C4:1 won-:B3:1 der:B3:1 what:A3:1 you:A3:1 are!:G3:1.5 -:R:0.5
+Up:D4:1 a-:D4:1 bove:C4:1 the:C4:1 world:B3:1 so:B3:1 high,:A3:1.5 -:R:0.5
+Like:D4:1 a:D4:1 dia-:C4:1 mond:C4:1 in:B3:1 the:B3:1 sky.:A3:1.5 -:R:0.5
+Twin-:G3:1 kle,:G3:1 twin-:D4:1 kle,:D4:1 lit-:E4:1 tle:E4:1 star,:D4:1.5 -:R:0.5
+How:C4:1 I:C4:1 won-:B3:1 der:B3:1 what:A3:1 you:A3:1 are!:G3:2

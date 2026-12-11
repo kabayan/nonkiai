@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate a deterministic NKVP/NKVN sector from a model bundle (stdlib only). The bundle is required: the repository ships no bundle or record (the v2-excite ones were removed)."""
+"""Generate a deterministic NKVP/NKVN/NKVS sector from a model bundle (stdlib only). The bundle is required: the repository ships no bundle or record (the v2-excite ones were removed).
+
+NKVS (singing values, DLS-291) comes from build-flags.json voice.sing and is written at sector offset 136 (after NKVN's 96..135; NKVN is not required).
+Layout (24 B, LE): 0 "NKVS", 4 version u8 = 1, 5 posHold u8, 6 vibrato u8, 7 level u8, 8 key i8, 9..11 zero, 12 vSlope f32, 16 vIcpt f32, 20 CRC-32 of bytes 0..19.
+Same layout and checks as voice_params.h (nk_vs_encode / nk_vs_valid) and webui/model-flasher-core.js (validateSing / singRecord)."""
 import argparse
 import hashlib
 import json
@@ -27,7 +31,73 @@ def valid_name(value):
     return isinstance(value, str) and re.fullmatch(r'[ -~]{1,31}', value) is not None
 
 
+SING_HOLD_MAX = 16
+SING_KEY_MAX = 24
+SING_SLOPE_MAX = 100.0
+SING_ICPT_MAX = 1000.0
+
+
+def f32(value):
+    return struct.unpack('<f', struct.pack('<f', value))[0]
+
+
+def sing_values(value):
+    """build-flags.json voice.sing (DLS-291) -> the 6 values the NKVS record holds: {vSlope, vIcpt, posHold, vibrato, level, key}. Raises ValueError.
+
+    Only JSON numbers count (not strings or booleans). vSlope / vIcpt are checked after rounding to float32 (what the record stores): 0 < vSlope <= 100, |vIcpt| <= 1000.
+    posHold 0..16, vibrato 0/1, level 0/1, key -24..24 are integers. keyAuto / keyByEar / measure are not part of the record and are not read.
+    The same checks as voice_params.h nk_vs_valid and webui/model-flasher-core.js validateSing."""
+    if not isinstance(value, dict):
+        raise ValueError('voice.sing must be an object')
+
+    def get(key):
+        raw = value.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f'voice.sing.{key} must be a number')
+        try:
+            return float(raw)
+        except OverflowError:
+            raise ValueError(f'voice.sing.{key} is out of range') from None
+
+    def whole(key, low, high):
+        number_ = get(key)
+        if not number_.is_integer() or not low <= number_ <= high:
+            raise ValueError(f'voice.sing.{key} must be an integer in {low}..{high}')
+        return int(number_)
+
+    def single(key):
+        raw = get(key)
+        if not math.isfinite(raw) or abs(raw) > 1e30:        # beyond float32 -> invalid either way (struct.pack would overflow)
+            raise ValueError(f'voice.sing.{key} is out of range')
+        return f32(raw)
+
+    out = {'vSlope': single('vSlope'), 'vIcpt': single('vIcpt')}
+    if not 0 < out['vSlope'] <= SING_SLOPE_MAX:
+        raise ValueError(f'voice.sing.vSlope must be in (0, {SING_SLOPE_MAX:g}]')
+    if not -SING_ICPT_MAX <= out['vIcpt'] <= SING_ICPT_MAX:
+        raise ValueError(f'voice.sing.vIcpt must be in [{-SING_ICPT_MAX:g}, {SING_ICPT_MAX:g}]')
+    out['posHold'] = whole('posHold', 0, SING_HOLD_MAX)
+    out['vibrato'] = whole('vibrato', 0, 1)
+    out['level'] = whole('level', 0, 1)
+    out['key'] = whole('key', -SING_KEY_MAX, SING_KEY_MAX)
+    return out
+
+
+def sing_record(sing):
+    """The 24 B NKVS record for sing_values()' result (sector offsets 136..159)."""
+    record = bytearray(24)
+    struct.pack_into('<4sBBBBb3xff', record, 0, b'NKVS', 1, sing['posHold'], sing['vibrato'], sing['level'], sing['key'], sing['vSlope'], sing['vIcpt'])
+    struct.pack_into('<I', record, 20, zlib.crc32(bytes(record[:20])))
+    return bytes(record)
+
+
 def bundle_values(bundle):
+    """(blob, sha, [k, centerHz, loHz, hiHz, tauMs, vnoise], name). The singing values are bundle_record_values()'s fifth item."""
+    return bundle_record_values(bundle)[:4]
+
+
+def bundle_record_values(bundle):
+    """bundle_values() plus sing = sing_values(voice.sing) or None (no voice.sing / null)."""
     with zipfile.ZipFile(bundle) as archive:
         manifest = json.loads(archive.read('build-flags.json'))
         blob = archive.read('model-int8.bin')
@@ -63,11 +133,12 @@ def bundle_values(bundle):
         raise ValueError('invalid voice values')
     candidate = re.sub(r'\.[^.]*$', '', bundle.name)
     name = candidate if valid_name(candidate) else None
-    return blob, sha, values + [noise], name
+    sing = sing_values(voice['sing']) if voice.get('sing') is not None else None
+    return blob, sha, values + [noise], name, sing
 
 
 def generate(bundle):
-    blob, sha, values, name = bundle_values(bundle)
+    blob, sha, values, name, sing = bundle_record_values(bundle)
     sector = bytearray(b'\xff' * 4096)
     sector[:96] = bytes(96)
     struct.pack_into('<4sHHII32s5df', sector, 0, b'NKVP', 1, 0, len(blob), 0, bytes.fromhex(sha), *values)
@@ -77,6 +148,8 @@ def generate(bundle):
         struct.pack_into('<4sB', sector, 96, b'NKVN', len(name))
         sector[101:101 + len(name)] = name.encode('ascii')
         struct.pack_into('<I', sector, 132, zlib.crc32(sector[96:132]))
+    if sing:
+        sector[136:160] = sing_record(sing)         # NKVS: after NKVN's 96..135; also written when there is no name
     return bytes(sector)
 
 

@@ -3,7 +3,7 @@
 静的なファイルしか配れない場所で画面を動かすため（DLS-249）。標準ライブラリのみ。
 
     python3 tools/export_static.py OUT_DIR          # OUT_DIR は、無いか空のディレクトリ
-    python3 tools/export_static.py --strict OUT_DIR # 公開の同期（tools/sync_public.py）が付ける。下の「書かない」項や、配るアプリと組にならない起動語があれば、何も書かずに止まる
+    python3 tools/export_static.py --strict OUT_DIR # 公開の同期（tools/sync_public.py）が付ける。下の「書かない」項や、配るアプリと組にならない起動語、機種の目印（NKBOARD1）が無い・不正な配るアプリがあれば、何も書かずに止まる
 
 OUT_DIR に書くもの:
   - 画面のファイル: 中継サーバが配る webui/ の画面・JS・CSS・画像を、ファイル名のまま。index.html が設定の画面、model-flasher.html が書き込みの画面
@@ -31,7 +31,8 @@ import model_flasher_server as relay
 
 PORT = 8095   # ハンドラの Host の検査に合わせる値（ソケットは使わない）
 SEEDS = ("/api/config.json", "/api/runs.json", "/api/full.json", "/api/app.json", "/api/app.bin", "/api/dict.bin",
-         "/api/userdict.bin", "/api/wake.json", "/api/migration.json")
+         "/api/userdict.bin", "/api/wake.json", "/api/migration.json", "/api/version.json",
+         "/api/boards.json")      # 機種ごとの一式の入口（DLS-326。StackChan の一式 /api/board/stackchan/… はここからたどる）
 API_PATH = re.compile(r"/api/[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?(/[A-Za-z0-9_.-]+)*\Z")
 
 
@@ -92,15 +93,16 @@ def api_paths(value, skipped):
             yield from api_paths(item, skipped)
     elif isinstance(value, dict):
         if value.get("problem"):
-            skipped.append(f"{value.get('url') or value.get('id')}：{value['problem']}")
+            skipped.append(f"{value.get('url') or value.get('id') or value.get('label')}：{value['problem']}")
             return
         for item in value.values():
             yield from api_paths(item, skipped)
 
 
-def collect():
-    """書き出すファイル {OUT_DIR からの相対パス: 中身} と、書かなかったもの（理由つき）。"""
-    handler = quiet(relay.make_handler(relay.ModelBuilder(), "127.0.0.1", PORT, static=True))
+def collect(version=None):
+    """書き出すファイル {OUT_DIR からの相対パス: 中身} と、書かなかったもの（理由つき）。
+    version: api/version.json に書く画面の版（DLS-298）。None ならこのリポジトリの git から読む（.git が無ければ null）。"""
+    handler = quiet(relay.make_handler(relay.ModelBuilder(), "127.0.0.1", PORT, static=True, version=version))
     files, skipped = {}, []
     for url, (name, _mime) in relay.STATIC_FILES.items():
         if name not in files:                       # / と /model-flasher.html は同じファイル。/monitor は serial-monitor.html
@@ -118,7 +120,7 @@ def collect():
             queue.extend(api_paths(json.loads(files[path[1:]]), skipped))
     listing = json.loads(files["api/runs.json"])
     if not listing["runs"]:
-        raise ExportError("手元の声が 1 つもありません（firmware/data/sanotts/v5 に v5 の重みが要ります）" +
+        raise ExportError("手元の声が 1 つもありません（artifacts/tts-r256 に幅 256 の声の重みが要ります）" +
                           ("：" + "。".join(listing["warnings"]) if listing["warnings"] else ""))
     if listing["warnings"]:
         raise ExportError("手元の声の一覧に警告があります：" + "。".join(listing["warnings"]))
@@ -159,15 +161,51 @@ def strict_problems(files):
     return problems
 
 
-def export(out, strict=False):
+# 配るアプリ（中継サーバが /api/app.bin・一式・移行用の一式で配るもの）の、書き出したパス。機種の目印（NKBOARD1）を読む（DLS-280）。
+APP_PATHS = ("api/app.bin", "api/full/app.bin", "api/migration/app.bin",
+             "api/board/stackchan/app.bin", "api/board/stackchan/full/app.bin", "api/board/stackchan/migration/app.bin")      # StackChan の一式（DLS-326）
+
+
+def board_report(files):
+    """配るアプリ（APP_PATHS のうち書き出したもの）の機種の目印（NKBOARD1。firmware/main/app_board_kind.c。DLS-280）を、中継サーバと同じ読み方（relay.app_board）で調べる。
+    {"notices": 止めずに知らせる文, "problems": 公開（--strict）を止める理由}。
+    書き込み画面は、機種の目印が無い・読めない形のアプリを、書く前に断る（どの機種向けか確かめられない。S.check・S.run・S.runFull。手元のファイルも一式も同じ）。
+    公開サイトにそのアプリを置くと、「アプリを書く」「全体を書く」が必ず断られる。そこで、次のどちらも notices と problems の両方に入れる（書き出しは止めない。--strict が止める）:
+      - 目印が無い（目印が入る前の古いビルド）
+      - 目印はあるが読めない形（2 つ以上・NUL で終わらない・kind の形が違う）"""
+    unmarked, invalid = [], []
+    for name in APP_PATHS:
+        if name not in files:
+            continue
+        mark = relay.app_board(files[name])
+        if mark["invalid"]:
+            invalid.append(f"{name}（{mark['count']} 個）")
+        elif mark["kind"] is None:
+            unmarked.append(name)
+    notices = []
+    if invalid:
+        notices.append(f"{'・'.join(invalid)}の機種の目印（NKBOARD1）が不正です（2 つ以上ある、または形が違います）。書き込み画面は、このアプリを書く前に断ります")
+    if unmarked:
+        notices.append(f"{'・'.join(unmarked)}に機種の目印（NKBOARD1）がありません（目印が入る前の古いビルド）。書き込み画面は、このアプリを書く前に断ります（どの機種向けか確かめられません）。"
+                       "ビルドして tools/make_prebuilt.py で firmware/prebuilt を作り直すと、目印が入ります")
+    return {"notices": notices, "problems": list(notices)}
+
+
+def export(out, strict=False, notices=None, version=None):
     """out（無いか空のディレクトリ）に書く。{相対パス: 大きさ} と、書かなかったものを返す。
-    strict なら、起動語の一覧に選べない項・配るアプリと組にならない項があるときは、何も書かずに止まる（strict_problems）。"""
+    strict なら、起動語の一覧に選べない項・配るアプリと組にならない項があるときは、何も書かずに止まる（strict_problems）。配るアプリの機種の目印が無い・読めない形のときも止まる
+    （board_report。書き込み画面がそのアプリを書けない）。notices にリストを渡すと、止めずに知らせる文（board_report の notices）を足す。"""
     out = Path(out)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ExportError(f"{out} は空のディレクトリではありません")
-    files, skipped = collect()
+    files, skipped = collect(version)
     if strict and (problems := strict_problems(files)):
         raise ExportError("公開サイトの起動語に、選べない項か、配るアプリと組にならない項があります（--strict）：" + "。".join(problems))
+    board = board_report(files)
+    if strict and board["problems"]:
+        raise ExportError("公開サイトのアプリを、書き込み画面は書けません（機種の目印 NKBOARD1 が無いか不正。--strict）：" + "。".join(board["problems"]))
+    if notices is not None:
+        notices.extend(board["notices"])
     files[".nojekyll"] = b""
     for name, data in sorted(files.items()):
         target = out / name
@@ -180,15 +218,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path, help="書き出し先（無いか空のディレクトリ）")
     parser.add_argument("--strict", action="store_true",
-                        help="起動語の一覧に、選べない項・配るアプリと組にならない項が 1 つでもあれば、何も書かずに止まる（公開の同期用。tools/sync_public.py が付ける）")
+                        help="起動語の一覧に、選べない項・配るアプリと組にならない項が 1 つでもあるか、配るアプリに機種の目印（NKBOARD1）が無い・不正なら、何も書かずに止まる（公開の同期用。tools/sync_public.py が付ける）")
+    parser.add_argument("--version", help="画面の版（api/version.json。DLS-298）。省略するとこのリポジトリの git describe（.git が無ければ出さない）。tools/sync_public.py が元のコミットの版を渡す")
     args = parser.parse_args(argv)
+    notices = []
     try:
-        written, skipped = export(args.out, strict=args.strict)
+        written, skipped = export(args.out, strict=args.strict, notices=notices, version=args.version)
     except ExportError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     for reason in skipped:
         print(f"書かなかったもの（配れない理由つき）：{reason}", file=sys.stderr)
+    for notice in notices:
+        print(f"注意：{notice}", file=sys.stderr)
     api = [name for name in written if name.startswith("api/")]
     print(f"{args.out} に {len(written)} ファイル、{sum(written.values()):,} B を書きました（画面 {len(written) - len(api) - 1}、api/ {len(api)}）")
     return 0

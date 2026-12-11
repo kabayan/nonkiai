@@ -1,0 +1,8 @@
+--flash_mode dio --flash_freq 80m --flash_size 16MB
+0x0 bootloader.bin
+0x10000 nonkiact2_sampler.bin
+0x8000 partition-table.bin
+0x1d7000 ../../artifacts/tts-r256/female2pf-v5-r256-int8.bin
+0x321000 ../data/sanotts/k1_dict_4mb.bin
+0x601000 ../data/stt32/sing/weights_partition.bin
+0x800000 ../data/fonts/japan_gothic_p_32.u8g2

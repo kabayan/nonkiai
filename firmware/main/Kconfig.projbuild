@@ -1,0 +1,17 @@
+# 機種の選択（DLS-281）。何も選ばないビルドが、従来どおりの AtomS3R・EchoS3R 共通のアプリ（目印 NKBOARD1atoms3r）。
+# StackChan のビルドは sdkconfig.defaults.stackchan を sdkconfig.defaults のあとに足して選ぶ（ビルドの手順は、そのファイルの先頭）。
+menu "nonkiai board"
+
+    config NK_BOARD_STACKCHAN
+        bool "Build for M5Stack StackChan (16 MB flash, Quad PSRAM)"
+        depends on SPIRAM_MODE_QUAD && ESPTOOLPY_FLASHSIZE_16MB
+        default n
+        help
+            Build the app for the M5Stack StackChan (CoreS3 based) instead of the AtomS3R / EchoS3R.
+            The built-in speaker (AW88298, driven by M5Unified) and microphone (ES7210) are used, the board
+            check expects board_M5StackChan, and the app marker becomes NKBOARD1stackchan (BLE STATUS 0xA5 = 3).
+            The AtomS3R + Echo Base path (ES8311 over the external I2C, the IR unit) is left out.
+            Select it with sdkconfig.defaults.stackchan, not by hand: that file also sets the 16 MB flash,
+            the Quad PSRAM, the 64 KiB data cache and the partition table with the font partition. The build also
+            passes the named core flags (cmake/nk_core_flags.cmake) that make the 64 KiB data cache safe and the speech fast enough.
+endmenu

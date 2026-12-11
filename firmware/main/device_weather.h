@@ -102,6 +102,33 @@ static inline const char *nk_weather_code_name(uint8_t code)
     }
 }
 
+// DLS-311: 英語の声の端末の天気の名前（コードの組は nk_weather_code_name と同じ。どちらかが null なら両方 null）
+static inline const char *nk_weather_code_name_en(uint8_t code)
+{
+    switch (code) {
+        case 0: return "clear";
+        case 1: return "mostly clear";
+        case 2: return "partly cloudy";
+        case 3: return "cloudy";
+        case 45: case 48: return "foggy";
+        case 51: case 53: case 55: return "drizzle";
+        case 56: case 57: return "freezing drizzle";
+        case 61: return "light rain";
+        case 63: return "rain";
+        case 65: return "heavy rain";
+        case 66: case 67: return "freezing rain";
+        case 71: return "light snow";
+        case 73: return "snow";
+        case 75: return "heavy snow";
+        case 77: return "snow grains";
+        case 80: case 81: case 82: return "rain showers";
+        case 85: case 86: return "snow showers";
+        case 95: return "thunderstorms";
+        case 96: case 99: return "thunderstorms with hail";
+        default: return 0;
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif

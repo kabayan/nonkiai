@@ -12,6 +12,7 @@ enum NkListenIntent : uint8_t {
     NK_LISTEN_UP, NK_LISTEN_DOWN, NK_LISTEN_STOP, NK_LISTEN_START,
     NK_LISTEN_SING,
     NK_LISTEN_THANK_YOU,
+    NK_LISTEN_STORY,
     NK_LISTEN_COUNT,
     NK_LISTEN_NONE = 255,
 };
@@ -19,7 +20,7 @@ enum NkListenIntent : uint8_t {
 // Product names follow the stable vocabulary in nonkikws_intents.h.
 inline constexpr const char *kListenIntentNames[] = {
     "前進", "後退", "右", "左", "名前", "天気", "なんじ", "元気", "ほめる",
-    "はい", "いいえ", "おはよう", "おやすみ", "上", "下", "停止", "開始", "歌って", "ありがとう"
+    "はい", "いいえ", "おはよう", "おやすみ", "上", "下", "停止", "開始", "歌って", "ありがとう", "物語"
 };
 inline const char *nk_listen_intent_name(unsigned intent) {
     return intent < NK_LISTEN_COUNT ? kListenIntentNames[intent] : "不明";
@@ -46,6 +47,7 @@ inline constexpr NkListenIntentMap kListenIntentMap[] = {
     {NONKIKWS_INTENT_KAISHI, NK_LISTEN_START},
     {NONKIKWS_INTENT_SING, NK_LISTEN_SING},
     {NONKIKWS_INTENT_THANK_YOU, NK_LISTEN_THANK_YOU},
+    {NONKIKWS_INTENT_STORY, NK_LISTEN_STORY},
 };
 
 inline constexpr NkListenIntent nk_listen_intent_from_semantic(uint16_t semantic)
@@ -60,7 +62,7 @@ inline constexpr NkListenIntent nk_listen_intent_from_semantic(uint16_t semantic
 inline constexpr uint32_t nk_listen_intent_bit(nonkikws_intent_t semantic) { return uint32_t{1} << semantic; }
 // nonkikws_listen_options_t.intent_mask（bit i = nonkikws_intent_t i）。
 // おもちゃ: 前進・後退・右・左・開始・停止（nonkikws 側は全体の 1 位が集合内なら受け付ける）。
-// ぬいぐるみ: いいえ・おはよう・おやすみ・なんじ・はい・ほめる・元気・名前・天気・上・下・歌って・ありがとう（集合内の最大の確率が下の下限以上）。
+// ぬいぐるみ: いいえ・おはよう・おやすみ・なんじ・はい・ほめる・元気・名前・天気・上・下・歌って・ありがとう・物語（集合内の最大の確率が下の下限以上）。
 inline constexpr uint32_t kListenToyMask =
     nk_listen_intent_bit(NONKIKWS_INTENT_ZENSHIN) | nk_listen_intent_bit(NONKIKWS_INTENT_KOUTAI)
     | nk_listen_intent_bit(NONKIKWS_INTENT_MIGI) | nk_listen_intent_bit(NONKIKWS_INTENT_HIDARI)
@@ -72,7 +74,8 @@ inline constexpr uint32_t kListenPlushMask =
     | nk_listen_intent_bit(NONKIKWS_INTENT_GENKI) | nk_listen_intent_bit(NONKIKWS_INTENT_NAMAE)
     | nk_listen_intent_bit(NONKIKWS_INTENT_TENKI)
     | nk_listen_intent_bit(NONKIKWS_INTENT_UE) | nk_listen_intent_bit(NONKIKWS_INTENT_SHITA)
-    | nk_listen_intent_bit(NONKIKWS_INTENT_SING) | nk_listen_intent_bit(NONKIKWS_INTENT_THANK_YOU);
+    | nk_listen_intent_bit(NONKIKWS_INTENT_SING) | nk_listen_intent_bit(NONKIKWS_INTENT_THANK_YOU)
+    | nk_listen_intent_bit(NONKIKWS_INTENT_STORY);
 inline constexpr float kListenPlushMinScore = 0.1f;
 
 inline constexpr uint32_t nk_listen_mode_mask(uint8_t mode)

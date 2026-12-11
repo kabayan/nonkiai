@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-  <meta charset="utf-8">
+  <meta charset="utf-8"><script src="i18n.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>声のモデルと辞書を書き込む</title>
   <link rel="stylesheet" href="model-flasher.css">
@@ -10,10 +10,13 @@
   <script type="module" src="model-flasher-usb.js"></script>
   <script src="model-flasher.js" defer></script>
   <script src="model-flasher-mode.js" defer></script>
+  <script src="page-version.js" defer></script>
 </head>
 <body>
 <main class="container">
-<h1>アプリ・声のモデル・辞書を書き込む</h1>
+<header class="topbar"><div><h1>アプリ・声のモデル・辞書を書き込む</h1>
+<p class="page-version"><span id="pageVersion"></span></p></div></header>
+<nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="settings.html">設定（モード・発話）</a><a href="record.html">IMU 収録</a></nav>
 <p>PC の Chrome / Edge で、端末につなぐ経路を選んでください。</p>
 <div class="modes" role="tablist" aria-label="書き込みの経路">
   <button id="modeUsb" type="button" role="tab" aria-selected="true" aria-controls="paneUsb">USB（Web Serial）</button>
@@ -23,11 +26,32 @@
 
 <section id="paneUsb" role="tabpanel" aria-labelledby="modeUsb">
 <p id="support" role="alert" hidden></p>
-<p id="staticNote" class="note" hidden>この画面は公開サイト（GitHub Pages）の静的なファイルで動いています。声の一覧に出るのは、リポジトリに同梱の pf の声（female2pf・man2pf）だけで、model-builder の声は使えません（手元で <code>python3 tools/model_flasher_server.py</code> を実行して http://localhost:8095/ を開くと使えます）。「中継サーバ」と書いてあるボタンや文は、このサイトに置いてある同梱のファイル（アプリ・共通辞書・全体の一式）のことです。</p>
-<fieldset><legend>1. 端末に USB で接続</legend>
+<p id="staticNote" class="note" hidden>この画面は公開サイト（GitHub Pages）の静的なファイルで動いています。声の一覧に出るのは、リポジトリに同梱の幅 256 の pf の声（female2pf・man6qx）だけで、model-builder の声は使えません（手元で <code>python3 tools/model_flasher_server.py</code> を実行して http://localhost:8095/ を開くと使えます）。「中継サーバ」と書いてあるボタンや文は、このサイトに置いてある同梱のファイル（アプリ・共通辞書・全体の一式）のことです。</p>
+<fieldset id="wzStep1"><legend>1. 端末に USB で接続</legend>
 <button id="btnConnect">端末に USB で接続</button><button id="btnDisconnect" disabled>切断</button>
-<p id="connection">未接続</p><pre id="deviceInfo">未取得</pre></fieldset>
-<fieldset><legend>2. 書く対象を選ぶ（複数可）</legend>
+<p id="connection">未接続</p><p id="wzBoard">機種：未接続</p>
+<details><summary>端末の中身（くわしく）</summary><pre id="deviceInfo">未取得</pre></details></fieldset>
+<fieldset id="wzStep2"><legend>2. 言語を選ぶ</legend>
+<p class="note">端末が話す言語です。声と辞書で決まります（アプリは日本語・英語で同じです）。起動語と命令の語は、英語でも日本語のままです。</p>
+<button id="wzLangJa" type="button" disabled>日本語</button><button id="wzLangEn" type="button" disabled>英語</button>
+<p id="wzLangState">先に端末をつないでください</p></fieldset>
+<fieldset id="wzStep3"><legend>3. 声を選ぶ</legend>
+<select id="wzVoice" disabled><option value="">先に言語を選んでください</option></select>
+<p id="wzVoiceState" class="note"></p></fieldset>
+<fieldset id="wzStep4"><legend>4. 起動語を選ぶ</legend>
+<select id="wzWake" disabled><option value="">先に言語を選んでください</option></select>
+<p id="wzWakeState" class="note"></p></fieldset>
+<fieldset id="wzStep5"><legend>5. 書く</legend>
+<p class="note">端末の今の中身と、選んだ言語・声・起動語との差だけを書きます（同じ中身は書きません）。アプリは、端末のアプリが選んだ言語・起動語に対応していないときだけ書きます。区画表が今の世代でない端末・nonkiact2 でない端末は、先に全体を書きます。</p>
+<button id="wzWrite" type="button" disabled>書く</button>
+<pre id="wzPlan">言語・声・起動語を選ぶと書けます</pre>
+<p id="phase">準備待ち</p><pre id="hashResult">照合待ち</pre>
+<progress id="progress" max="100" value="0"></progress><p id="progressText"></p><p id="rate"></p>
+<p id="result" role="status">まだ書き込んでいません</p>
+<p class="note">完了後は端末を自動でリセットします。起動しない場合は本体のリセットボタンを押してください。</p>
+<p><a id="wzSettings" href="settings.html">設定（モード・発話）へ →</a></p></fieldset>
+<details id="advanced"><summary>詳しい設定（書く対象を自分で選ぶ・手元のファイル・model-builder・全体を書く）</summary>
+<fieldset><legend>書く対象を選ぶ（複数可）</legend>
 <fieldset id="appTarget"><legend>アプリ</legend>
 <label><input id="useapp" type="checkbox">アプリを書く</label>
 <div><button id="btnApp">中継サーバのアプリを取得（本体のビルド）</button></div>
@@ -35,7 +59,7 @@
 <input id="appFile" type="file" accept=".bin"><p id="appState">未選択</p></fieldset>
 <fieldset id="modelTarget"><legend>モデル</legend>
 <label><input id="usemodel" type="checkbox">モデルを書く</label>
-<p id="modelNote" class="note">一覧には、手元の v5 の声（<code>firmware/data/sanotts/v5/</code> の female2・man2）が model-builder の run より先に出ます。model-builder が無くても選べます。</p>
+<p id="modelNote" class="note">一覧には、手元の v5 の声（<code>artifacts/tts-r256/</code> の幅 256 の pf の声 female2pf・man6qx）が model-builder の run より先に出ます。model-builder が無くても選べます。書ける声は、出力頭の幅が 256 のものだけです（幅 512 の声と、幅を測れない声は、一覧に出ず、選んでも書けません）。</p>
 <div id="builderRow"><label for="builderUrl">model-builder の URL</label><input id="builderUrl" type="url"></div>
 <div><button id="btnRefreshRuns">声の一覧を取得</button><label id="refreshCacheLabel" class="refresh-cache" title="チェックを入れて一覧を取ると、中継サーバが保存してある各声の情報（フラグ・声の値）を使わず、bundle を取り直して保存し直します。声の値が古いままのときに使います。重みの保存は SHA-256 で確かめるので消しません。取り直したらチェックは外れます。"><input id="refreshCache" type="checkbox">キャッシュを消して取り直す</label></div>
 <select id="runs"><option value="">モデルを選んでください</option></select><button id="btnLoadRun">選んだ重みを取得</button>
@@ -65,8 +89,7 @@
 <p id="wakeListState" class="note"></p>
 <p id="wakeState">未選択</p></fieldset>
 <fieldset id="tableTarget" hidden><legend>区画表の移行（今の世代でない区画表の端末を、新しい区画表にする）</legend>
-<p>この欄は、区画表が今の世代でない端末（旧い世代 = factory 0x1C0000・model 0x1D0000・0x170000、前の世代 = factory 0x1A0000・model 0x1B0000、DLS-234 の世代 = factory 0x1C0000・model 0x1D0000・0x190000・dict 0x360000、DLS-247 の世代 = factory 0x178000・model 0x188000・dict 0x322000・stt32w 0x602000 / 0x193000）をつないだときだけ出ます。今の世代（firmware/partitions.csv、DLS-268）は、アプリ（factory 0x177000）・モデル（model 0x187000 / 0x19A000）に加えて、辞書（dict 0x321000）・音声認識の重み（stt32w 0x601000 / 0x194000 = 1,654,784 B。WKH3 の重み 1,652,288 B が入る）の位置も動きます（ユーザー辞書 userdict 0x795000、0x6B000 = 438,272 B は DLS-247 の世代のときから動かず、LittleFS は前の世代から無いまま）。アプリとモデルだけを書いて区画表を替える「移行」では、辞書・重み・ユーザー辞書が新しい位置に無いまま表だけが変わり、読めなくなるので、ビルド済みの区画表は移行にできません。今の区画表へは、下の「全体を書く（idf.py flash と同じ）」で移してください（設定 nvs は残ります。ユーザー辞書は、DLS-247 の世代からは位置が同じなので残り、それより前の世代からは残らないので、書いた後に別に書きます）。
-下のチェックが入っていると、つないだときにビルド済みの区画表（firmware/prebuilt）を取って端末の表と並べ、移行にできるかを確かめます。できないときは、ここに理由を出して何も選びません。factory と model の位置だけが動く区画表が配られたときは、区画表・アプリ（firmware/prebuilt）・ユーザー辞書を自動で選び、モデルは上の「モデル」で選んで「照合」→「書き込む」を押します（書き始めに、旧い表が指す model の先頭を無効にするので、途中で止まると、もう一度書くまで声が出ません。区画表は最後に書くので、途中で失敗しても旧い表のまま、もう一度書けます）。旧い表のまま辞書などだけを書くときは、チェックを外してください。</p>
+<p>この欄は、区画表が今の世代でない端末（旧い世代 = factory 0x1C0000・model 0x1D0000・0x170000、前の世代 = factory 0x1A0000・model 0x1B0000、DLS-234 の世代 = factory 0x1C0000・model 0x1D0000・0x190000・dict 0x360000、DLS-247 の世代 = factory 0x178000・model 0x188000・dict 0x322000・stt32w 0x602000 / 0x193000、DLS-268 の世代 = factory 0x177000・model 0x187000 / 0x19A000）をつないだときだけ出ます。今の世代（firmware/partitions.csv、DLS-312）は、アプリ（factory 0x1C7000）・モデル（model 0x1D7000 / 0x14A000。幅 256 の声だけが入る）・辞書（dict 0x321000）・音声認識の重み（stt32w 0x601000 / 0x194000 = 1,654,784 B）・ユーザー辞書（userdict 0x795000、0x6B000 = 438,272 B）です。DLS-268 の世代からは factory と model の位置だけが動くので、ここで区画表・アプリ・ユーザー辞書を選び、モデルを上で選んで書く「移行」で移れます（辞書・音声認識の重みはそのまま残ります）。DLS-247 の世代以前からは辞書・重みの位置も動くので、移行にはできません。下の「全体を書く（idf.py flash と同じ）」で移してください（設定 nvs は残ります。ユーザー辞書は、DLS-247 の世代からは位置が同じなので残り、それより前の世代からは残らないので、書いた後に別に書きます）。</p>
 <label><input id="overwriteTable" type="checkbox" checked>区画表を移行できるときは、新しい区画表で上書きする</label>
 <p id="tableState">未選択</p></fieldset>
 <pre id="compatibility"></pre></fieldset>
@@ -75,13 +98,11 @@
 <button id="btnFullFetch">中継サーバの一式を取得</button>
 <pre id="fullState">未取得</pre><button id="btnFullWrite" disabled>全体を書く</button>
 </fieldset>
-<fieldset><legend>3. 照合して書き込む</legend>
+<fieldset><legend>照合して書き込む</legend>
 <button id="btnCheck" disabled>照合</button><button id="btnWrite" disabled>書き込む</button>
-<p id="phase">準備待ち</p><pre id="hashResult">照合待ち</pre>
-<progress id="progress" max="100" value="0"></progress><p id="progressText"></p><p id="rate"></p>
-<p id="result" role="status">まだ書き込んでいません</p>
-<p>同じ中身は書きません。完了後は端末を自動でリセットします。起動しない場合は本体のリセットボタンを押してください。</p></fieldset>
+<p class="note">進み・照合の結果・完了は、上の「5. 書く」の欄に出ます。同じ中身は書きません。</p></fieldset>
 <pre id="log"></pre>
+</details>
 </section>
 
 <section id="paneBle" role="tabpanel" aria-labelledby="modeBle" hidden>
@@ -111,8 +132,8 @@
 <fieldset id="ble-modelChoice">
   <legend>2. モデルか辞書を選ぶ（どちらか 1 つ）</legend>
   <h2>声の一覧から選ぶ</h2>
-  <p class="note">手元の v5 の声（female2・man2）が model-builder の run より先に出ます。v5 の声は記録（声の値）といっしょに書きます。記録の値は「記録なし」と同じ音になる値です。</p>
-  <p id="ble-staticNote" class="note" hidden>公開サイト（GitHub Pages）では、声の一覧に出るのはリポジトリに同梱の pf の声（female2pf・man2pf）だけで、model-builder の声は使えません（手元で <code>python3 tools/model_flasher_server.py</code> を実行して http://localhost:8095/ を開くと使えます）。</p>
+  <p class="note">手元の v5 の声（幅 256 の pf の声 female2pf・man6qx）が model-builder の run より先に出ます。v5 の声は記録（声の値）といっしょに書きます。記録の値は「記録なし」と同じ音になる値です。書ける声は、出力頭の幅が 256 のものだけです。端末のアプリの幅が 256 でないときは、Bluetooth では書けないので、USB の画面でアプリと声を組で書いて移してください。</p>
+  <p id="ble-staticNote" class="note" hidden>公開サイト（GitHub Pages）では、声の一覧に出るのはリポジトリに同梱の幅 256 の pf の声（female2pf・man6qx）だけで、model-builder の声は使えません（手元で <code>python3 tools/model_flasher_server.py</code> を実行して http://localhost:8095/ を開くと使えます）。</p>
   <div class="row">
     <label id="ble-builderLabel" for="ble-builderUrl">model-builder の URL</label>
     <input id="ble-builderUrl" type="url">

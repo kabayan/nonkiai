@@ -1,31 +1,67 @@
-/* notif/webui/control.css の画面幅・fieldset・ログ欄を流用。 */
-body { font-family: system-ui, sans-serif; margin: 0; line-height: 1.65; color: #243132; background: #fafbf9; }
-.container { max-width: 800px; margin: 1.5rem auto; padding: 0 1rem 2rem; }
-h1 { font-size: 1.6rem; margin-bottom: .4rem; }
-h2 { font-size: 1.05rem; margin: .8rem 0 .3rem; }
-fieldset { margin: 1.2rem 0; padding: 1rem; border: 1px solid #aab8ad; border-radius: 8px; background: white; min-width: 0; }
-legend { font-weight: 700; padding: 0 .4rem; }
-button { padding: .5rem .9rem; font-size: .95rem; margin: .25rem .3rem .25rem 0; cursor: pointer; }
-button:disabled { opacity: .5; cursor: not-allowed; }
-#btnWrite, #btnReboot, #ble-btnWrite, #ble-btnReboot { background: #245846; color: white; border: 1px solid #245846; border-radius: 4px; }
-.modes { display: flex; gap: .4rem; margin: .6rem 0 .2rem; flex-wrap: wrap; }
-.modes button { margin: 0; border: 1px solid #aab8ad; border-radius: 4px; background: white; }
-.modes button[aria-selected="true"] { background: #245846; color: white; border-color: #245846; font-weight: 700; }
+/* 色・字・カード・ボタン・リンクは、のんきちゃんの画面（index.html）・設定の画面（settings.html）と同じ（クリームの地にピンク）。 */
+:root {
+  color-scheme: light;
+  --cream: #fffaf3;
+  --card: rgba(255,255,255,.88);
+  --pink: #ef7697;
+  --pink-dark: #c45174;
+  --pink-pale: #ffe5eb;
+  --yellow: #fff1bc;
+  --brown: #4c3540;
+  --muted: #8a707a;
+  --line: #f0d6da;
+  --ok: #4e9272;
+  --error: #bd5360;
+  --shadow: 0 16px 36px rgba(176, 92, 116, .13);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; color: var(--brown);
+  background:
+    radial-gradient(circle at 9% 12%, rgba(255, 223, 164, .46) 0 36px, transparent 37px),
+    radial-gradient(circle at 91% 18%, rgba(246, 192, 207, .45) 0 52px, transparent 53px),
+    var(--cream);
+  font: 15px/1.6 ui-rounded, "Hiragino Maru Gothic ProN", "Yu Gothic", system-ui, sans-serif;
+}
+.container { width: min(100% - 28px, 980px); margin: 0 auto; padding: 28px 0 42px; }
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
+h2 { font-size: 17px; margin: .8rem 0 .3rem; }
+a { color: var(--pink-dark); }
+nav.links { display: flex; gap: 16px; flex-wrap: wrap; margin: 0 0 16px; }
+fieldset { margin: 18px 0; padding: 20px 24px 24px; border: 1px solid var(--line); border-radius: 27px; background: var(--card); box-shadow: var(--shadow); min-width: 0; }
+fieldset fieldset, details fieldset { box-shadow: none; border-radius: 18px; padding: 14px 16px 16px; background: white; }
+legend { font-weight: 700; font-size: 17px; padding: 0 .5rem; }
+details#advanced > summary { cursor: pointer; color: var(--pink-dark); font-weight: 700; margin: 18px 0 6px; }
+button, input, select { font: inherit; color: var(--brown); }
+button { border: 0; border-radius: 999px; padding: 9px 17px; margin: .25rem .35rem .25rem 0; background: #f8e9e2; box-shadow: 0 5px 12px rgba(140,83,96,.10); cursor: pointer; transition: transform .15s, box-shadow .15s; }
+button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 16px rgba(140,83,96,.15); }
+button:disabled { opacity: .52; cursor: not-allowed; }
+#btnWrite, #wzWrite, #btnReboot, #ble-btnWrite, #ble-btnReboot, #btnConnect, #ble-btnConnect { background: var(--pink); color: #fff; font-weight: 700; }
+.modes { display: flex; gap: .5rem; margin: .6rem 0 .2rem; flex-wrap: wrap; }
+.modes button { margin: 0; background: white; border: 1px solid var(--line); box-shadow: none; }
+.modes button[aria-selected="true"] { background: var(--pink); color: white; border-color: var(--pink); font-weight: 700; }
 .row { margin: .4rem 0; }
-.note { color: #576460; font-size: .88rem; }
-.warn, .ng { color: #a52920; }
-.ok { color: #225c3e; }
-pre, #log, #ble-log { font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #f1f4ef; padding: .6rem; font-size: .85rem; }
+.note { color: var(--muted); font-size: 13px; }
+.warn, .ng { color: var(--error); }
+.ok { color: var(--ok); }
+pre, #log, #ble-log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff6f1; border: 1px solid var(--line); border-radius: 12px; padding: .6rem .8rem; font-size: 13px; }
 #log, #ble-log { min-height: 10rem; max-height: 30rem; overflow: auto; margin-top: .4rem; }
-#wakeDevice, #wakeState, #wakeListState { white-space: pre-wrap; overflow-wrap: anywhere; }   /* 起動語の欄は、今の起動語・選んだ重みの情報・書けない理由を行ごとに分けて出す */
-select { display: block; width: 100%; font-size: .95rem; padding: .5rem; margin: .3rem 0; }
+#wakeDevice, #wakeState, #wakeListState, #wzBoard { white-space: pre-wrap; overflow-wrap: anywhere; }   /* 起動語の欄は、今の起動語・選んだ重みの情報・書けない理由を行ごとに分けて出す */
+select { display: block; width: 100%; padding: 9px; margin: .3rem 0; border: 1px solid var(--line); border-radius: 12px; background: white; }
 input[type=file] { display: block; max-width: 100%; margin: .5rem 0; }
-label { font-size: .95rem; }
+input[type=checkbox] { accent-color: var(--pink); }
+label { font-size: 15px; }
 label.refresh-cache { margin: 0 1rem 0 .3rem; white-space: nowrap; }
 label[for="ble-runs"] { white-space: nowrap; }   /* 一覧のボタンの隣にチェックを置いたので、この見出しが途中で折り返さず、行ごと次へ回るようにする */
-progress { width: 100%; height: 1.3rem; accent-color: #245846; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; font-size: .95rem; }
+progress { width: 100%; height: 1.3rem; accent-color: var(--pink); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; font-size: 15px; }
 dd { margin: 0; overflow-wrap: anywhere; }
 code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
+@media (max-width: 640px) { .topbar { align-items: flex-start; flex-direction: column; } fieldset { padding: 14px 16px 16px; } }
 @media (max-width: 480px) { dl { display: block; } dd { margin-bottom: .6rem; } }
+
+/* 画面の版（DLS-298、コミット）。読めなければ空で場所を取らない */
+.page-version { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.page-version:has(#pageVersion:empty) { display: none; }

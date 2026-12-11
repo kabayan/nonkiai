@@ -16,7 +16,7 @@
     "0x0": "bootloader.bin",
     "0x10000": "nonkiact2_sampler.bin",
     "0x8000": "partition-table.bin",
-    "0x187000": "../data/sanotts/v5/female2pf-v5-int8.bin",
+    "0x1d7000": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
     "0x321000": "../data/sanotts/k1_dict_4mb.bin",
     "0x601000": "../data/stt32/sing/weights_partition.bin"
   },
@@ -36,8 +36,8 @@
     "encrypted": "false"
   },
   "model": {
-    "offset": "0x187000",
-    "file": "../data/sanotts/v5/female2pf-v5-int8.bin",
+    "offset": "0x1d7000",
+    "file": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
     "encrypted": "false"
   },
   "dict": {

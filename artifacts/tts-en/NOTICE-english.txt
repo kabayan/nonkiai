@@ -1,0 +1,9 @@
+female2 (EN) の端末の英語の前処理が使う辞書と G2P の出所
+
+この ZIP には辞書と G2P のファイルは入っていません（build-flags.json の "englishFront" が SHA-256 で組を示します）。
+端末に載せるときは、次の表示を残してください。
+
+- en_dict.bin: The CMU Pronouncing Dictionary（Copyright (C) 1993-2015 Carnegie Mellon University）から組んだもの。
+  BSD 型のライセンス。https://github.com/cmusphinx/cmudict
+- en_g2p.bin: g2p_en（Kyubyong Park & Jongseok Kim）の学習済みの重み（checkpoint20.npz）を int8 にしたもの。
+  Apache License 2.0。https://github.com/Kyubyong/g2p

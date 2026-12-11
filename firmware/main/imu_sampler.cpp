@@ -24,6 +24,7 @@
 #include "direction_ir.h"
 #include "direction_ir_policy.h"
 #include "listen_messages.h"
+#include "nk_tts.h"
 #include "task_stack_sizes.h"
 
 static const char *const kTag = "nk-imu";
@@ -112,9 +113,9 @@ static void begin_listen(uint8_t event, uint32_t seq)
     nk_ble_notify_status_motion(event, seq, static_cast<uint32_t>(esp_timer_get_time()));
     if (!nk_voice_listen_start(event, seq)) {
         s_listen_pending = false;
-        const bool accepted = voice_player_say_tracked(kListenRetry, true);
+        const bool accepted = voice_player_say_tracked(nk_listen_retry(nk_tts_lang_en()), true);
         nk_ble_notify_intent(event, seq, 255, 3, 255, 255, 0, 0);
-        nk_ble_notify_motion_speech(event, seq, kListenRetry, accepted);
+        nk_ble_notify_motion_speech(event, seq, nk_listen_retry(nk_tts_lang_en()), accepted);
         s_speech_pending.store(accepted);
     }
 }
@@ -495,6 +496,7 @@ static void sampler_task(void *arg)
                     } else {
                         const char *normal_text = s_interaction.quiz() || evt == NK_MOTION_SPIN180
                             ? nullptr : nk_voice_config_get_text(evt);
+                        s_interaction.set_english(nk_tts_lang_en());   // DLS-311
                         perform_action(s_interaction.event(evt, now_us, normal_text, esp_random));
                     }
                     nk_ble_notify_status_detector_state();

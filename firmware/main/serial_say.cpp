@@ -17,6 +17,7 @@
 #include "servo_option.h"
 #include "song_store.h"
 #include "nk_event_core.h"
+#include "sdkconfig.h"
 
 namespace {
 constexpr char kTag[] = "nk-say";
@@ -27,9 +28,13 @@ void usage() {
     reply("使い方: say <文> で喋らせます。say -v <文> は ids の記号列と分かち書きも出します（UTF-8、漢字可、127 B まで）。"
           "発話ごとに [SAY] の 1 行が出ます。mode toy/plush/0/1 で切替、mode / status で状態を取得。"
           "dsp <リミッタ 0/1> <EQ 0/1> [5 kHz を削る量 0〜10 dB] で声のリミッタと EQ を入切（次の発話から効く。保存はしない）、dsp で今の設定。"
-          "vol <0〜255> で声の音量を替える（保存はしない）、vol で今の音量。"
+          "vol <0〜255> で声の音量を替える（保存はしない）、vol <0〜255> save で替えて NVS に保存する（次の起動から、起動のあいさつもその音量）、vol で今の音量。"
           "rate <70〜150> で声の話す速さを替える（5 刻み。100 = 1.0 倍。次の発話から効く。保存はしない）、rate で今の速さ。"
-          "nvs で NVS のエントリの使用量と、保存した歌の曲の数・大きさ・曲名を出す。");
+          "nvs で NVS のエントリの使用量と、保存した歌の曲の数・大きさ・曲名を出す。"
+#if CONFIG_NK_BOARD_STACKCHAN
+          "stop で話している発話を止める。"
+#endif
+          );
 }
 
 // sing32 DLS-010: 歌。曲のテキスト（かな:音名:拍）は 1 行に入りきらないので、song の行でためてから sing で歌わせる。
@@ -39,6 +44,7 @@ void usage() {
 //   sing stop         歌っていれば止める（画面ボタンを押すのと同じ。sing32 DLS-019）
 //   sing dry [移調]    合成して時間とメモリをログに出すだけ（音は鳴らさない）。移調は半音（省略すると 5）
 //   sing [移調]        歌う
+//   移調は、基準の声 female2pf で歌うときの値。別の声（man6qx など）には、その声の既定との差が足される（歌う前の「[SING] 歌い方の値」の行に、使った移調が出る。DLS-290）
 bool handle_song(char *line) {
     size_t n = std::strlen(line);
     while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
@@ -75,7 +81,24 @@ bool handle_song(char *line) {
     return false;
 }
 
+#if CONFIG_NK_BOARD_STACKCHAN
+// DLS-284（nonkiai-stackchan-dev DLS-078 の移し）: stop: 話している発話を止める（BLE の試験の発話・画面ボタン・タップが今の発話を止めるのと同じ voice_player_stop）。中断の試験用。StackChan のビルドだけ
+bool handle_stop(const char *line) {
+    while (*line == ' ' || *line == '\t') ++line;
+    size_t n = std::strlen(line);
+    while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t')) --n;
+    if (n != 4 || std::strncmp(line, "stop", 4) != 0) return false;
+    const bool speaking = voice_player_is_playing();
+    voice_player_stop();
+    ESP_LOGI(kTag, "[STOP] %s", speaking ? "止めます" : "話していません");
+    return true;
+}
+#endif
+
 void handle(char *line) {
+#if CONFIG_NK_BOARD_STACKCHAN
+    if (handle_stop(line)) return;
+#endif
     if (handle_song(line)) return;
     const nk::SayCmd cmd = nk::parse_say_line(line);
     switch (cmd.kind) {
@@ -92,14 +115,26 @@ void handle(char *line) {
             .text("state", nk_voice_listen_state()).text("reason", nk_voice_listen_block_reason())
             .boolean("speaking", voice_player_is_playing()).boolean("standby_wanted", nk_imu_standby_wanted()).emit();
         return;
-    case nk::kSayInvalidVol: ESP_LOGW(kTag, "不正な vol: %s（vol <0〜255>）", line); return;
+    case nk::kSayInvalidVol: ESP_LOGW(kTag, "不正な vol: %s（vol <0〜255> [save]）", line); return;
     case nk::kSayVol:
-        // 開発用。BLE の CTRL 0x14 と同じく RAM の音量を替える（保存は BLE の保存）。
+        // 開発用。BLE の CTRL 0x14 と同じく RAM の音量を替える。保存は `vol <n> save`（音量だけを nk_voice_config_save_volume で保存する。声で音量を替えたときと同じ関数で、ほかの設定は書かない。
+        // 起動時に nk_voice_config_init が読んで voice_player_set_volume に渡すので、次の起動のあいさつからその音量で鳴る）。
         if (cmd.vol_set) {
             const uint8_t volume = static_cast<uint8_t>(cmd.vol_value);
             voice_player_set_volume(volume);
             nk_voice_config_set_volume(volume);
             nk_ble_notify_voice_volume(volume);
+            if (cmd.vol_save) {
+                const esp_err_t save_err = nk_voice_config_save_volume();
+                const int pending = voice_player_pending_volume();
+                if (save_err == ESP_OK)
+                    ESP_LOGI(kTag, "[VOL] 声の音量=%u（保存した）", (unsigned)volume);
+                else
+                    ESP_LOGW(kTag, "[VOL] 声の音量=%u（保存に失敗した: %s。RAM の音量は替えた）", (unsigned)volume, esp_err_to_name(save_err));
+                if (pending >= 0)
+                    ESP_LOGI(kTag, "[VOL] 今鳴る音量は %u。要求した %d は REG32 を書き直す次の発話の頭から", (unsigned)voice_player_get_volume(), pending);
+                return;
+            }
         }
         {
             const int pending = voice_player_pending_volume();

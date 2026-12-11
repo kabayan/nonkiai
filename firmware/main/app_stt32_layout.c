@@ -14,7 +14,7 @@
 //    - enc_ver:     NONKIKWS_WH_ENCODER_LAYOUT_VERSION（エンコーダ構造版、現在は 1）
 //    - min_nc:      NONKIKWS_WH_MIN_CLASSES（対応する最小出力数、17）
 //    - max_nc:      NONKIKWS_WH_MAX_CLASSES（対応する最大出力数、32）
-//    - app_intents: NONKIKWS_INTENT_COUNT（アプリが知っている intent の総数、20。画面でモデルとの差を表示する）
+//    - app_intents: NONKIKWS_INTENT_COUNT（アプリが知っている intent の総数、21。画面でモデルとの差を表示する）
 //    書き込み画面・中継サーバは、この目印があるアプリに対して WKH3 見出しの NC（min_nc..max_nc）から算出した
 //    期待 layout_id と見出しの layout_id・blob 長が一致する重みを許可する（19・20・21 等を 1 本のアプリで差し替え可能）。
 //    この目印が無い旧アプリでは、従来どおり 1 の NKSTT32L 完全一致のみ許可する。

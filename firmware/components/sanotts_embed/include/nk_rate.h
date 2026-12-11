@@ -31,6 +31,19 @@ static inline float nk_rate_s_v(float base_s_v, int rate_x100) {
     return base_s_v * 100.0f / (float)rate_x100;
 }
 
+// DLS-332: 発話時コマンド `###<話速><高さ>` の話速 speed（1.2 / 1.0 / 0.8）を、保存した速さ rate_x100 に掛けた s_v。
+// speed == 1.0f は nk_rate_s_v をそのまま返す（`###` なし・`###N?` の文が今と同じ音 = ビット一致）。
+// それ以外は 実効の倍率 = rate/100 × speed を保存できる範囲（0.7〜1.5 倍）で止めて base / 倍率（範囲外・刻み外の rate は 100 として扱う）。
+static inline float nk_rate_s_v_scaled(float base_s_v, int rate_x100, float speed) {
+    if (speed == 1.0f) return nk_rate_s_v(base_s_v, rate_x100);
+    const int r = nk_rate_x100_valid(rate_x100) ? rate_x100 : NK_RATE_DEFAULT_X100;
+    float x = (float)r / 100.0f * speed;
+    const float lo = (float)NK_RATE_MIN_X100 / 100.0f, hi = (float)NK_RATE_MAX_X100 / 100.0f;
+    if (x < lo) x = lo;
+    if (x > hi) x = hi;
+    return base_s_v / x;
+}
+
 #ifdef __cplusplus
 }
 #endif

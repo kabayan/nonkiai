@@ -41,6 +41,15 @@ void nk_ble_notify_ir_pin(void);
 void nk_ble_notify_servo(void);
 // DLS-254: 瞬きに合わせて動く設定の今の値（nk_voice_config_get_servo_blink。0 = 動かない / 1 = 動く）を STATUS [0xA1][enabled] で notify（0xA0 と同じ場所で）
 void nk_ble_notify_servo_blink(void);
+// DLS-284（nonkiai-stackchan-dev DLS-095 の移し）: 字幕の入切の今の値を STATUS [0xA4][speech][song] で notify。宣言はどのビルドでも見えるが、定義があるのは StackChan のビルド
+// （NK_BOARD_STACKCHAN）だけで、AtomS3R・EchoS3R の既定のビルドは呼ばない（字幕を出せない・font 区画から字を読めないときは、StackChan のビルドでも何も送らない）
+void nk_ble_notify_subtitle(void);
+// DLS-331: 聞き取りのマイクの感度の今の段を STATUS [0xA7][level] で notify。定義があるのは StackChan のビルドだけ
+void nk_ble_notify_mic_gain(void);
+// DLS-280: つないだ機種（nk_board_kind。NK_BOARD_*）を STATUS [0xA5][board] で notify。機種は変わらないので、STATUS の購読を始めたときだけ 1 回送る
+void nk_ble_notify_board(void);
+// DLS-315: 声の言語（NK_LANG_*）を STATUS [0xA6][lang] で notify。STATUS の購読を始めたとき（0xA5 の次）と、起動時に言語が決まったとき（main.cpp）に送る
+void nk_ble_notify_lang(void);
 
 // 全アクションの音声設定を STATUS characteristic 経由で 1 件ずつ順次 notify
 void nk_ble_notify_all_voice_configs(void);

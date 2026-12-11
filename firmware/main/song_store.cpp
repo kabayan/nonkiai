@@ -12,6 +12,7 @@
 #include "nvs.h"
 
 #include "model_writer.h"
+#include "nk_tts.h"
 #include "song_check.h"
 #include "voice_player.h"
 
@@ -20,6 +21,10 @@
 extern const char nk_song_text_jingle[] asm("_binary_S01_jingle_bells_ja_txt_start");
 extern const char nk_song_text_donguri[] asm("_binary_S02_donguri_korokoro_txt_start");
 extern const char nk_song_text_haru[] asm("_binary_S03_haru_yo_koi_txt_start");
+// DLS-318: 英語の声の本体の 3 曲（nonkiTTS-dev bb2cd78 の tools/sing/songs/E01〜E03。lang=en の音素の譜）。英語の声の端末では ID 0〜2 がこちらを指す
+extern const char nk_song_text_jingle_en[] asm("_binary_E01_jingle_bells_en_txt_start");
+extern const char nk_song_text_twinkle_en[] asm("_binary_E02_twinkle_twinkle_en_txt_start");
+extern const char nk_song_text_mary_en[] asm("_binary_E03_mary_had_a_little_lamb_en_txt_start");
 
 namespace {
 
@@ -29,12 +34,17 @@ constexpr char kNvsNamespace[] = "nk_songs";
 constexpr const char *kNvsKey[NK_SONG_MAX_ADDED] = {"song1", "song2", "song3"};
 // 本体の曲の「歌わない」印。u8 の bit i = 本体の曲 i（ID i）。印が 1 つも無いときはキーごと消す（NVS の項目を使わない）。
 constexpr char kNvsKeyPresetOff[] = "preset_off";
-const char *const kPreset[nk::kSongPresetCount] = {nk_song_text_jingle, nk_song_text_donguri, nk_song_text_haru};
+// [0] = 日本語の声の 3 曲、[1] = 英語の声の 3 曲（DLS-318）。歌わない印（preset_off）は ID ごとで、2 つの組に同じ印が効く
+const char *const kPreset[2][nk::kSongPresetCount] = {{nk_song_text_jingle, nk_song_text_donguri, nk_song_text_haru},
+                                                      {nk_song_text_jingle_en, nk_song_text_twinkle_en, nk_song_text_mary_en}};
+// 本体の曲の組: 声の言語（重みの語彙 85 = 英語）で選ぶ
+inline unsigned preset_set() { return nk_tts_lang_en() ? 1u : 0u; }
 constexpr TickType_t kLockWait = pdMS_TO_TICKS(1000);
 
 struct Slot {
     bool used = false;               // NVS に blob がある
     bool ok = false;                 // 歌える（解析器で読めた）。読めない曲は一覧に残す（消せるように）が、「歌って」の候補にしない
+    bool en = false;                 // 英語の曲（lang=en の行がある。DLS-314）
     uint16_t bytes = 0;
     char title[NK_SONG_TITLE_BYTES] = {};
 };
@@ -43,8 +53,8 @@ SemaphoreHandle_t s_lock = nullptr;           // 下の状態と、歌の領域�
 bool s_ready = false;
 Slot s_slot[NK_SONG_MAX_ADDED];
 uint8_t s_preset_off = 0;                     // 本体の曲の「歌わない」印（bit i = ID i。NVS の preset_off と同じ）
-char s_preset_title[nk::kSongPresetCount][NK_SONG_TITLE_BYTES];   // 本体の曲の曲名（起動時に 1 回読む）
-uint16_t s_preset_bytes[nk::kSongPresetCount];                    // 本体の曲のテキストの大きさ
+char s_preset_title[2][nk::kSongPresetCount][NK_SONG_TITLE_BYTES];   // 本体の曲の曲名（起動時に 1 回読む。[組][ID]）
+uint16_t s_preset_bytes[2][nk::kSongPresetCount];                    // 本体の曲のテキストの大きさ
 nk::SongStage s_stage;                        // 画面でためた曲
 int s_previous = -1;                          // 前に歌った曲の ID（「歌って」と一覧から選んだ曲。再起動で忘れる）
 char s_line[nk::kSongPlayerLineBytes];        // 歌の領域へ 1 行ずつ移すときの入れ物（スタックに置かない。BLE のホストタスクのスタックは 4 KB）
@@ -76,14 +86,16 @@ nk::SongState state_locked()
         if (!s_slot[i].used) continue;
         state.added_used = static_cast<uint8_t>(state.added_used | (1u << i));
         if (s_slot[i].ok) state.added_ok = static_cast<uint8_t>(state.added_ok | (1u << i));
+        if (s_slot[i].en) state.added_en = static_cast<uint8_t>(state.added_en | (1u << i));
     }
+    state.voice_en = nk_tts_lang_en();
     return state;
 }
 
 // ID の曲名（本体の曲は起動時に読んだもの、保存した曲は覚えているもの）。ID は範囲内であること。
 const char *title_of(unsigned id)
 {
-    return id < nk::kSongPresetCount ? s_preset_title[id] : s_slot[id - nk::kSongPresetCount].title;
+    return id < nk::kSongPresetCount ? s_preset_title[preset_set()][id] : s_slot[id - nk::kSongPresetCount].title;
 }
 
 uint16_t stage_bytes() { return static_cast<uint16_t>(s_stage.len); }
@@ -208,6 +220,7 @@ void remember(unsigned slot0, const char *text, size_t len, nk_sing_song *work)
     slot.bytes = static_cast<uint16_t>(len);
     slot.title[0] = '\0';
     nk_sing_title(text, slot.title, sizeof(slot.title));
+    slot.en = nk::song_text_lang_en(text, len);
     slot.ok = work == nullptr || nk::song_check(text, len, work).reason == NK_SONG_OK;
 }
 
@@ -226,13 +239,18 @@ esp_err_t nk_song_store_init(void)
     s_preset_off = read_preset_off();
     unsigned off_count = 0;
     for (unsigned i = 0; i < nk::kSongPresetCount; ++i) {
-        s_preset_title[i][0] = '\0';
-        nk_sing_title(kPreset[i], s_preset_title[i], sizeof(s_preset_title[i]));
-        s_preset_bytes[i] = static_cast<uint16_t>(std::strlen(kPreset[i]));
+        for (unsigned set = 0; set < 2; ++set) {
+            s_preset_title[set][i][0] = '\0';
+            nk_sing_title(kPreset[set][i], s_preset_title[set][i], sizeof(s_preset_title[set][i]));
+            s_preset_bytes[set][i] = static_cast<uint16_t>(std::strlen(kPreset[set][i]));
+        }
         const bool off = ((s_preset_off >> i) & 1u) != 0;
         if (off) ++off_count;
-        ESP_LOGI(kTag, "本体の曲 ID %u: 「%s」 %u B%s", i, s_preset_title[i], static_cast<unsigned>(s_preset_bytes[i]), off ? "（歌わない印あり）" : "");
+        ESP_LOGI(kTag, "本体の曲 ID %u: 「%s」 %u B / 英語の声「%s」 %u B%s", i, s_preset_title[0][i], static_cast<unsigned>(s_preset_bytes[0][i]),
+                 s_preset_title[1][i], static_cast<unsigned>(s_preset_bytes[1][i]), off ? "（歌わない印あり）" : "");
     }
+    nk::song_en_convert() = nk_tts_sing_en_score;   // DLS-320: 英語の声なら英字の歌詞を音素にして確かめる（起動の途中は前処理の要らない検査だけ）
+    nk::song_en_release() = nk_tts_sing_en_free;
     nk_sing_song *work = work_alloc();      // 取れなければ確かめずに読む（下の remember が歌えるとみなす）
     unsigned found = 0;
     for (unsigned i = 0; i < NK_SONG_MAX_ADDED; ++i) {
@@ -257,15 +275,22 @@ bool nk_song_sing_random(void)
     if (!lock.held() || !s_ready) { ESP_LOGW(kTag, "[SONG] 歌えません: 置き場が使えません"); return false; }
     // 保存した曲を NVS から読めなかったら、その曲は候補から外して選び直す（1 回だけ。本体の曲は読み取り専用のデータなので必ず読める）
     for (int attempt = 0; attempt < 2; ++attempt) {
-        const uint8_t mask = nk::song_singable_mask(state_locked());       // 印の無い本体の曲 + 歌える保存した曲
+        const nk::SongState state = state_locked();
+        const uint8_t mask = nk::song_sing_mask(state);       // 印の無い本体の曲 + 歌える保存した曲のうち、声の言語の曲（DLS-314）
         const int id = nk::song_choose(mask, esp_random(), s_previous);
-        if (id < 0) { ESP_LOGW(kTag, "[SONG] 歌えません: 歌える曲がありません（本体の曲は全部「歌わない」印つきで、保存した曲も無いか読めません。「戻す」で戻せます）"); return false; }
+        if (id < 0) {
+            if (nk::song_singable_mask(state) != 0)
+                ESP_LOGW(kTag, "[SONG] 歌えません: 声の言語（%s）の曲がありません（ほかの言語の曲は歌いません）", state.voice_en ? "英語" : "日本語");
+            else
+                ESP_LOGW(kTag, "[SONG] 歌えません: 歌える曲がありません（本体の曲は全部「歌わない」印つきで、保存した曲も無いか読めません。「戻す」で戻せます）");
+            return false;
+        }
         const unsigned slot = nk::song_slot_of_id(id);
         const char *text = nullptr;
         size_t len = 0;
         char *heap = nullptr;
         if (slot == 0) {
-            text = kPreset[id];
+            text = kPreset[preset_set()][id];
             len = std::strlen(text);
         } else {
             heap = read_slot(slot - 1, &len);
@@ -288,6 +313,14 @@ bool nk_song_sing_random(void)
         return true;
     }
     return false;
+}
+
+bool nk_song_voice_language_missing(void)
+{
+    Lock lock;
+    if (!lock.held() || !s_ready) return false;
+    const nk::SongState state = state_locked();
+    return nk::song_singable_mask(state) != 0 && nk::song_sing_mask(state) == 0;
 }
 
 void nk_song_clear(nk_song_result_t *result)
@@ -370,14 +403,15 @@ void nk_song_play(uint8_t id, nk_song_result_t *result)
     if (verdict != NK_SONG_OK) {
         // 読めない保存した曲は、解析器をもう一度通さず固定の文で返す（起動時に読めなかった曲。理由を示しても画面は直せない。消せる）
         set(result, verdict, 0, verdict == NK_SONG_ERR_BAD_SONG ? "保存した曲を読めません" : nullptr);
-        ESP_LOGI(kTag, "[SONG] 選んで歌えません: ID %u は%s", static_cast<unsigned>(id), verdict == NK_SONG_ERR_BAD_SONG ? "読めない曲です" : "歌える状態にありません（空・消してある）");
+        ESP_LOGI(kTag, "[SONG] 選んで歌えません: ID %u は%s", static_cast<unsigned>(id), verdict == NK_SONG_ERR_BAD_SONG ? "読めない曲です"
+                 : verdict == NK_SONG_ERR_OTHER_LANG ? "声と言語の違う曲です" : "歌える状態にありません（空・消してある）");
         return;
     }
     const char *text = nullptr;
     size_t len = 0;
     char *heap = nullptr;
     if (id < nk::kSongPresetCount) {
-        text = kPreset[id];
+        text = kPreset[preset_set()][id];
         len = std::strlen(text);
     } else {
         heap = read_slot(id - nk::kSongPresetCount, &len);
@@ -418,7 +452,7 @@ void nk_song_delete(uint8_t id, nk_song_result_t *result)
             return;
         }
         s_preset_off = next;
-        ESP_LOGI(kTag, "[SONG] 本体の曲を歌わない曲にしました: ID %u 「%s」（印 0x%02X）", static_cast<unsigned>(id), s_preset_title[id], static_cast<unsigned>(s_preset_off));
+        ESP_LOGI(kTag, "[SONG] 本体の曲を歌わない曲にしました: ID %u 「%s」（印 0x%02X）", static_cast<unsigned>(id), s_preset_title[preset_set()][id], static_cast<unsigned>(s_preset_off));
     } else {
         const unsigned slot0 = id - nk::kSongPresetCount;
         const esp_err_t err = erase_slot(slot0);
@@ -449,7 +483,7 @@ void nk_song_restore(uint8_t id, nk_song_result_t *result)
         return;
     }
     s_preset_off = next;
-    ESP_LOGI(kTag, "[SONG] 本体の曲を戻しました: ID %u 「%s」（印 0x%02X）", static_cast<unsigned>(id), s_preset_title[id], static_cast<unsigned>(s_preset_off));
+    ESP_LOGI(kTag, "[SONG] 本体の曲を戻しました: ID %u 「%s」（印 0x%02X）", static_cast<unsigned>(id), s_preset_title[preset_set()][id], static_cast<unsigned>(s_preset_off));
     set(result, NK_SONG_OK);
 }
 
@@ -466,7 +500,7 @@ size_t nk_song_list(nk_song_info_t *out, size_t cap)
             nk_song_info_t &item = out[total];
             item.id = static_cast<uint8_t>(id);
             item.flags = static_cast<uint8_t>(preset ? (((s_preset_off >> id) & 1u) != 0 ? NK_SONG_ITEM_DELETED : 0) : (s_slot[slot0].ok ? 0 : NK_SONG_ITEM_UNREADABLE));
-            item.bytes = preset ? s_preset_bytes[id] : s_slot[slot0].bytes;
+            item.bytes = preset ? s_preset_bytes[preset_set()][id] : s_slot[slot0].bytes;
             std::memcpy(item.title, title_of(id), sizeof(item.title));
         }
         ++total;
@@ -491,7 +525,7 @@ void nk_song_log_nvs(void)
     for (unsigned i = 0; i < nk::kSongPresetCount; ++i) {
         const bool off = ((s_preset_off >> i) & 1u) != 0;
         if (off) ++off_count;
-        ESP_LOGI(kTag, "[NVS]   本体の曲 ID %u: 「%s」%s", i, s_preset_title[i], off ? "（歌わない印あり）" : "");
+        ESP_LOGI(kTag, "[NVS]   本体の曲 ID %u: 「%s」%s", i, s_preset_title[preset_set()][i], off ? "（歌わない印あり）" : "");
     }
     unsigned count = 0, bytes = 0;
     for (unsigned i = 0; i < NK_SONG_MAX_ADDED; ++i) {

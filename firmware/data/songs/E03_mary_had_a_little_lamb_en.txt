@@ -1,0 +1,16 @@
+# Mary Had a Little Lamb（詞: Sarah Josepha Hale, 1830 / 旋律: Lowell Mason の編曲で広まった童謡。どちらもパブリックドメイン）
+# 詞は 1 番と 2 番。旋律はこのプロジェクトで音符に書いたもの。1 音符 = 1 音節（語を区切る音符は - で終える）
+lang=en
+title=Mary Had a Little Lamb
+key=5
+hold=3
+bpm=120
+
+Mar-:B3:1 y:A3:1 had:G3:1 a:A3:1 lit-:B3:1 tle:B3:1 lamb,:B3:1.5 -:R:0.5
+lit-:A3:1 tle:A3:1 lamb,:A3:1.5 -:R:0.5 lit-:B3:1 tle:D4:1 lamb,:D4:1.5 -:R:0.5
+Mar-:B3:1 y:A3:1 had:G3:1 a:A3:1 lit-:B3:1 tle:B3:1 lamb,:B3:1 its:B3:1
+fleece:A3:1 was:A3:1 white:B3:1 as:A3:1 snow.:G3:3 -:R:1
+And:B3:0.5 ev-:B3:0.5 ery-:A3:1 where:G3:1 that:A3:1 Mar-:B3:1 y:B3:1 went,:B3:1.5 -:R:0.5
+Mar-:A3:1 y:A3:1 went,:A3:1.5 -:R:0.5 Mar-:B3:1 y:D4:1 went,:D4:1.5 -:R:0.5
+ev-:B3:0.5 ery-:B3:0.5 where:A3:1 that:G3:1 Mar-:A3:1 y:B3:1 went:B3:1 the:B3:1 lamb:B3:1
+was:A3:1 sure:A3:1 to:B3:1 go.:G3:3

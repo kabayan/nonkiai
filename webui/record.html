@@ -1,35 +1,39 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8"><script src="i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>nonkiact2 IMU 収録</title>
 <style>
-  :root { color-scheme: light dark; --fg:#1a1a1a; --bg:#fafaf8; --line:#d8d6d0;
-          --accent:#2d6cdf; --ok:#1f7a3d; --ng:#b03030; --muted:#6b6a66; }
-  @media (prefers-color-scheme: dark) {
-    :root { --fg:#e8e6e1; --bg:#16171a; --line:#33353a; --accent:#7aa5f0;
-            --ok:#63c98a; --ng:#e07a7a; --muted:#9a9894; }
-  }
+  /* 色・字・幅・リンクは、のんきちゃんの画面（index.html）・設定の画面（settings.html）と同じ（クリームの地にピンク）。 */
+  :root { color-scheme: light; --fg:#4c3540; --bg:#fffaf3; --line:#f0d6da;
+          --accent:#ef7697; --accent-dark:#c45174; --ok:#4e9272; --ng:#bd5360; --muted:#8a707a;
+          --card:rgba(255,255,255,.88); --shadow:0 16px 36px rgba(176, 92, 116, .13); }
   * { box-sizing: border-box; }
-  body { margin:0; padding:16px; font:14px/1.6 system-ui, sans-serif; color:var(--fg); background:var(--bg); }
-  h1 { font-size:18px; margin:0 0 4px; }
+  html { min-height:100vh; background:
+      radial-gradient(circle at 9% 12%, rgba(255, 223, 164, .46) 0 36px, transparent 37px),
+      radial-gradient(circle at 91% 18%, rgba(246, 192, 207, .45) 0 52px, transparent 53px),
+      var(--bg); }
+  body { width:min(100% - 28px, 980px); margin:0 auto; padding:28px 0 42px; font:15px/1.6 ui-rounded, "Hiragino Maru Gothic ProN", "Yu Gothic", system-ui, sans-serif; color:var(--fg); }
+  h1 { font-size:clamp(22px, 5vw, 32px); letter-spacing:.04em; line-height:1.2; margin:0 0 6px; }
+  a { color:var(--accent-dark); }
+  nav.links { display:flex; gap:16px; flex-wrap:wrap; margin:0 0 16px; }
   h2 { font-size:14px; margin:20px 0 8px; padding-bottom:4px; border-bottom:1px solid var(--line); }
   .sub { color:var(--muted); margin:0 0 16px; font-size:13px; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
-  button { font:inherit; padding:6px 14px; border:1px solid var(--line); border-radius:6px;
-           background:var(--bg); color:var(--fg); cursor:pointer; }
-  button:hover:not(:disabled) { border-color:var(--accent); }
+  button { font:inherit; padding:8px 16px; border:0; border-radius:999px;
+           background:#f8e9e2; color:var(--fg); cursor:pointer; box-shadow:0 5px 12px rgba(140,83,96,.10); }
+  button:hover:not(:disabled) { box-shadow:0 8px 16px rgba(140,83,96,.15); }
   button:disabled { opacity:.45; cursor:not-allowed; }
-  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
-  input, select { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px;
-                  background:var(--bg); color:var(--fg); }
+  button.primary { background:var(--accent); color:#fff; font-weight:700; }
+  input, select { font:inherit; padding:6px 9px; border:1px solid var(--line); border-radius:12px;
+                  background:white; color:var(--fg); }
   input[type=number] { width:80px; }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
   th { color:var(--muted); font-weight:600; }
   .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px,1fr)); gap:8px; }
-  .stat { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .stat { border:1px solid var(--line); border-radius:18px; padding:8px 12px; background:var(--card); }
   .stat .k { font-size:11px; color:var(--muted); }
   .stat .v { font-size:18px; font-variant-numeric:tabular-nums; }
   canvas { width:100%; height:150px; border:1px solid var(--line); border-radius:8px; display:block; }
@@ -45,20 +49,20 @@
   .scroll { overflow-x:auto; }
   /* Tabs */
   .tabs { display:flex; gap:4px; border-bottom:2px solid var(--line); margin:16px 0 12px; }
-  .tab-btn { border:none; border-bottom:2px solid transparent; border-radius:0; margin-bottom:-2px;
+  .tab-btn { border:none; border-bottom:2px solid transparent; border-radius:0; margin-bottom:-2px; box-shadow:none;
              padding:8px 16px; font-weight:600; background:transparent; cursor:pointer; color:var(--muted); }
   .tab-btn:hover { color:var(--fg); }
   .tab-btn.active { color:var(--accent); border-bottom-color:var(--accent); }
   .tab-panel { display:none; }
   .tab-panel.active { display:block; }
   /* Gesture live display */
-  .motion-banner { border:2px solid var(--line); border-radius:12px; padding:24px; text-align:center;
-                   background:var(--bg); margin-bottom:16px; transition:all .2s ease; }
+  .motion-banner { border:1px solid var(--line); border-radius:27px; padding:24px; text-align:center;
+                   background:var(--card); box-shadow:var(--shadow); margin-bottom:16px; transition:all .2s ease; }
   .motion-banner.highlight { border-color:var(--ok); background:rgba(31,122,61,0.08); }
   .motion-current { font-size:36px; font-weight:800; margin:8px 0; letter-spacing:1px; }
   .motion-meta { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
   .motion-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:10px; margin-bottom:16px; }
-  .motion-card { border:1px solid var(--line); border-radius:8px; padding:10px; text-align:center; transition:all .2s ease; }
+  .motion-card { border:1px solid var(--line); border-radius:18px; padding:10px; background:var(--card); text-align:center; transition:all .2s ease; }
   .motion-card.active { border-color:var(--ok); background:rgba(31,122,61,0.15); transform:scale(1.03); }
   .motion-card .m-title { font-size:12px; color:var(--muted); }
   .motion-card .m-val { font-size:20px; font-weight:700; margin-top:4px; }
@@ -67,6 +71,7 @@
 <body>
 
 <h1>nonkiact2 IMU 収録 <span id="appVer" style="font-size:12px; font-weight:normal; color:var(--muted); margin-left:8px; padding:2px 6px; border:1px solid var(--line); border-radius:4px;">v1.4.0 (DLS-018: アクション発声設定)</span></h1>
+<nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="model-flasher.html">ファームを書き込む</a><a href="settings.html">設定（モード・発話）</a></nav>
 <p class="sub">
   AtomS3R の生 IMU 値を記録する。判定はここでは行わない — 収録データから後で設計する。
   Web Bluetooth は Chromium 系 + セキュアコンテキスト（<code>http://localhost</code> か HTTPS）が要る。
