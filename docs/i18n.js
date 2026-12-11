@@ -115,10 +115,14 @@
     const b = document.createElement('button');
     b.id = 'nkLangSwitch'; b.type = 'button'; b.setAttribute('translate', 'no');
     label(b);
-    b.style.cssText = 'position:fixed;top:6px;right:6px;z-index:2147483647;font:12px system-ui,sans-serif;'
+    b.style.cssText = 'margin:0;font:12px system-ui,sans-serif;'
       + 'padding:3px 8px;border:1px solid #8888;border-radius:6px;background:#fffc;color:#333;cursor:pointer';
     b.addEventListener('click', () => setLang(lang === 'en' ? 'ja' : 'en'));
-    document.body.append(b);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:flex-end;margin-bottom:8px';
+    row.append(b);
+    const container = document.querySelector('main') || document.body;
+    container.prepend(row);
   }
 
   const ready = fn => document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', fn) : fn();

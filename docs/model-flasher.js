@@ -134,12 +134,17 @@
       await readInfo();
     }
     if (token !== connectionToken || userDisconnect) return;
-    $('connection').textContent = '接続しました'; log('接続し、端末の情報を読みました', 'ok');
+    setConnectionState('接続しました', 'ok'); log('接続し、端末の情報を読みました', 'ok');
     if (expectingReboot) {
       expectingReboot = false;
       $('result').textContent = modelInfo?.bootReady === false ? '再接続しましたが、端末は起動中です。しばらく待って端末の情報を読み直してください' : modelInfo?.voiceReady ? '再起動後に再接続しました。新しい声の読み込みは正常です' : '再起動後に再接続しましたが、声を読み込めません。フラグと重みを確認して書き直してください';
       log($('result').textContent, modelInfo?.voiceReady ? 'ok' : 'ng');
     }
+  }
+  function setConnectionState(message, state = '') {
+    const badge = $('connection');
+    badge.textContent = message;
+    badge.className = state ? `connection-state ${state}` : 'connection-state';
   }
   async function connect() {
     if (!navigator.bluetooth || !window.isSecureContext) { log('Web Bluetooth が使えません。PC の Chrome / Edge で、HTTPS のページか手元の中継サーバ（http://localhost:8095/）を開いてください', 'ng'); return; }
@@ -162,12 +167,12 @@
         try { await acquireGattAndChars(token); return; }
         catch (error) { log(`自動再接続 ${attempt}/10 に失敗しました：${error.message}`, 'ng'); }
       }
-      expectingReboot = false; $('connection').textContent = '自動再接続できません。端末を探して接続し直してください';
+      expectingReboot = false; setConnectionState('自動再接続できません。端末を探して接続し直してください', 'error');
     } finally { reconnecting = false; update(); }
   }
   function onDisconnected() {
     active?.connectionLost(); chars = {}; modelInfo = null; info = null;
-    $('connection').textContent = expectingReboot ? '再起動を待っています' : '接続が切れました';
+    setConnectionState(expectingReboot ? '再起動を待っています' : '接続が切れました', expectingReboot ? 'busy' : '');
     if (!userDisconnect && !expectingReboot && lastResult && !busy) {
       $('result').textContent = '接続が切れました。端末の電源を入れ直したら「端末を探して接続」で接続し直してください';
     }

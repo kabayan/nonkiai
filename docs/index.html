@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8"><script src="i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="icon" href="blue-plush-bear.png" type="image/png">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>のんきちゃんの設定</title>
 <style>
   :root {
@@ -38,7 +40,7 @@
   .page { width: min(100% - 28px, 980px); margin: 0 auto; padding: 28px 0 42px; }
   .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
   .brand { display: flex; align-items: center; gap: 12px; }
-  .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 18px; background: var(--pink-pale); padding: 8px; object-fit: contain; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
+  .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 12px; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
   .brand h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
   .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
   /* 副題の後ろに出す 2 つの版は同じ見た目（同じクラス）: 画面の版 #pageVersion（読み込んだときから、コミット、DLS-298）と、接続中だけの端末のファームの版
@@ -47,9 +49,34 @@
   .brand .fw-version { display: inline-block; max-width: 100%; margin-left: .3em; color: var(--muted); font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }
   .brand .fw-version:empty { display: none; }
   .connect-box { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
-  .connection-state { font-size: 13px; color: var(--muted); }
-  .connection-state.ok { color: var(--ok); font-weight: 700; }
-  .connection-state.error { color: var(--error); font-weight: 700; }
+  .connection-state {
+    --state-dot: #777;
+    display: inline-flex;
+    align-items: center;
+    gap: .5em;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--state-dot) 14%, white);
+    color: var(--brown);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+  }
+  .connection-state::before {
+    content: "";
+    flex: 0 0 .6em;
+    height: .6em;
+    border-radius: 50%;
+    background: var(--state-dot);
+  }
+  .connection-state.busy { --state-dot: #b87716; }
+  .connection-state.ok { --state-dot: var(--ok); }
+  .connection-state.error { --state-dot: var(--error); }
   .btn { border: 0; border-radius: 999px; padding: 10px 18px; color: var(--brown); background: #f8e9e2; box-shadow: 0 5px 12px rgba(140,83,96,.10); transition: transform .15s, box-shadow .15s; }
   .btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 16px rgba(140,83,96,.15); }
   .btn.primary { background: var(--pink); color: #fff; font-weight: 700; }
@@ -69,11 +96,11 @@
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
   .weather-source { color: var(--pink-dark); }
   .hero { display: grid; grid-template-columns: minmax(180px, 270px) 1fr; gap: clamp(18px, 4vw, 42px); align-items: center; margin-bottom: 18px; }
-  .bunny-wrap { position: relative; display: grid; place-items: center; min-height: 315px; padding: 18px; border-radius: 34px; background: linear-gradient(150deg, #fff1f3, #ffe7d7); box-shadow: var(--shadow); overflow: hidden; }
-  .bunny-wrap::after { content: ""; position: absolute; width: 170px; height: 22px; bottom: 24px; border-radius: 50%; background: rgba(206,91,119,.13); filter: blur(4px); }
-  .bunny { position: relative; z-index: 1; width: min(100%, 230px); height: auto; max-height: 279px; object-fit: contain; }
+  .bunny-wrap { position: relative; display: grid; place-items: center; aspect-ratio: 1; padding: 10px; border-radius: 34px; background: linear-gradient(150deg, #fff4ec, #ffe6d3); box-shadow: var(--shadow); overflow: hidden; }
+  .bunny-wrap::after { content: ""; position: absolute; width: 54%; height: 6%; bottom: 17%; border-radius: 50%; background: rgba(206,91,119,.13); filter: blur(4px); }
+  .bunny { position: relative; z-index: 1; display: block; width: 100%; height: auto; }
   .result-card, .card { border: 1px solid rgba(240,214,218,.85); border-radius: 27px; background: var(--card); box-shadow: var(--shadow); }
-  .result-card { padding: clamp(22px, 5vw, 38px); min-height: 315px; display: flex; flex-direction: column; justify-content: center; }
+  .result-card { padding: clamp(22px, 5vw, 38px); min-height: 270px; display: flex; flex-direction: column; justify-content: center; }
   .eyebrow { margin: 0 0 8px; color: var(--pink-dark); font-size: 13px; font-weight: 700; letter-spacing: .08em; }
   .speech { margin: 0 0 15px; padding: 14px 16px; background: #fff8fc; border-radius: 16px; overflow-wrap: anywhere; }
   .speech-text { margin: 0; color: var(--brown); font-size: clamp(24px, 4.5vw, 38px); font-weight: 800; line-height: 1.35; white-space: pre-wrap; }
@@ -88,8 +115,9 @@
   .posture-value { margin: 1px 0 0; color: var(--pink-dark); font-size: clamp(24px, 5vw, 34px); font-weight: 800; line-height: 1.2; }
   .posture-angle { min-width: 7em; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
   @keyframes flash { 0% { transform: scale(1); } 35% { transform: scale(1.018); box-shadow: 0 0 0 8px rgba(239,118,151,.12), var(--shadow); } 100% { transform: scale(1); } }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, .65fr); gap: 18px; }
   .card { padding: clamp(19px, 4vw, 28px); }
+  .name-card ~ .card { margin-top: 18px; }
+  .card > summary { cursor: pointer; font-size: 20px; font-weight: 700; }
   .card h2 { margin: 0 0 5px; font-size: 20px; }
   .card-intro { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
   .field-label { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 7px; font-weight: 700; }
@@ -116,8 +144,17 @@
   .select-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 20px; font-weight: 700; }
   .select-row select { min-width: 0; border: 2px solid var(--line); border-radius: 12px; padding: 8px 10px; color: var(--brown); background: #fffdfb; }
   .hint { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
-  .links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 19px; }
-  .links a { color: var(--pink-dark); }   /* ほかの画面へのリンクは、設定・書き込み・IMU 収録の画面と同じ見た目 */
+  div.links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 19px; }
+  div.links a { color: var(--pink-dark); }
+  nav.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 19px 0 0; }
+  nav.links a {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 36px; min-width: 0; padding: 6px 14px; border-radius: 999px;
+    background: var(--pink-pale); color: var(--pink-dark); color: color-mix(in srgb, var(--pink-dark) 75%, var(--brown));
+    font-size: 14px; font-weight: 700; text-align: center; text-decoration: none; overflow-wrap: anywhere;
+  }
+  nav.links a:hover { background: var(--line); }
+  nav.links a:focus-visible { outline: 2px solid var(--pink-dark); outline-offset: 2px; }
   .footer { margin-top: 20px; color: var(--muted); font-size: 12px; text-align: center; }
   @media (max-width: 700px) {
     .page { width: min(100% - 20px, 560px); padding-top: 18px; }
@@ -135,12 +172,10 @@
       box-shadow: var(--shadow);
     }
     .bunny-wrap {
-      min-height: 142px;
-      padding: 8px;
+      padding: 4px;
       border-radius: 19px;
       box-shadow: none;
     }
-    .bunny { width: min(100%, 108px); max-height: 126px; }
     .result-card {
       min-height: 142px;
       padding: 12px 10px;
@@ -162,13 +197,11 @@
     .name-card .preview { margin: 10px 0 12px; padding: 10px 12px; }
     .name-card .preview strong { font-size: 16px; }
     .volume-row input { height: 44px; }
-    .grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 340px) {
     .page { width: min(100% - 16px, 560px); }
     .hero { grid-template-columns: 82px minmax(0, 1fr); }
-    .bunny-wrap, .result-card { min-height: 146px; }
-    .bunny { max-height: 130px; }
+    .result-card { min-height: 146px; }
     .result-card { padding-left: 8px; padding-right: 8px; }
     .speech-text { font-size: clamp(18px, 5.5vw, 26px); }
     .result-detail { font-size: 11px; }
@@ -181,7 +214,7 @@
 <main class="page">
   <header class="topbar">
     <div class="brand">
-      <img class="brand-mark" src="blue-plush-bear.png" alt="青い編みぐるみのくま">
+      <img class="brand-mark" src="icon-192.png" alt="nonkiai のアイコン">
       <div><h1>のんきちゃん</h1><p>なまえをつけて、いっしょに遊ぼう<span id="pageVersion" class="fw-version" data-prefix=" · "></span><span id="fwVersion" class="fw-version"></span></p></div>
     </div>
     <div class="connect-box">
@@ -252,7 +285,7 @@
   </section>
 
   <section class="hero" aria-live="polite">
-    <div class="bunny-wrap"><img class="bunny" src="blue-plush-bear.png" alt="青い編みぐるみのくま"></div>
+    <div class="bunny-wrap"><img class="bunny" src="nonki-face.svg" alt="音の波に囲まれた笑顔の画面"></div>
     <div id="resultCard" class="result-card">
       <p class="eyebrow">さいきんの動き</p>
       <div class="speech">
@@ -276,61 +309,72 @@
     <div id="postureAngle" class="posture-angle">角度 --°</div>
   </section>
 
-  <section class="grid">
-    <div class="card name-card">
-      <h2>おなまえ</h2>
-      <p class="card-intro">保存すると、本体の自己紹介と起動のあいさつに使われます。</p>
-      <label class="field-label" for="nameInput"><span>呼びたい名前</span><span id="nameCounter" class="counter">0 / 10文字</span></label>
-      <input id="nameInput" class="name-input" type="text" inputmode="text" autocomplete="off" value="のんきちゃん" aria-describedby="nameHelp">
-      <p id="nameHelp" class="hint">1〜10文字。前後の空白は整えます。</p>
-      <div class="preview"><small>自己紹介の一例（1回タップで10種類からランダム）</small><strong id="previewText">私はのんきちゃん。遊んでね</strong></div>
-      <p class="hint">2回タップでは「ねえ、知ってる。」から始まる豆知識をお話しするよ。</p>
-      <div class="actions">
-        <button id="saveNameButton" class="btn primary" type="button" disabled>保存する</button>
-        <button id="listenButton" class="btn soft" type="button" disabled>声をきく</button>
-        <span id="saveState" class="save-state">本体につなぐと保存できます。</span>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>音量</h2>
-      <p class="card-intro">本体の声の大きさです。動かすとすぐ反映されます。</p>
-      <div class="volume-row">
-        <label for="volumeInput">声</label>
-        <input id="volumeInput" type="range" min="0" max="255" value="96" disabled>
-        <span id="volumeValue" class="volume-value">96</span>
-      </div>
-      <p id="volumeState" class="hint">本体につなぐと音量を読み込みます。</p>
-      <label class="toggle-row"><input id="limiterInput" type="checkbox" disabled><span>リミッタ</span></label>
-      <p class="hint">音量を上げたときの割れをおさえます。割れない音量では音は変わりません。入れている間、音量を上げる変更は次の発話から効きます（下げるのはすぐ）。</p>
-      <label class="toggle-row"><input id="eqInput" type="checkbox" disabled><span>5 kHz の EQ</span></label>
-      <div class="volume-row">
-        <label for="eqCutInput">削る量</label>
-        <input id="eqCutInput" type="range" min="0" max="10" step="1" value="5" disabled>
-        <span id="eqCutValue" class="volume-value">-5 dB</span>
-      </div>
-      <p class="hint">声の 5 kHz あたりを削って、キンキンする音をやわらげます。こもる感じも出るので、聞き比べて決めてください。</p>
-      <p id="dspState" class="hint">本体につなぐと設定を読み込みます。変更は次の発話から変わります。</p>
-      <div class="volume-row">
-        <label for="rateInput">話す速さ</label>
-        <input id="rateInput" type="range" min="70" max="150" step="5" value="100" aria-describedby="rateHint" disabled>
-        <span id="rateValue" class="volume-value rate-value">1.00 倍</span>
-      </div>
-      <p id="rateHint" class="hint">ゆっくり ↔ はやい（0.70〜1.50 倍。1.00 倍が今までの速さ）。声の高さは変わりません。次の発話から変わります。起動時に用意する相づちは再起動後に新しい速さになります。</p>
-      <p id="rateState" class="hint">本体につなぐと設定を読み込みます。</p>
-      <label class="toggle-row"><input id="swapNodTiltInput" type="checkbox" checked disabled><span>うなずきと首かしげを交換</span></label>
-      <p id="swapNodTiltState" class="hint">本体につなぐと設定を読み込みます。</p>
-      <label class="select-row" for="listenModeInput"><span>お話の聞きとりモード</span>
-        <select id="listenModeInput" disabled><option value="0" selected>ぬいぐるみ</option><option value="1">おもちゃ</option></select></label>
-      <p id="listenModeState" class="hint">本体につなぐと設定を読み込みます。</p>
-      <label class="toggle-row"><input id="servoInput" type="checkbox" disabled><span>サーボで動く</span></label>
-      <p id="servoHint" class="hint">話す・歌うときに、AtomS3R は Grove につないだサーボ（SG90）が、StackChan は首が動きます。AtomS3R のサーボは、電源を入れたときに初期の位置へ動き、話している間だけゆっくり左右に動きます。話し終えたらその場で止まり、何もしていないときは顔の瞬きに合わせて少しだけ動きます。AtomS3R では外付けのIRと同じ端子を使うので、どちらか一方だけ使えます（StackChan も、外付けのIRを選んでいる間は有効にできません）。使わないとき、AtomS3R は Grove の端子へサーボの信号（PWM）を出しません（外付けのIRを選んでいれば、その端子はIRが使います）。</p>
-      <p id="servoState" class="hint" role="status">本体につなぐと設定を読み込みます。</p>
-      <div class="links">
-        <a href="settings.html">設定（モード・発話）へ →</a>
-      </div>
+  <section class="card name-card">
+    <h2>おなまえ</h2>
+    <p class="card-intro">保存すると、本体の自己紹介と起動のあいさつに使われます。</p>
+    <label class="field-label" for="nameInput"><span>呼びたい名前</span><span id="nameCounter" class="counter">0 / 10文字</span></label>
+    <input id="nameInput" class="name-input" type="text" inputmode="text" autocomplete="off" value="のんきちゃん" aria-describedby="nameHelp">
+    <p id="nameHelp" class="hint">1〜10文字。前後の空白は整えます。</p>
+    <div class="preview"><small>自己紹介の一例（1回タップで10種類からランダム）</small><strong id="previewText">私はのんきちゃん。遊んでね</strong></div>
+    <p class="hint">2回タップでは「ねえ、知ってる。」から始まる豆知識をお話しするよ。</p>
+    <div class="actions">
+      <button id="saveNameButton" class="btn primary" type="button" disabled>保存する</button>
+      <button id="listenButton" class="btn soft" type="button" disabled>声をきく</button>
+      <span id="saveState" class="save-state">本体につなぐと保存できます。</span>
     </div>
   </section>
+
+  <section class="card">
+    <h2>声の大きさと話す速さ</h2>
+    <p class="card-intro">本体の声の大きさです。動かすとすぐ反映されます。</p>
+    <div class="volume-row">
+      <label for="volumeInput">声</label>
+      <input id="volumeInput" type="range" min="0" max="255" value="96" disabled>
+      <span id="volumeValue" class="volume-value">96</span>
+    </div>
+    <p id="volumeState" class="hint">本体につなぐと音量を読み込みます。</p>
+    <div class="volume-row">
+      <label for="rateInput">話す速さ</label>
+      <input id="rateInput" type="range" min="70" max="150" step="5" value="100" aria-describedby="rateHint" disabled>
+      <span id="rateValue" class="volume-value rate-value">1.00 倍</span>
+    </div>
+    <p id="rateHint" class="hint">ゆっくり ↔ はやい（0.70〜1.50 倍。1.00 倍が今までの速さ）。声の高さは変わりません。次の発話から変わります。起動時に用意する相づちは再起動後に新しい速さになります。</p>
+    <p id="rateState" class="hint">本体につなぐと設定を読み込みます。</p>
+  </section>
+
+  <section class="card">
+    <h2>好きな文を話す</h2>
+    <label for="sayInput">話す文</label>
+    <input id="sayInput" class="name-input" type="text" aria-describedby="sayCount">
+    <p id="sayCount" class="hint" role="status">残り126バイト</p>
+    <button id="sayButton" class="btn primary" type="button" disabled>話す</button>
+    <p id="sayState" class="hint" role="status"></p>
+  </section>
+
+  <details class="card">
+    <summary>ほかの設定</summary>
+    <label class="toggle-row"><input id="limiterInput" type="checkbox" disabled><span>リミッタ</span></label>
+    <p class="hint">音量を上げたときの割れをおさえます。割れない音量では音は変わりません。入れている間、音量を上げる変更は次の発話から効きます（下げるのはすぐ）。</p>
+    <label class="toggle-row"><input id="eqInput" type="checkbox" disabled><span>5 kHz の EQ</span></label>
+    <div class="volume-row">
+      <label for="eqCutInput">削る量</label>
+      <input id="eqCutInput" type="range" min="0" max="10" step="1" value="5" disabled>
+      <span id="eqCutValue" class="volume-value">-5 dB</span>
+    </div>
+    <p class="hint">声の 5 kHz あたりを削って、キンキンする音をやわらげます。こもる感じも出るので、聞き比べて決めてください。</p>
+    <p id="dspState" class="hint">本体につなぐと設定を読み込みます。変更は次の発話から変わります。</p>
+    <label class="toggle-row"><input id="swapNodTiltInput" type="checkbox" checked disabled><span>うなずきと首かしげを交換</span></label>
+    <p id="swapNodTiltState" class="hint">本体につなぐと設定を読み込みます。</p>
+    <label class="select-row" for="listenModeInput"><span>お話の聞きとりモード</span>
+      <select id="listenModeInput" disabled><option value="0" selected>ぬいぐるみ</option><option value="1">おもちゃ</option></select></label>
+    <p id="listenModeState" class="hint">本体につなぐと設定を読み込みます。</p>
+    <label class="toggle-row"><input id="servoInput" type="checkbox" disabled><span>サーボで動く</span></label>
+    <p id="servoHint" class="hint">話す・歌うときに、AtomS3R は Grove につないだサーボ（SG90）が、StackChan は首が動きます。AtomS3R のサーボは、電源を入れたときに初期の位置へ動き、話している間だけゆっくり左右に動きます。話し終えたらその場で止まり、何もしていないときは顔の瞬きに合わせて少しだけ動きます。AtomS3R では外付けのIRと同じ端子を使うので、どちらか一方だけ使えます（StackChan も、外付けのIRを選んでいる間は有効にできません）。使わないとき、AtomS3R は Grove の端子へサーボの信号（PWM）を出しません（外付けのIRを選んでいれば、その端子はIRが使います）。</p>
+    <p id="servoState" class="hint" role="status">本体につなぐと設定を読み込みます。</p>
+    <div class="links">
+      <a href="settings.html">設定（モード・発話）へ →</a>
+    </div>
+  </details>
 
   <section id="irTestSection" class="card" hidden>
     <h2>IRテスト送信</h2>
@@ -355,14 +399,6 @@
     <p id="irTestState" class="hint" role="status">本体につなぐとテスト送信できます。</p>
   </section>
 
-  <section class="card">
-    <h2>好きな文を話す</h2>
-    <label for="sayInput">話す文</label>
-    <input id="sayInput" class="name-input" type="text" aria-describedby="sayCount">
-    <p id="sayCount" class="hint" role="status">残り126バイト</p>
-    <button id="sayButton" class="btn primary" type="button" disabled>話す</button>
-    <p id="sayState" class="hint" role="status"></p>
-  </section>
   <section id="toyReplySection" class="card" hidden>
     <h2>おもちゃへの返事</h2>
     <p class="hint">標準の文は毎回おまかせで選びます。空欄にすると、返事を話さずにIRを送ります。各63バイトまで。</p>
@@ -890,7 +926,7 @@
     const becameReady = connected && ready && !pageReady;
     const state = $('connectionState');
     state.textContent = message || (connected ? '接続済み' : 'つないでね');
-    state.className = `connection-state${connected ? ' ok' : ''}`;
+    state.className = `connection-state${connected ? (ready ? ' ok' : ' busy') : ''}`;
     renderFwVersion(connected);
     $('connectButton').disabled = connected;
     $('disconnectButton').disabled = !connected;
@@ -1747,6 +1783,7 @@
       if (!isCurrentConnection(epoch)) return;
       savedName = deviceName || 'のんきちゃん';
       setConnection(true, timeOk ? '接続済み・準備完了' : '接続済み・時刻同期失敗', true);
+      if (!timeOk) $('connectionState').className = 'connection-state error';
       $('saveState').textContent = `保存済み: ${savedName}`;
       $('saveState').className = 'save-state ok';
     } catch (error) {

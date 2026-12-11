@@ -1,6 +1,11 @@
 <!doctype html>
 <html lang="ja">
-<head><meta charset="utf-8"><script src="i18n.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">
+<head>
+<meta charset="utf-8"><script src="i18n.js"></script>
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>のんきちゃんの設定（モード・発話）</title><style>
   :root {
     color-scheme: light;
@@ -34,13 +39,40 @@
   .page { width: min(100% - 28px, 980px); margin: 0 auto; padding: 28px 0 42px; }
   .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
   .brand { display: flex; align-items: center; gap: 12px; }
-  .brand-mark { width: 50px; height: 50px; border-radius: 18px; background: var(--pink-pale); padding: 8px; object-fit: contain; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
+  .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 12px; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
   .brand h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
   .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
   .connect-box { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
-  .connection-state { font-size: 13px; color: var(--muted); }
-  .connection-state.ok { color: var(--ok); font-weight: 700; }
-  .connection-state.error { color: var(--error); font-weight: 700; }
+  .error { color:var(--error); }
+  .connection-state {
+    --state-dot: #777;
+    display: inline-flex;
+    align-items: center;
+    gap: .5em;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--state-dot) 14%, white);
+    color: var(--brown);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+  }
+  .connection-state::before {
+    content: "";
+    flex: 0 0 .6em;
+    height: .6em;
+    border-radius: 50%;
+    background: var(--state-dot);
+  }
+  .connection-state.busy { --state-dot: #b87716; }
+  .connection-state.ok { --state-dot: var(--ok); }
+  .connection-state.error { --state-dot: var(--error); }
+  .connect-box .connection-state { margin: 0; }
   .btn { border: 0; border-radius: 999px; padding: 10px 18px; color: var(--brown); background: #f8e9e2; box-shadow: 0 5px 12px rgba(140,83,96,.10); transition: transform .15s, box-shadow .15s; }
   .btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 16px rgba(140,83,96,.15); }
   .btn.primary { background: var(--pink); color: #fff; font-weight: 700; }
@@ -49,20 +81,29 @@
 
 .card { border:1px solid var(--line); border-radius:27px; background:var(--card); box-shadow:var(--shadow); padding:24px; margin:18px 0; }
 h2 { margin:0 0 10px; font-size:20px; } h3 { font-size:17px; }
-a { color:var(--pink-dark); } nav.links { display:flex; gap:16px; flex-wrap:wrap; margin:0 0 16px; }
+a { color:var(--pink-dark); }
+nav.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0 0 16px; }
+nav.links a {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 36px; min-width: 0; padding: 6px 14px; border-radius: 999px;
+  background: var(--pink-pale); color: var(--pink-dark); color: color-mix(in srgb, var(--pink-dark) 75%, var(--brown));
+  font-size: 14px; font-weight: 700; text-align: center; text-decoration: none; overflow-wrap: anywhere;
+}
+nav.links a:hover { background: var(--line); }
+nav.links a:focus-visible { outline: 2px solid var(--pink-dark); outline-offset: 2px; }
 input, select { border:1px solid var(--line); border-radius:12px; padding:9px; background:white; color:var(--brown); }
 input[type=text] { width:100%; min-width:0; } .muted, small { color:var(--muted); }
-.table-wrap { overflow-x:auto; } table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:10px 5px; border-bottom:1px solid var(--line); } th { font-size:13px; } td:first-child { width:28%; } td:nth-child(2) { min-width:180px; } small { display:block; } .error { color:var(--error); }
+.table-wrap { overflow-x:auto; } table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:10px 5px; border-bottom:1px solid var(--line); } th { font-size:13px; } td:first-child { width:28%; } td:nth-child(2) { min-width:180px; } small { display:block; }
 input[type=range] { flex:1; min-width:0; padding:0; border:0; background:transparent; accent-color:var(--pink); } .servo-angle { display:flex; align-items:center; gap:14px; } .servo-angle output { min-width:3.5em; text-align:right; font-weight:700; } input[type=checkbox] { flex:none; width:18px; height:18px; padding:0; border:0; accent-color:var(--pink); } .check { display:flex; align-items:center; gap:10px; }
 textarea { display:block; width:100%; border:1px solid var(--line); border-radius:12px; padding:9px; background:white; color:var(--brown); font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; resize:vertical; } .song-list { list-style:none; margin:6px 0; padding:0; } .song-list li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 12px; padding:7px 0; border-bottom:1px solid var(--line); } .song-list .actions { display:flex; gap:8px; flex:none; } .song-list li.off .name { color:var(--muted); }
-@media(max-width:640px) { .topbar { align-items:flex-start; flex-direction:column; } .card { padding:16px; } }
+@media(max-width:640px) { .topbar { align-items:flex-start; flex-direction:column; } .connect-box { width:100%; justify-content:flex-start; } .card { padding:16px; } }
   .page-version:has(#pageVersion:empty) { display: none; }   /* 画面の版（DLS-298、コミット）。読めなければ場所を取らない */
 </style><script src="page-version.js" defer></script></head>
 <body><main class="page">
-<header class="topbar"><div class="brand"><div><h1>モード・発話の設定</h1><p class="page-version"><span id="pageVersion"></span></p></div></div><div class="connect-box">
+<header class="topbar"><div class="brand"><img class="brand-mark" src="icon-192.png" alt="nonkiai のアイコン"><div><h1>モード・発話の設定</h1><p class="page-version"><span id="pageVersion"></span></p></div></div><div class="connect-box">
+<p id="connectionState" class="connection-state" role="status" aria-live="polite">未接続</p>
 <button class="btn primary" id="connectButton">つなぐ</button><button class="btn" id="disconnectButton" disabled>切断</button></div></header>
 <nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="model-flasher.html">ファームを書き込む</a><a href="record.html">IMU 収録</a></nav>
-<p id="connectionState" role="status" aria-live="polite">未接続</p>
 <section class="card"><h2>認識モード</h2><label for="listenModeInput">モード</label>
 <select id="listenModeInput" disabled><option value="">確認中</option><option value="1">おもちゃ</option><option value="0">ぬいぐるみ</option></select>
 <p id="listenModeState" class="muted">本体に接続してください。</p></section>
@@ -386,7 +427,7 @@ function resetState() {
   songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; clearTimeout(songListTimer); songListTimer=null; songListStale=false; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
   $('motionRows').replaceChildren(); $('toyRows').replaceChildren(); $('listenModeInput').value='';
   $('listenModeState').textContent='本体に接続してください。'; $('configState').textContent='本体に接続してください。';
-  $('sayInput').value=''; $('sayState').textContent=''; $('storyState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); $('connectionState').textContent='未接続'; updateInputs();
+  $('sayInput').value=''; $('sayState').textContent=''; $('storyState').textContent=''; $('servoAngleInput').value=String(SERVO_REST); setConnectionState('未接続'); updateInputs();
 }
 function setSongPrompt() { $('songPrompt').value=voiceLang===LANG_EN ? SONG_PROMPT_EN : SONG_PROMPT_JA; $('songPromptState').textContent=''; }
 function disconnect() { const old=device; resetState(); if(old?.gatt?.connected) old.gatt.disconnect(); }
@@ -476,10 +517,15 @@ function renderSongs() {   // 一覧の行: 曲名（種類・大きさ）と、
     actions.append(play,change); row.append(name,actions); $('songRows').append(row); songButtons.push({item,play,change});
   }
 }
+function setConnectionState(message, state = '') {
+  const badge = $('connectionState');
+  badge.textContent = message;
+  badge.className = state ? `connection-state ${state}` : 'connection-state';
+}
 async function connect() {
   if(connecting || connected()) return;
-  if(!navigator.bluetooth || !window.isSecureContext) { $('connectionState').textContent='Web Bluetooth 対応ブラウザで HTTPS または localhost から開いてください。'; return; }
-  disconnect(); const epoch=connectionEpoch; connecting=true; updateInputs(); $('connectionState').textContent='接続中…';
+  if(!navigator.bluetooth || !window.isSecureContext) { setConnectionState('Web Bluetooth 対応ブラウザで HTTPS または localhost から開いてください。', 'error'); return; }
+  disconnect(); const epoch=connectionEpoch; connecting=true; updateInputs(); setConnectionState('接続中…', 'busy');
   let selectedDevice;
   try {
     selectedDevice=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE_UUID]}]});
@@ -498,10 +544,10 @@ async function connect() {
     status.addEventListener('characteristicvaluechanged',event=>{if(current(epoch) && status===activeStatus) onStatus(event);});
     await status.startNotifications(); if(!current(epoch)) return;
     await writeCtrl(new Uint8Array([CTRL_VOICE_CFG_LOAD]),epoch); if(!current(epoch)) return;
-    connecting=false; $('connectionState').textContent='接続済み';
+    connecting=false; setConnectionState('接続済み', 'ok');
     if(!totalItems) $('configState').textContent='設定を読み込み中…'; updateInputs();
     await requestSongList(epoch);
-  } catch(error) { if(epoch===connectionEpoch) { disconnect(); $('connectionState').textContent=`接続できませんでした: ${error.message}`; } }
+  } catch(error) { if(epoch===connectionEpoch) { disconnect(); setConnectionState(`接続できませんでした: ${error.message}`, 'error'); } }
 }
 async function saveConfigs() {
   if(!connected() || connecting || saving || !loaded() || ![...configs.values()].every(c=>valid(c.input.value,63))) return;

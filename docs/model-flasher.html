@@ -2,6 +2,9 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8"><script src="i18n.js"></script>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" href="icon-32.png" type="image/png">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>声のモデルと辞書を書き込む</title>
   <link rel="stylesheet" href="model-flasher.css">
@@ -14,8 +17,8 @@
 </head>
 <body>
 <main class="container">
-<header class="topbar"><div><h1>アプリ・声のモデル・辞書を書き込む</h1>
-<p class="page-version"><span id="pageVersion"></span></p></div></header>
+<header class="topbar"><div class="brand"><img class="brand-mark" src="icon-192.png" alt="nonkiai のアイコン"><div><h1>アプリ・声のモデル・辞書を書き込む</h1>
+<p class="page-version"><span id="pageVersion"></span></p></div></div></header>
 <nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="settings.html">設定（モード・発話）</a><a href="record.html">IMU 収録</a></nav>
 <p>PC の Chrome / Edge で、端末につなぐ経路を選んでください。</p>
 <div class="modes" role="tablist" aria-label="書き込みの経路">
@@ -29,7 +32,7 @@
 <p id="staticNote" class="note" hidden>この画面は公開サイト（GitHub Pages）の静的なファイルで動いています。声の一覧に出るのは、リポジトリに同梱の幅 256 の pf の声（female2pf・man6qx）だけで、model-builder の声は使えません（手元で <code>python3 tools/model_flasher_server.py</code> を実行して http://localhost:8095/ を開くと使えます）。「中継サーバ」と書いてあるボタンや文は、このサイトに置いてある同梱のファイル（アプリ・共通辞書・全体の一式）のことです。</p>
 <fieldset id="wzStep1"><legend>1. 端末に USB で接続</legend>
 <button id="btnConnect">端末に USB で接続</button><button id="btnDisconnect" disabled>切断</button>
-<p id="connection">未接続</p><p id="wzBoard">機種：未接続</p>
+<p id="connection" class="connection-state">未接続</p><p id="wzBoard">機種：未接続</p>
 <details><summary>端末の中身（くわしく）</summary><pre id="deviceInfo">未取得</pre></details></fieldset>
 <fieldset id="wzStep2"><legend>2. 言語を選ぶ</legend>
 <p class="note">端末が話す言語です。声と辞書で決まります（アプリは日本語・英語で同じです）。起動語と命令の語は、英語でも日本語のままです。</p>
@@ -116,7 +119,7 @@
     <button id="ble-btnDisconnect" type="button" disabled>切断</button>
     <button id="ble-btnReadInfo" type="button" disabled>端末の情報を読み直す</button>
   </div>
-  <p id="ble-connection" role="status">未接続</p>
+  <p id="ble-connection" class="connection-state" role="status">未接続</p>
   <dl>
     <dt>端末の名前</dt><dd id="ble-deviceName">―</dd>
     <dt>モデル領域の大きさ</dt><dd id="ble-partitionSize">―</dd>

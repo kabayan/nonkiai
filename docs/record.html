@@ -2,12 +2,15 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><script src="i18n.js"></script>
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>nonkiact2 IMU 収録</title>
 <style>
   /* 色・字・幅・リンクは、のんきちゃんの画面（index.html）・設定の画面（settings.html）と同じ（クリームの地にピンク）。 */
   :root { color-scheme: light; --fg:#4c3540; --bg:#fffaf3; --line:#f0d6da;
-          --accent:#ef7697; --accent-dark:#c45174; --ok:#4e9272; --ng:#bd5360; --muted:#8a707a;
+          --accent:#ef7697; --accent-dark:#c45174; --accent-pale:#ffe5eb; --ok:#4e9272; --ng:#bd5360; --muted:#8a707a;
           --card:rgba(255,255,255,.88); --shadow:0 16px 36px rgba(176, 92, 116, .13); }
   * { box-sizing: border-box; }
   html { min-height:100vh; background:
@@ -16,8 +19,18 @@
       var(--bg); }
   body { width:min(100% - 28px, 980px); margin:0 auto; padding:28px 0 42px; font:15px/1.6 ui-rounded, "Hiragino Maru Gothic ProN", "Yu Gothic", system-ui, sans-serif; color:var(--fg); }
   h1 { font-size:clamp(22px, 5vw, 32px); letter-spacing:.04em; line-height:1.2; margin:0 0 6px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 12px; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
   a { color:var(--accent-dark); }
-  nav.links { display:flex; gap:16px; flex-wrap:wrap; margin:0 0 16px; }
+  nav.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0 0 16px; }
+  nav.links a {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 36px; min-width: 0; padding: 6px 14px; border-radius: 999px;
+    background: var(--accent-pale); color: var(--accent-dark); color: color-mix(in srgb, var(--accent-dark) 75%, var(--fg));
+    font-size: 14px; font-weight: 700; text-align: center; text-decoration: none; overflow-wrap: anywhere;
+  }
+  nav.links a:hover { background: var(--line); }
+  nav.links a:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
   h2 { font-size:14px; margin:20px 0 8px; padding-bottom:4px; border-bottom:1px solid var(--line); }
   .sub { color:var(--muted); margin:0 0 16px; font-size:13px; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
@@ -40,6 +53,34 @@
   #log { height:150px; overflow-y:auto; border:1px solid var(--line); border-radius:8px;
          padding:8px; font:12px/1.5 ui-monospace, monospace; white-space:pre-wrap; }
   .ok { color:var(--ok); } .ng { color:var(--ng); }
+  .connection-state {
+    --state-dot: #777;
+    display: inline-flex;
+    align-items: center;
+    gap: .5em;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--state-dot) 14%, white);
+    color: var(--fg);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+  }
+  .connection-state::before {
+    content: "";
+    flex: 0 0 .6em;
+    height: .6em;
+    border-radius: 50%;
+    background: var(--state-dot);
+  }
+  .connection-state.busy { --state-dot: #b87716; }
+  .connection-state.ok { --state-dot: var(--ok); }
+  .connection-state.error { --state-dot: var(--ng); }
   #cue { font-size:28px; font-weight:700; text-align:center; padding:20px; white-space:pre-line;
          border:2px dashed var(--line); border-radius:12px; margin:8px 0; min-height:88px;
          display:flex; align-items:center; justify-content:center; }
@@ -48,7 +89,7 @@
   .note { color:var(--muted); font-size:12px; }
   .scroll { overflow-x:auto; }
   /* Tabs */
-  .tabs { display:flex; gap:4px; border-bottom:2px solid var(--line); margin:16px 0 12px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:2px solid var(--line); margin:16px 0 12px; }
   .tab-btn { border:none; border-bottom:2px solid transparent; border-radius:0; margin-bottom:-2px; box-shadow:none;
              padding:8px 16px; font-weight:600; background:transparent; cursor:pointer; color:var(--muted); }
   .tab-btn:hover { color:var(--fg); }
@@ -70,7 +111,7 @@
 </head>
 <body>
 
-<h1>nonkiact2 IMU 収録 <span id="appVer" style="font-size:12px; font-weight:normal; color:var(--muted); margin-left:8px; padding:2px 6px; border:1px solid var(--line); border-radius:4px;">v1.4.0 (DLS-018: アクション発声設定)</span></h1>
+<div class="brand"><img class="brand-mark" src="icon-192.png" alt="nonkiai のアイコン"><h1>nonkiact2 IMU 収録 <span id="appVer" style="font-size:12px; font-weight:normal; color:var(--muted); margin-left:8px; padding:2px 6px; border:1px solid var(--line); border-radius:4px;">v1.4.0 (DLS-018: アクション発声設定)</span></h1></div>
 <nav class="links" aria-label="ほかの画面"><a href="index.html">のんきちゃんの画面へ戻る</a><a href="model-flasher.html">ファームを書き込む</a><a href="settings.html">設定（モード・発話）</a></nav>
 <p class="sub">
   AtomS3R の生 IMU 値を記録する。判定はここでは行わない — 収録データから後で設計する。
@@ -81,7 +122,7 @@
 <div class="row">
   <button id="btnConnect" class="primary">接続</button>
   <button id="btnDisconnect" disabled>切断</button>
-  <span id="connState" class="ng">未接続</span>
+  <span id="connState" class="connection-state">未接続</span>
 </div>
 <div class="row">
   <label>ODR
@@ -577,7 +618,7 @@
 
   function setConnected(on) {
     $('connState').textContent = on ? '接続中' : '未接続';
-    $('connState').className = on ? 'ok' : 'ng';
+    $('connState').className = on ? 'connection-state ok' : 'connection-state';
     $('btnConnect').disabled = on;
     $('btnDisconnect').disabled = !on;
     $('btnApplyOdr').disabled = !on;

@@ -25,10 +25,20 @@ body {
 }
 .container { width: min(100% - 28px, 980px); margin: 0 auto; padding: 28px 0 42px; }
 .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand-mark { flex: none; width: 50px; height: 50px; border-radius: 12px; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
 h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
 h2 { font-size: 17px; margin: .8rem 0 .3rem; }
 a { color: var(--pink-dark); }
-nav.links { display: flex; gap: 16px; flex-wrap: wrap; margin: 0 0 16px; }
+nav.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0 0 16px; }
+nav.links a {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 36px; min-width: 0; padding: 6px 14px; border-radius: 999px;
+  background: var(--pink-pale); color: var(--pink-dark); color: color-mix(in srgb, var(--pink-dark) 75%, var(--brown));
+  font-size: 14px; font-weight: 700; text-align: center; text-decoration: none; overflow-wrap: anywhere;
+}
+nav.links a:hover { background: var(--line); }
+nav.links a:focus-visible { outline: 2px solid var(--pink-dark); outline-offset: 2px; }
 fieldset { margin: 18px 0; padding: 20px 24px 24px; border: 1px solid var(--line); border-radius: 27px; background: var(--card); box-shadow: var(--shadow); min-width: 0; }
 fieldset fieldset, details fieldset { box-shadow: none; border-radius: 18px; padding: 14px 16px 16px; background: white; }
 legend { font-weight: 700; font-size: 17px; padding: 0 .5rem; }
@@ -42,9 +52,39 @@ button:disabled { opacity: .52; cursor: not-allowed; }
 .modes button { margin: 0; background: white; border: 1px solid var(--line); box-shadow: none; }
 .modes button[aria-selected="true"] { background: var(--pink); color: white; border-color: var(--pink); font-weight: 700; }
 .row { margin: .4rem 0; }
+  .ok { color: var(--ok); }
+  .connection-state {
+    --state-dot: #777;
+    display: inline-flex;
+    align-items: center;
+    gap: .5em;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--state-dot) 14%, white);
+    color: var(--brown);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+  }
+  .connection-state::before {
+    content: "";
+    flex: 0 0 .6em;
+    height: .6em;
+    border-radius: 50%;
+    background: var(--state-dot);
+  }
+  .connection-state.busy { --state-dot: #b87716; }
+  .connection-state.ok { --state-dot: var(--ok); }
+  .connection-state.error { --state-dot: var(--error); }
+/* Keep the paragraph badges on their own lines beside the existing fields. */
+p.connection-state { display: flex; width: fit-content; }
 .note { color: var(--muted); font-size: 13px; }
 .warn, .ng { color: var(--error); }
-.ok { color: var(--ok); }
 pre, #log, #ble-log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff6f1; border: 1px solid var(--line); border-radius: 12px; padding: .6rem .8rem; font-size: 13px; }
 #log, #ble-log { min-height: 10rem; max-height: 30rem; overflow: auto; margin-top: .4rem; }
 #wakeDevice, #wakeState, #wakeListState, #wzBoard { white-space: pre-wrap; overflow-wrap: anywhere; }   /* 起動語の欄は、今の起動語・選んだ重みの情報・書けない理由を行ごとに分けて出す */

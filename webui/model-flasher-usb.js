@@ -116,6 +116,11 @@ async function release() {
   ++generation; const old = transport; loader = null; transport = null; device = null; checked = false; wz.board = null; $('wzBoard').textContent = '機種：未接続';
   try { await old?.disconnect(); } finally { update(); }
 }
+function setConnectionState(message, state = '') {
+  const badge = $('connection');
+  badge.textContent = message;
+  badge.className = state ? `connection-state ${state}` : 'connection-state';
+}
 async function connect() {
   if (!supported || moduleError || busy) return;
   busy = true; update(); let timer;
@@ -130,9 +135,11 @@ async function connect() {
     transport = new Transport(port,true); update();
     loader = new ESPLoader({transport,baudrate:921600,romBaudrate:115200,
       terminal:{clean(){},write:log,writeLine:log}});
-    $('connection').textContent = 'USB Serial/JTAG をリセットして接続しています';
+    setConnectionState('USB Serial/JTAG をリセットして接続しています', 'busy');
     // esptool-js 自身のリセットと再試行を打ち切らず、切断で中止できる。
-    timer = setTimeout(() => { $('connection').textContent = '接続を再試行中です。中止する場合は「切断」'; },20000);
+    timer = setTimeout(() => {
+      if (token === generation) setConnectionState('接続を再試行中です。中止する場合は「切断」', 'busy');
+    },20000);
     const current = loader;
     await current.main();
     if (token !== generation) return;
@@ -141,7 +148,7 @@ async function connect() {
     if (token !== generation) return;
     if (inspectError) {      // 区画表の無い端末も、5 段の案内（全体を書く）に進めるよう、ここで抜けない
       $('deviceInfo').textContent = '未取得';
-      $('connection').textContent = `端末に nonkiact2 のパーティション表がありません（${inspectError.message}）。「5. 書く」か、詳しい設定の『全体を書く』で idf.py flash と同じ一式を書けます`;
+      setConnectionState(`端末に nonkiact2 のパーティション表がありません（${inspectError.message}）。「5. 書く」か、詳しい設定の『全体を書く』で idf.py flash と同じ一式を書けます`, 'error');
     } else {
     $('deviceInfo').textContent = `アプリの版：${device.version}\nアプリの機種（目印 NKBOARD1）：${boardText(device.board, true)}\nフラッシュの大きさ：${flashText(device.flash)}\n区画表：${S.layoutText(device.partitions)}\n` +
       Object.entries(device.partitions).map(([k,p]) => `${k}：0x${p.address.toString(16)} / ${size(p.size)}`).join('\n') + '\n' +
@@ -155,11 +162,11 @@ async function connect() {
       (device.wake?.format === 'WKH3' && S.readAppWakeVarNc(device.app).count === 1 && !S.readAppWakeVarNc(device.app).invalid
         ? `\n起動語とアプリの intent 数：${S.wakeNcDiffNote(device.wake.nc, S.readAppWakeVarNc(device.app).appIntents)}` : '') + '\n' +
       C.KEYS.map(k => `${k}=${device.flags?.[k] ?? '不明'}`).join('\n');
-    $('connection').textContent = '接続しました（115200 → 921600）' +
-      (S.isStaleLayout(device.layout) ? '。区画表が今の世代ではありません。今の区画表への移し方（移行か「全体を書く」か）は、下の「区画表の移行」の欄に出ます' : '');
+    setConnectionState('接続しました（115200 → 921600）' +
+      (S.isStaleLayout(device.layout) ? '。区画表が今の世代ではありません。今の区画表への移し方（移行か「全体を書く」か）は、下の「区画表の移行」の欄に出ます' : ''), 'ok');
     }
   } catch (error) {
-    $('connection').textContent = '接続できません：'+error.message;
+    setConnectionState('接続できません：'+error.message, 'error');
     await release();
   } finally { clearTimeout(timer); busy = false; update(); }
   // 今の世代でない端末をつないだら、「上書きする」のチェックに合わせて一式を選ぶ（入っていれば、ボタンを押さなくても取得して選ぶ。移行にできない表なら案内を出す）。
@@ -341,7 +348,7 @@ async function write() {
     $('result').textContent = '完了しました。端末をリセットしました。新しい中身での起動を確認してください' +
       (migrating ? '。区画表も新しくなりました（再接続すると「新しい世代」と出ます）' : '') +
       (result.completed.includes('wake') ? '。起動語は、書いた語で呼びかけて聞き取りが始まるか確かめてください' : '');
-    $('phase').textContent = '完了'; await release(); $('connection').textContent = 'リセット後は再接続してください';
+    $('phase').textContent = '完了'; await release(); setConnectionState('リセット後は再接続してください');
   } catch (error) { $('result').textContent = '完了できません：'+error.message; }
   finally { busy = false; update(); }
 }
@@ -444,14 +451,14 @@ async function writeFull() {
     $('phase').textContent = '完了';
   } catch (error) { $('result').textContent = '完了できません：'+error.message; }
   finally {
-    try { await release(); $('connection').textContent = 'リセット後は再接続してください'; }
+    try { await release(); setConnectionState('リセット後は再接続してください'); }
     finally { busy = false; update(); }
   }
 }
 $('btnFullFetch').addEventListener('click',fetchFull);
 $('btnFullWrite').addEventListener('click',writeFull);
 $('btnConnect').addEventListener('click',connect);
-$('btnDisconnect').addEventListener('click',async () => { try { await release(); } catch (e) { log(e.message); } $('connection').textContent = '切断しました'; });
+$('btnDisconnect').addEventListener('click',async () => { try { await release(); } catch (e) { log(e.message); } setConnectionState('切断しました'); });
 $('btnCheck').addEventListener('click',check); $('btnWrite').addEventListener('click',write);
 for (const kind of USE_KINDS) $('use'+kind).addEventListener('change',invalidate);
 for (const kind of FILE_KINDS) {

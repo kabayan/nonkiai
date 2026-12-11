@@ -3,7 +3,8 @@
 // 画面に日本語の文を足したら、ここに英語を足す（tools/i18n_extract.py --missing が表に無い断片を出す）。
 window.NK_I18N_EN = { exact: {
   "のんきちゃんの設定": "Nonki settings",
-  "青い編みぐるみのくま": "Blue knitted bear",
+  "nonkiai のアイコン": "nonkiai icon",
+  "音の波に囲まれた笑顔の画面": "Smiling screen surrounded by sound waves",
   "のんきちゃん": "Nonki",
   "なまえをつけて、いっしょに遊ぼう": "Give it a name and let's play together",
   "つないでね": "Please connect",
@@ -89,6 +90,8 @@ window.NK_I18N_EN = { exact: {
   "声をきく": "Listen to the voice",
   "本体につなぐと保存できます。": "Connect to the device to save.",
   "音量": "Volume",
+  "声の大きさと話す速さ": "Voice volume and speech rate",
+  "ほかの設定": "Other settings",
   "本体の声の大きさです。動かすとすぐ反映されます。": "The device's voice volume. Changes apply immediately.",
   "声": "Voice",
   "本体につなぐと音量を読み込みます。": "Connect to the device to load the volume.",

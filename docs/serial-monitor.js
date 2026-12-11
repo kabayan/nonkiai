@@ -72,7 +72,13 @@
     $('listens').replaceChildren(...state.listens.map(e => { const li = document.createElement('li'); li.textContent = `${timeText(e.time)} / ${modes[e.mode]} / ${e.intent_name} / ${e.score === null ? '—' : e.score.toFixed(3)} / ${e.result}`; return li; }));
     $('speeches').replaceChildren(...state.speeches.map(e => { const li = document.createElement('li'); li.textContent = `${timeText(e.time)} / ${e.text}${e.active ? '（発話中）' : ''}`; li.classList.toggle('active', e.active); return li; }));
   }
-  function connected(on, message) { $('connection').textContent = message; $('connect').disabled = on; for (const id of ['disconnect', 'toy', 'plush', 'status', 'sendSay']) $(id).disabled = !on; }
+  function connected(on, message, tone = on ? 'ok' : '') {
+    const badge = $('connection');
+    badge.textContent = message;
+    badge.className = tone ? `connection-state ${tone}` : 'connection-state';
+    $('connect').disabled = on;
+    for (const id of ['disconnect', 'toy', 'plush', 'status', 'sendSay']) $(id).disabled = !on;
+  }
   function send(command) {
     const target = port;
     writeChain = writeChain.catch(() => {}).then(async () => {
@@ -83,7 +89,7 @@
     return writeChain;
   }
   function sendUi(command) { send(command).catch(e => raw(`送信エラー: ${e.message}`)); }
-  async function cleanup(message) {
+  async function cleanup(message, tone) {
     if (closing) return;
     closing = true; clearTimeout(retry);
     const old = port; port = null;
@@ -93,10 +99,10 @@
     if (old) { try { await old.close(); } catch (_) {} }
     reader = null; readTask = null; closing = false;
     state = applyEvent(state, { ev: 'speech', phase: 'done' }, Date.now());
-    state.state = 'idle'; state.reason = '未接続'; render(); connected(false, message);
+    state.state = 'idle'; state.reason = '未接続'; render(); connected(false, message, tone);
   }
   $('connect').onclick = async () => {
-    if (!navigator.serial) { connected(false, 'Web Serial 対応の PC Chrome / Edge を、HTTPS か localhost で開いてください'); return; }
+    if (!navigator.serial) { connected(false, 'Web Serial 対応の PC Chrome / Edge を、HTTPS か localhost で開いてください', 'error'); return; }
     $('connect').disabled = true;
     try {
       const chosen = await navigator.serial.requestPort();
@@ -113,7 +119,7 @@
       readTask.then(() => { if (!closing) void cleanup('切断されました'); }, e => { raw(`受信エラー: ${e.message}`); if (!closing) void cleanup('接続が切れました'); });
       connected(true, '接続中'); sendUi('status');
       retry = setTimeout(() => { if (!statusSeen && port) sendUi('status'); }, 4000);
-    } catch (e) { raw(`接続エラー: ${e.message}`); await cleanup('接続できませんでした'); }
+    } catch (e) { raw(`接続エラー: ${e.message}`); await cleanup('接続できませんでした', 'error'); }
   };
   $('disconnect').onclick = () => void cleanup('切断しました');
   if (navigator.serial) navigator.serial.addEventListener('disconnect', e => { if (e.target === port) void cleanup('USB が切断されました'); });
