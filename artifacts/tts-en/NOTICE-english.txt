@@ -1,6 +1,6 @@
-female2 (EN) の端末の英語の前処理が使う辞書と G2P の出所
+英語の声の端末の英語の前処理が使う辞書と G2P の出所
 
-この ZIP には辞書と G2P のファイルは入っていません（build-flags.json の "englishFront" が SHA-256 で組を示します）。
+各声のフラグファイルの "englishFront" が、firmware/data/sanotts/en/ にある辞書と G2P の組を SHA-256 で示します。
 端末に載せるときは、次の表示を残してください。
 
 - en_dict.bin: The CMU Pronouncing Dictionary（Copyright (C) 1993-2015 Carnegie Mellon University）から組んだもの。

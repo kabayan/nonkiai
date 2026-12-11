@@ -1,0 +1,112 @@
+{
+  "run": "voice-v5-man2-en-20261208",
+  "label": "man2-en",
+  "route": "v5-en",
+  "language": "en",
+  "decR": 256,
+  "blobSha256": "a9d0db70184a6e791998f94dfa9c25592a1850c79454d544b3d48ff540948fd7",
+  "blobBytes": 1203648,
+  "weightsVocab": 85,
+  "model": {
+    "NONKI_DEC_HEAD": "256",
+    "NONKI_TAIL_PAUSE": "0",
+    "NONKI_S_V": "1.04f",
+    "NONKI_G_EXCITE": "1",
+    "NONKI_INT8_ACT": "1"
+  },
+  "predictor": {
+    "int8": true
+  },
+  "voice": {
+    "vnoise": 0.03,
+    "sing": {
+      "vSlope": 6.249595,
+      "vIcpt": -32.705099,
+      "posHold": 5,
+      "vibrato": 1,
+      "level": 1,
+      "keyAuto": -5,
+      "key": -3,
+      "keyByEar": true,
+      "measure": {
+        "text": "E01+E02+E03",
+        "r": 0.929,
+        "centerHz": 197.67,
+        "quietByPos": {
+          "E01": [
+            2,
+            11,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            3
+          ],
+          "E02": [
+            0,
+            6,
+            2,
+            0,
+            0,
+            0,
+            2,
+            1,
+            0
+          ],
+          "E03": [
+            0,
+            3,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0
+          ]
+        },
+        "sing32": "ba70310672b4",
+        "blobSha256": "a9d0db70184a6e791998f94dfa9c25592a1850c79454d544b3d48ff540948fd7",
+        "posHoldBy": "clarity",
+        "posHoldAuto": 4,
+        "clarityByPos": [
+          null,
+          19,
+          11,
+          7,
+          4,
+          4,
+          6,
+          7,
+          4
+        ],
+        "clarityWords": 130
+      }
+    }
+  },
+  "englishFront": {
+    "dict": {
+      "file": "en_dict.bin",
+      "magic": "END1",
+      "sha256": "7077db1d011cdc47b262d759fb1de5c47c1159496457797386844bc9d61521ba",
+      "bytes": 1706514
+    },
+    "g2p": {
+      "file": "en_g2p.bin",
+      "magic": "EG2P",
+      "sha256": "db6382f1769e4f3a21464953a9b78ef50a4a1e18a7d7963f57a691a63f1ecbcb",
+      "bytes": 857340
+    },
+    "note": "端末の英語の前処理（csrc/en_front.c）が読む辞書と G2P。学習の ids はこの 2 本で作った。別の版を載せると ids が変わって別の音になる。nonkiai-dev の写しは firmware/data/sanotts/en/。"
+  },
+  "dictionary": null,
+  "userdict": null,
+  "cmdline": {
+    "idf": "-DNONKI_DEC_HEAD=256 -DNONKI_TAIL_PAUSE=0 -DNONKI_S_V=1.04f -DNONKI_G_EXCITE=1 -DNONKI_INT8_ACT=1",
+    "host": "-DNONKI_DEC_HEAD=256 -DNONKI_TAIL_PAUSE=0 -DNONKI_S_V=1.04f -DNONKI_G_EXCITE=1 -DNONKI_INT8_ACT=1"
+  },
+  "note": "model のフラグは、このモデルを鳴らすファーム・ホスト合成で必ずそろえてください。食い違ってもエラーは出ずに、別の音になります。",
+  "recipe": "v5-20261129-en-r256"
+}

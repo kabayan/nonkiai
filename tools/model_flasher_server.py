@@ -812,7 +812,8 @@ def local_runs(english=True):
     for item in voices:
         flags = item["flags"]
         english = "englishFront" in flags
-        run = {"run": item["id"], "voice": item["voice"], "label": "英語 v5（手元の重み）" if english else "sanoTTS-jp v5（手元の重み）",
+        label = f"{item['voice'].removesuffix('-en-r256')} (EN)" if english else "sanoTTS-jp v5（手元の重み）"
+        run = {"run": item["id"], "voice": item["voice"], "label": label,
                "updatedAt": item["updatedAt"], "blobBytes": flags["blobBytes"], "blobSha256": flags["blobSha256"],
                "model": dict(flags["model"]), "vnoise": flags["voice"]["vnoise"], "source": "local",
                "downloadUrl": "/api/runs/" + item["id"] + "/model-int8.bin"}

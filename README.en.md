@@ -100,10 +100,13 @@ In plush mode, call "Nonki-chan", wait for the cue sound, then say "ohanashi" (s
 | `female2pf` | Japanese | Female | Yes | [`artifacts/tts-r256/female2pf-v5-r256-int8.bin`](artifacts/tts-r256/female2pf-v5-r256-int8.bin) |
 | `man6qx` | Japanese | Male | — | [`artifacts/tts-r256/man6qx-v5-r256-int8.bin`](artifacts/tts-r256/man6qx-v5-r256-int8.bin) |
 | `female2-en` | English | Female | — | [`artifacts/tts-en/female2-en-r256-int8.bin`](artifacts/tts-en/female2-en-r256-int8.bin) |
+| `man2-en` | English | Male | — | [`artifacts/tts-en/man2-en-r256-int8.bin`](artifacts/tts-en/man2-en-r256-int8.bin) |
 
 You can change voices on the [flashing page](guide/setup.en.md#s12).
 
 ## Audio samples
+
+### Japanese
 
 | Voice | Text | Audio |
 |---|---|---|
@@ -113,8 +116,15 @@ You can change voices on the [flashing page](guide/setup.en.md#s12).
 | `man6qx` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-1.mp3) |
 | `man6qx` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-2.mp3) |
 | `man6qx` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-3.mp3) |
+
+### English
+
+| Voice | Text | Audio |
+|---|---|---|
 | `female2-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/female2-en-1.mp3) |
 | `female2-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/female2-en-2.mp3) |
+| `man2-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man2-en-1.mp3) |
+| `man2-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man2-en-2.mp3) |
 
 <a id="s4"></a>
 
@@ -128,7 +138,7 @@ Demo video: coming soon.
 flowchart LR
     MIC["Microphone"] --> KWS["On-device wake word and intent recognition · nonkiKWS"]
     KWS --> APP["App · modes, replies, songs and stories"]
-    APP --> TTS["Speech synthesis · nonkiTTS v5 / sanoTTS-jp copy and kanji dictionary"] --> SPK["Speaker"]
+    APP --> TTS["Speech synthesis · nonkiTTS v5 (derived from sanoTTS-jp) and kanji dictionary"] --> SPK["Speaker"]
     IMU["IMU · tap"] --> APP
     APP --> OUT["Infrared / servo / StackChan subtitles and head movement"]
 
@@ -145,7 +155,7 @@ flowchart LR
 | Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable |
 | Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp |
 | Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
-| Speech synthesis | A copy of sanoTTS-jp (`firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
+| Speech synthesis | A copy of nonkiTTS (derived from sanoTTS-jp; `firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
 | Web pages | HTML / JavaScript (Web Bluetooth, Web Serial, esptool-js) |
 | Relay server | Python 3 (`tools/model_flasher_server.py`) |
 | Public site | GitHub Pages (`docs/`: the pages, and `api/`, the relay server's responses written out as static files) |
@@ -168,6 +178,7 @@ The root `LICENSE` (MIT) covers only the original code in this repository. Bundl
 | Original code | MIT (`LICENSE`) |
 | v5 pf voices female2pf-v5-r256 / man6qx-v5-r256 (`artifacts/tts-r256/*-int8.bin`, width 256) | MIT (`artifacts/tts-r256/LICENSE`). Attribution and use restrictions are in `artifacts/tts-r256/NOTICE.md` |
 | English voice female2-en-r256 (`artifacts/tts-en/female2-en-r256-int8.bin`, width 256) | MIT (`artifacts/tts-en/LICENSE`). Training material and use restrictions are in `artifacts/tts-en/NOTICE.md` |
+| English voice man2-en-r256 (`artifacts/tts-en/man2-en-r256-int8.bin`, width 256) | MIT (`artifacts/tts-en/LICENSE`). Training material and use restrictions are in `artifacts/tts-en/NOTICE.md` |
 | English dictionary and letter-to-sound model (`firmware/data/sanotts/en/en_dict.bin`, `en_g2p.bin`) | A dictionary built from the CMU Pronouncing Dictionary (BSD-style) and the g2p_en weights (Apache-2.0) converted to int8. See `firmware/data/sanotts/en/NOTICE.md` |
 | User dictionary v5-20261129d (`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`) | Word lists built with CEFR-J Wordlist 1.5 (attribution required), kanalizer (MIT) and the CMU Pronouncing Dictionary (BSD-style). See `firmware/data/sanotts/v5/NOTICE.md` |
 | Copy of the nonkiKWS (formerly stt32) speech recognition source and its weights (`firmware/third_party/stt32`, `firmware/data/stt32`) | Apache-2.0 (Copyright 2026 adlib ltd.). Third-party notices are in `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE` and `firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
@@ -183,3 +194,5 @@ The v5 pf voices female2pf-v5-r256 / man6qx-v5-r256 were retrained from the orig
 3. Following the Ethical Restrictions in the Irodori-TTS model card, users of these voices are asked not to impersonate anyone's voice without their explicit consent, and not to use the speech to mislead others or spread misinformation (full text in `artifacts/tts-r256/NOTICE.md`).
 
 The English voice female2-en-r256 was trained on English speech in the same voice as the Japanese voice female2. The sentences come from Common Voice (CC0). The teacher audio was made by turning female2's Japanese reference audio into an English reference with Chatterbox (MIT), cleaning it with resemble-enhance (MIT), and reading the sentences from that reference with Qwen3-TTS (Apache-2.0). No recordings of real people were used. Details are in `artifacts/tts-en/NOTICE.md`.
+
+The English voice man2-en-r256 uses Common Voice sentences (CC0). Its English reference was generated from the Japanese man2 reference with multilingual Chatterbox (MIT) and cleaned with resemble-enhance (MIT). Qwen3-TTS (Apache-2.0) read the training sentences using that reference. The Japanese man2 voice was trained on Irodori-TTS readings of CC0, public-domain and Unlicense texts. See `artifacts/tts-en/NOTICE.md` for provenance.

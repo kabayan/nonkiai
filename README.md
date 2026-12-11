@@ -100,10 +100,13 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 | `female2pf` | 日本語 | 女声 | はい | [`artifacts/tts-r256/female2pf-v5-r256-int8.bin`](artifacts/tts-r256/female2pf-v5-r256-int8.bin) |
 | `man6qx` | 日本語 | 男声 | — | [`artifacts/tts-r256/man6qx-v5-r256-int8.bin`](artifacts/tts-r256/man6qx-v5-r256-int8.bin) |
 | `female2-en` | 英語 | 女声 | — | [`artifacts/tts-en/female2-en-r256-int8.bin`](artifacts/tts-en/female2-en-r256-int8.bin) |
+| `man2-en` | 英語 | 男声 | — | [`artifacts/tts-en/man2-en-r256-int8.bin`](artifacts/tts-en/man2-en-r256-int8.bin) |
 
 声は[書き込みの画面](guide/setup.md#s12)で替えられます。
 
 ## サンプル音声
+
+### 日本語
 
 | 声の名前 | 文 | 音声 |
 |---|---|---|
@@ -113,8 +116,15 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 | `man6qx` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-1.mp3) |
 | `man6qx` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-2.mp3) |
 | `man6qx` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-3.mp3) |
+
+### 英語
+
+| 声の名前 | 文 | 音声 |
+|---|---|---|
 | `female2-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/female2-en-1.mp3) |
 | `female2-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/female2-en-2.mp3) |
+| `man2-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man2-en-1.mp3) |
+| `man2-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man2-en-2.mp3) |
 
 <a id="s4"></a>
 
@@ -128,7 +138,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 flowchart LR
     MIC["マイク"] --> KWS["端末の中で起動語と意図の聞きとり · nonkiKWS"]
     KWS --> APP["アプリ · モード、返事の選択、歌、物語"]
-    APP --> TTS["音声合成 · nonkiTTS v5 / sanoTTS-jp の写しと漢字の辞書"] --> SPK["スピーカー"]
+    APP --> TTS["音声合成 · nonkiTTS v5（sanoTTS-jp から派生）と漢字の辞書"] --> SPK["スピーカー"]
     IMU["IMU · たたく"] --> APP
     APP --> OUT["赤外線 / サーボ / StackChan の字幕と首の動き"]
 
@@ -145,7 +155,7 @@ flowchart LR
 | ハードウェア | M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan（16 MB のフラッシュ）。USB-C ケーブル |
 | ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp |
 | 聞きとり | nonkiKWS（旧 stt32。ソースの写し `firmware/third_party/stt32` と重み `firmware/data/stt32` を同梱） |
-| 音声合成 | sanoTTS-jp の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |
+| 音声合成 | nonkiTTS（sanoTTS-jp から派生）の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |
 | 画面 | HTML / JavaScript（Web Bluetooth・Web Serial、esptool-js） |
 | 中継サーバ | Python 3（`tools/model_flasher_server.py`） |
 | 公開ページ | GitHub Pages（`docs/`。画面と、中継サーバの応答を静的なファイルに書き出した `api/`） |
@@ -168,6 +178,7 @@ flowchart LR
 | 自作のコード | MIT（`LICENSE`） |
 | v5 の pf の声 female2pf-v5-r256 / man6qx-v5-r256（`artifacts/tts-r256/*-int8.bin`。幅 256） | MIT（`artifacts/tts-r256/LICENSE`）。帰属と利用の制限は `artifacts/tts-r256/NOTICE.md` |
 | 英語の声 female2-en-r256（`artifacts/tts-en/female2-en-r256-int8.bin`。幅 256） | MIT（`artifacts/tts-en/LICENSE`）。学習の素材と利用の制限は `artifacts/tts-en/NOTICE.md` |
+| 英語の声 man2-en-r256（`artifacts/tts-en/man2-en-r256-int8.bin`。幅 256） | MIT（`artifacts/tts-en/LICENSE`）。学習の素材と利用の制限は `artifacts/tts-en/NOTICE.md` |
 | 英語の辞書と読みの規則（`firmware/data/sanotts/en/en_dict.bin`・`en_g2p.bin`） | CMU Pronouncing Dictionary（BSD 型）から組んだ辞書と、g2p_en（Apache-2.0）の重みを int8 にしたもの。`firmware/data/sanotts/en/NOTICE.md` |
 | ユーザー辞書 v5-20261129d（`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`） | CEFR-J Wordlist 1.5（出典の明記が必要）・kanalizer（MIT）・CMU Pronouncing Dictionary（BSD 型）を使って作った語表。`firmware/data/sanotts/v5/NOTICE.md` |
 | 音声認識 nonkiKWS（旧 stt32）のソースの写しと重み（`firmware/third_party/stt32`・`firmware/data/stt32`） | Apache-2.0（Copyright 2026 adlib ltd.）。第三者の表記は `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE`・`firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
@@ -183,3 +194,5 @@ v5 の pf の声 female2pf-v5-r256 / man6qx-v5-r256 は、nonkiTTS の元の声�
 3. Irodori-TTS の model card の Ethical Restrictions に合わせ、この声の利用者にも、他人の声へのなりすまし（本人の明示的な同意がない場合）と、人を誤解させる・誤情報を広める目的での利用をしないよう求めます（全文は `artifacts/tts-r256/NOTICE.md`）。
 
 英語の声 female2-en-r256 は、日本語の声 female2 と同じ声の英語の音声を教師にして学習しました。英文は Common Voice（CC0）の文です。教師の音声は、female2 の日本語の参照音声から Chatterbox（MIT）で英語の参照を作って resemble-enhance（MIT）で整え、その参照から Qwen3-TTS（Apache-2.0）で読ませたものです。実在の人の録音は使っていません。詳しくは `artifacts/tts-en/NOTICE.md` を見てください。
+
+英語の声 man2-en-r256 の学習の英文は Common Voice（CC0）です。日本語の man2 の参照から、多言語版 Chatterbox（MIT）で英語の参照を作って resemble-enhance（MIT）で整え、Qwen3-TTS（Apache-2.0）で学習の英文を読ませました。日本語の man2 は CC0・パブリックドメイン・Unlicense の文を Irodori-TTS で読ませた音声だけから学習しました。出所は `artifacts/tts-en/NOTICE.md` に記載しています。

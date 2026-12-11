@@ -65,10 +65,12 @@ WEIGHTS_DIR = ROOT / "artifacts/tts-r256"
 # 幅 512 の時代の pf の重み（firmware/data/sanotts/v5/ の female2pf-v5-int8.bin・man2pf-v5-int8.bin）と、pf 前の重みは、一覧に出さない
 # （書き込み画面が書けるのは幅 256 だけ。公開版にも入れない。tools/public_manifest.txt）。ビルドの -DNK_MODEL_BIN では、今までどおり選べる。
 VOICES = (("female2pf-v5-r256", "female2pf-v5-r256-int8.bin"), ("man6qx-v5-r256", "man6qx-v5-r256-int8.bin"))
-EN_VOICES = (("female2-en-r256", "female2-en-r256-int8.bin"),)   # 英語の声（EN_WEIGHTS_DIR に置く。voices は VOICES の後に探す）
-# 英語の声（語彙 85。DLS-306）の置き場。上流の Model Builder の female2-en-r256-model-bundle.zip の中身（重みは model-int8.bin を改名したもの）と
-# その build-flags.json を置く（公開版には入らない）。英語の声は、隣の build-flags.json の englishFront（組の辞書と G2P の SHA-256・大きさ）を
-# そのまま flags に入れる（重みの SHA-256 が build-flags.json の blobSha256 と同じときだけ）。書き込み画面は englishFront で組の英語の dict 区画を照らす。
+EN_VOICES = (
+    ("female2-en-r256", "female2-en-r256-int8.bin"),
+    ("man2-en-r256", "man2-en-r256-int8.bin"),
+)
+# 英語の声（語彙 85。DLS-306）の重みと上流 bundle のフラグを置く。
+# englishFront の SHA-256 と大きさで、書き込み画面が組の英語の dict 区画を照らす。
 EN_WEIGHTS_DIR = ROOT / "artifacts/tts-en"
 RUN_PREFIX = "local-"          # 中継サーバの run の名前（model-builder の run と重ならない）
 DEFAULT_VNOISE = 0.03          # voice_params.h の NK_VP_DEFAULT_VNOISE、コアの NONKI_EXC_VNOISE（改名前は SAAN_EXC_VNOISE）と同じ
@@ -303,9 +305,8 @@ def bundle_zip(blob, flags):
     return out.getvalue()
 
 
-def english_front(directory, blob):
+def english_front(path, blob):
     """英語の声の隣の build-flags.json の englishFront を {"dict": {"sha256", "bytes"}, "g2p": {...}} で返す。読めない・重みと合わないときは ValueError。"""
-    path = Path(directory) / "build-flags.json"
     try:
         flags = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -342,7 +343,9 @@ def voices(directory=WEIGHTS_DIR, warnings=None):
                 raise ValueError(problem)
             flags = build_flags(blob, vocab, voice, measured["width"], sing_meta(directory, voice, hashlib.sha256(blob).hexdigest(), warnings))
             if vocab == _check_voice_flags().VOCAB_EN:
-                flags["englishFront"] = english_front(directory, blob)
+                # female2 の取り込み時のファイル名を使い続ける。
+                flags_name = "build-flags.json" if voice == "female2-en-r256" else f"{voice}-build-flags.json"
+                flags["englishFront"] = english_front(path.with_name(flags_name), blob)
             found.append({"id": RUN_PREFIX + flags["run"], "voice": flags["run"], "path": path, "flags": flags,
                           "updatedAt": int(path.stat().st_mtime)})
         except (OSError, ValueError, _check_voice_flags().BlobError) as error:

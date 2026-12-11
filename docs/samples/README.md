@@ -8,7 +8,7 @@ git -C "$NONKITTS_SRC" archive 8cdfbcdb1ee9eedbb6f4c65a8b1909da8d96b28b csrc esp
 make -C .scratch/tts/csrc -j4 tail_synth_c_a8_r256 bake_ids_tool bake_en_ids_tool
 ```
 
-`texts.tsv` の本文を、声ごとに番号順で前処理に渡します。以下は 1 文分のコマンドです。日本語の `blob` は `artifacts/tts-r256/<声>-v5-r256-int8.bin`、英語は `artifacts/tts-en/female2-en-r256-int8.bin` です。日本語は重みごとに予測器の入力列も作ります。
+`texts.tsv` の本文を、声ごとに番号順で前処理に渡します。以下は 1 文分のコマンドです。日本語の `blob` は `artifacts/tts-r256/<声>-v5-r256-int8.bin`、英語は `artifacts/tts-en/<声>-r256-int8.bin` です。日本語は重みごとに予測器の入力列も作ります。
 
 ```sh
 tool=.scratch/tts/csrc

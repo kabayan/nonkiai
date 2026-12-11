@@ -20,7 +20,7 @@ To flash, connect the StackChan to the flashing page (USB): the page recognizes 
 
 A device carries one language, Japanese or English. The app is shared; the language is decided by the voice model and dictionary you flash.
 
-- **Flashing**: in the guide on the flashing page (USB), choose English as the language, choose the English voice and write. The English voice is written together with its matching English dictionary (a dictionary and reading rules). The Bluetooth page cannot write the English voice or the English dictionary (use the USB page).
+- **Flashing**: in the guide on the flashing page (USB), choose English as the language, choose female2 (EN) or man2 (EN), and write. The English voice is written together with its matching English dictionary (a dictionary and reading rules). The Bluetooth page cannot write the English voice or the English dictionary (use the USB page).
 - **Speaking**: it speaks replies, set phrases (fillers, trivia, reactions), the weather and time, the startup greeting and stories in English, and sings English songs.
 - **The words you say to it stay Japanese** (the wake word "Nonki-chan" and words such as "mae" (forward) and "ohanashi").
 - **Web pages**: every page switches to English with the switch at the top right (the browser remembers it). If you have not chosen, connecting to a device with the English voice switches the page to English on the spot.
