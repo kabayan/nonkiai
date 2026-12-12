@@ -1,18 +1,18 @@
 {
-  "sourceCommit": "f576fc63722f6b3d1d4692204eeb8b032f281375",
+  "sourceCommit": "5ecf2fce26d19fe513827406a211ab984c89a4b8",
   "sourceDirty": false,
   "files": [
     {
       "name": "bootloader.bin",
       "address": "0x0",
       "bytes": 22368,
-      "sha256": "1abb133116bfd8ed737463c5f5be0dd77d5a1a441a0d52bd15f597e03be7cfe2"
+      "sha256": "2fa0bb256df9e66c0a2ca5ec2c85ed12050071bc9c6f21435f0bb5d18036c584"
     },
     {
       "name": "nonkiact2_sampler.bin",
       "address": "0x10000",
       "bytes": 1551616,
-      "sha256": "15110097a4a1a9538793d2182370ca41005f88a10b9283b94ca5467604dc91f7"
+      "sha256": "273cbfbbb723909e1bca38b8d74bd379ae670f686a5892cd18f1c52a601e9995"
     },
     {
       "name": "partition-table.bin",
@@ -36,7 +36,7 @@
       "name": "../data/stt32/sing/weights_partition.bin",
       "address": "0x601000",
       "bytes": 1653888,
-      "sha256": "706177f19cd1ca2eb9543677579a8849db5e91a8ca170e698cc9eb176a7c70cd"
+      "sha256": "1c272d9b32864c519f4d9dea23d408ef3cda3d925c273f9e877295ba694d4cf2"
     },
     {
       "name": "../data/fonts/japan_gothic_p_32.u8g2",
