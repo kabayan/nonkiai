@@ -7,6 +7,7 @@
 #include <M5Unified.hpp>
 
 #include <cstring>
+#include <new>
 #include <string>
 
 #include "driver/gpio.h"
@@ -43,7 +44,7 @@ constexpr char kKeys[kRows][kCols][2] = {
 bool s_prev[kRows][kCols];
 nk::RomajiInput s_input;
 bool s_dirty = true;
-std::string s_status;   // 断られた理由など。次のキーで消える
+const char *s_status = "";   // 断られた理由など（決まった文だけ。確保しない）。次のキーで消える
 std::string s_said;     // 最後にしゃべらせた文
 uint32_t s_failures_seen = 0;   // voice_player_synth_failures() の前の値（増えたら「話せなかった」を出す）
 
@@ -87,7 +88,7 @@ void draw()
     d.setFont(&fonts::efontJA_16);
     d.setTextWrap(false, false);
     d.setCursor(0, top + 1);
-    if (!s_status.empty()) {
+    if (s_status[0] != '\0') {
         d.setTextColor(TFT_ORANGE, TFT_BLACK);
         d.print(fit_tail(s_status, w).c_str());
     } else {
@@ -124,7 +125,7 @@ void speak()
 
 void on_key(char c)
 {
-    s_status.clear();
+    s_status = "";
     if (c == kEnter) { speak(); return; }
     if (c == kBs) { s_input.backspace(); return; }
     if (c == '`' || c == '~') { s_input.clear(); return; }
@@ -160,7 +161,13 @@ void nk_cardputer_input_poll(void)
     for (int y = 0; y < kRows; ++y) {
         for (int x = 0; x < kCols; ++x) {
             if (now[y][x] && !s_prev[y][x]) {
-                on_key(kKeys[y][x][shift ? 1 : 0]);
+                // PSRAM が無いので、合成の間は内部 SRAM がほとんど残らない（Open JTalk の一時的な確保）。キーと描画の小さな確保が
+                // 失敗しても落ちないよう std::bad_alloc を受けて、そのキーは捨てる（入力は打つ前のまま。feed_within は写しを作ってから変える）
+                try {
+                    on_key(kKeys[y][x][shift ? 1 : 0]);
+                } catch (const std::bad_alloc &) {
+                    s_status = "いまは打てません（話し終わるまで待ってね）";
+                }
                 s_dirty = true;
             }
         }
@@ -172,7 +179,11 @@ void nk_cardputer_input_poll(void)
         s_dirty = true;
     }
     if (s_dirty) {
-        s_dirty = false;
-        draw();
+        try {
+            draw();
+            s_dirty = false;
+        } catch (const std::bad_alloc &) {
+            M5.Display.endWrite();   // 描けなかった。次の周期（10 ms 後）に描き直す
+        }
     }
 }
