@@ -22,6 +22,9 @@ int main() {
     assert(conv("shashin") == "しゃしん");
     assert(conv("tsukue,ra-men.") == "つくえ、らーめん。");
     assert(conv("NONKI") == "のんき");
+    assert(conv("wu") == "う" && conv("tsa") == "つぁ" && conv("nyi") == "にぃ" && conv("kwa") == "くぁ");
+    assert(conv("qa") == "あ" && conv("cka") == "か");   // 表で続けられない英字は捨てる（英字のまま残さない）
+    assert(conv("3ji") == "3じ");                       // 数字は残す
     assert(conv("ka", false) == "か");
     nk::RomajiInput r;
     for (char c : std::string("kyo")) r.feed(c);
