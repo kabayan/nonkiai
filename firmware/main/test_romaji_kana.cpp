@@ -31,5 +31,19 @@ int main() {
     assert(r.pending.empty() && r.text() == "きょ");
     r.backspace();
     assert(r.text().empty());
+    // 上限つきの feed は、上限を超える字を打つ前の状態に戻す
+    {
+        nk::RomajiInput q;
+        for (char c : std::string("aaa")) assert(q.feed_within(c, 3, 100));
+        assert(!q.feed_within('a', 3, 100) && q.text() == "あああ" && q.pending.empty());
+        nk::RomajiInput n;                       // 「n」を残して 2 単位: Enter で「ん」になる分を数えるので、上限 3 なら「n」は打てる
+        assert(n.feed_within('a', 3, 100) && n.feed_within('a', 3, 100) && n.feed_within('n', 3, 100));
+        assert(!n.feed_within('k', 3, 100) && n.units.size() == 2 && n.pending == "n");   // 「ん」+「k」は 4 単位ぶん → 打つ前のまま
+        nk::RomajiInput ky;                      // 「ky」+「a」で上限を超えるなら、「ky」は残る（きゃごと消えない）
+        assert(ky.feed_within('a', 1, 100) && !ky.feed_within('k', 1, 100) && ky.pending.empty());
+        nk::RomajiInput b;                       // バイトの上限: 「あ」3 B + 残り「k」を 3 B と数えて 6 B
+        assert(b.feed_within('a', 10, 6) && b.feed_within('k', 10, 6));
+        assert(!b.feed_within('a', 10, 5) && b.text() == "あ" && b.pending == "k");   // 「か」で 6 B > 5 B → 打つ前のまま
+    }
     std::puts("ok");
 }

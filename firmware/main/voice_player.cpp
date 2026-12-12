@@ -127,7 +127,7 @@ static size_t s_dsp_scratch_cap = 0;
 
 // 利得の計算に使う REG32。確かめられていなければ、いちばん大きい DAC 利得（0xFF）を前提にする（実際の値はそれ以下なので、割れない側）。
 static uint8_t dsp_effective_reg() {
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     // DLS-281: StackChan の AW88298 に、ES8311 の REG32 のような DAC の利得は無い（M5Unified が決めた固定の設定で、音量は M5 のデジタルの音量だけ）。
     // 後ろの利得は M5 の減衰だけ（DAC の利得は 1 倍 = 0 dB の値）として数える。0xFF（+32 dB）で数えると、リミッタ入のとき上限が 1/40 に下がり、声がつぶれる。
     return nk::dsp::kDacRegUnity;
@@ -147,7 +147,7 @@ static void dsp_refresh_live() {
     const float down = nk::dsp::m5_gain(m5, s_spk_mag) * nk::dsp::dac_gain(reg);  // M5 の減衰 × DAC 利得（リミッタより後ろの鎖）
     // リミッタが要るのは、リミッタの後ろの利得が 1 倍を超えるか、ソフトの利得が 1 倍を超える（int16 に収まらない）とき。
     s_dsp.set_live(nk::dsp::limiter_ceiling(m5, s_spk_mag, reg), down > 1.0f || s_dsp.config().gain > 1.0f);
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     s_dsp.set_would_clip_level(0);                        // ES8311 の旧い鎖が無いので、「旧い鎖で割れる標本」は数えない
 #else
     const float g_old = nk::dsp::old_chain_gain(v, s_spk_mag);
@@ -210,7 +210,7 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
     c.eq = nk::dsp::request_eq(req);
     c.eq_cut_db = nk::dsp::request_eq_cut_db(req);
     s_spk_mag = M5.Speaker.config().magnification;
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     // DLS-281: StackChan の AW88298 は M5Unified が初期化する（nonkiai-stackchan-dev の voice_player.cpp の dsp_reconcile と同じ組み立て）。ES8311 の REG32 は無いので、
     // I2C は使わない（i2c_ok は見ない）。音量は M5 のデジタルの音量（M5.Speaker.setVolume）だけで掛け、論理音量 v をそのまま M5 の音量にする（M5 の音量 = v。
     // Speaker.begin / end をまたいでも変わらないので、スピーカーが止まっている間も同じ）。ソフトの利得は足さない（リミッタ・EQ は設定どおり PCM に掛かる）。
@@ -895,7 +895,7 @@ static void show_boot_voice_name() {
              name ? name : (sha8 ? sha8 : "?"));
     nk_boot_voice_name(label);
 }
-static void nk_fillers_preload() {
+[[maybe_unused]] static void nk_fillers_preload() {   // Cardputer のビルドは呼ばない
     const size_t psram_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     const size_t int_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const int64_t t0 = esp_timer_get_time();
@@ -1954,6 +1954,13 @@ esp_err_t voice_player_init(void) {
     s_nk_pre = static_cast<int16_t *>(heap_caps_malloc(kTtsPrerollSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     for (int i = 0; i < kTtsRingN; ++i)
         s_nk_ring[i] = static_cast<int16_t *>(heap_caps_malloc(kTtsPullSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_nk_pre || !s_nk_ring[0] || !s_nk_ring[1] || !s_nk_ring[2]) {
+        // 1 本でも欠けたら全部返す（nk_stream_consumer_cb は s_nk_pre が nullptr のときだけ確保し直して確かめる）
+        heap_caps_free(s_nk_pre);
+        s_nk_pre = nullptr;
+        for (int i = 0; i < kTtsRingN; ++i) { heap_caps_free(s_nk_ring[i]); s_nk_ring[i] = nullptr; }
+        ESP_LOGE(kTag, "TTS 再生バッファを起動時に確保できない");
+    }
 #endif
     esp_err_t hts_err = nk_tts_init();
     show_boot_voice_name();

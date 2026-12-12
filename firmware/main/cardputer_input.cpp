@@ -128,12 +128,8 @@ void on_key(char c)
     if (c == kBs) { s_input.backspace(); return; }
     if (c == '`' || c == '~') { s_input.clear(); return; }
     if (c < 0x20) return;   // Fn・Ctrl など
-    s_input.feed(c);
-    // 1 回で話せる長さ（UTF-8 で 127 B）と、句読点なしで 1 回で合成できる長さ（かな 36 字ほど。nk_tts.c の NK_MAX_IDS）を超えたら打った字を戻す
-    if (s_input.text().size() + s_input.pending.size() > nk::kSayTextMax || s_input.units.size() > kMaxUnits) {
-        s_input.backspace();
-        s_status = "これ以上は入りません";
-    }
+    // 1 回で話せる長さ（UTF-8 で 127 B）と、句読点なしで 1 回で合成できる長さ（かな 36 字ほど。nk_tts.c の NK_MAX_IDS）を超える字は受けない
+    if (!s_input.feed_within(c, kMaxUnits, nk::kSayTextMax)) s_status = "これ以上は入りません";
 }
 
 }  // namespace

@@ -601,14 +601,15 @@ extern "C" void app_main(void)
     nk_board_init();
     nk_boot_progress("M5 ok", 5);
 
-#if !CONFIG_NK_BOARD_STACKCHAN
+#if !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_CARDPUTER
     const esp_err_t ir_err = nk_ir_init();
     if (ir_err != ESP_OK) ESP_LOGW(kTag, "IR unavailable: %s", esp_err_to_name(ir_err));
 #else
     // DLS-281: IR の送信（AtomS3R の GPIO47 と、Grove の GPIO2 の RMT）は AtomS3R 専用で、StackChan では止める（nonkiai-stackchan-dev DLS-004。向こうの main.cpp も nk_ir_init を持たない）。
     // GPIO2 は、M5Unified の StackChan の外付け I2C（Port A）の SDA（M5Unified.cpp の _pin_table_i2c_ex_in）で、ここで出力にして RMT をつなぐと、その線を奪う。
     // 初期化しなければ nk_ir_request* は ESP_ERR_INVALID_STATE を返し、IR の送信は起きない。
-    ESP_LOGI(kTag, "IR なし（StackChan）: nk_ir_init を呼ばない");
+    // Cardputer も同じ: 書いた GPIO47 は無く、GPIO2 は Grove の線。PSRAM が無いので RMT とタスクの内部 SRAM も惜しい
+    ESP_LOGI(kTag, "IR なし（StackChan・Cardputer）: nk_ir_init を呼ばない");
 #endif
 
     // IMU の無い機種 (EchoS3R) は nk_imu_init() を呼ばない。想定どおりなのでエラーにはしない
@@ -732,7 +733,12 @@ extern "C" void app_main(void)
         }
         if (M5.BtnA.wasClicked() && !sing_stop_press) {
             // 画面のない機種は表示スタイルを切り替えず、NVS にも書かない。発声の試験だけ行う。
-            if (has_display) {
+#if CONFIG_NK_BOARD_CARDPUTER
+            constexpr bool switch_style = false;   // 顔を横向きに固定（下はローマ字入力）。表示の切り替えも NVS への保存もしない
+#else
+            constexpr bool switch_style = true;
+#endif
+            if (has_display && switch_style) {
                 style = nk_display_style_next(style);
                 nk_voice_config_set_display_style(style);
                 if (style == static_cast<uint8_t>(DisplayStyle::Orb)) nk_display_orb_reset_failure();
@@ -767,11 +773,11 @@ extern "C" void app_main(void)
         // 顔の目（draw_face）とサーボ（servo_option.cpp）は同じ瞬きを読む。寝ている間・タップの直後は瞬きが立たない（サーボも動かない）。
         const FaceMood mood = nk_face_mood(button_ms);
         nk_blink_step(button_ms, mood.asleep, mood.happy);
+#if CONFIG_NK_BOARD_CARDPUTER
+        style = static_cast<uint8_t>(DisplayStyle::Face);   // 顔は上の帯に横向きで出すだけ（NVS に横向き以外が残っていても）。回転を決める前に直す
+#endif
         const uint8_t rotation = nk_display_style_is_face(style)
             ? (1 + nk_display_style_face_quarter(style)) % 4 : 1;
-#if CONFIG_NK_BOARD_CARDPUTER
-        style = static_cast<uint8_t>(DisplayStyle::Face);   // 顔は上の帯に横向きで出すだけ（下はローマ字入力）。ボタンでの切り替えはしない
-#endif
         const bool draw_screen = has_display;
         // 画面のない機種は回転も描画も（オーブのスプライト確保も）しない。後ろの時刻ログとスタック監視は同じように回る。
         if (draw_screen && rotation != display_rotation) {

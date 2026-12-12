@@ -61,6 +61,18 @@ public:
         resolve();
     }
 
+    // 上限つきの feed: 打ったあとの長さ（残りのローマ字は Enter で「ん」1 字〔3 B〕になりうるとして数える）が
+    // max_units 単位・max_bytes バイトを超えるなら、打つ前に戻して false を返す。backspace() では feed() を取り消せない
+    // （「n」+「k」は「ん」を確定して「k」を残し、「ky」+「a」は「きゃ」を確定する）ので、丸ごと写して戻す
+    bool feed_within(char c, size_t max_units, size_t max_bytes) {
+        const RomajiInput before = *this;
+        feed(c);
+        const size_t extra = pending.empty() ? 0 : 1;
+        if (units.size() + extra <= max_units && text().size() + 3 * extra <= max_bytes) return true;
+        *this = before;
+        return false;
+    }
+
     void backspace() {
         if (!pending.empty()) pending.pop_back();
         else if (!units.empty()) units.pop_back();

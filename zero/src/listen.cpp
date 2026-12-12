@@ -115,12 +115,13 @@ void Listener::run() {
         if (pa_simple_read(pa, st, sizeof st, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
         for (size_t i = 0; i < kChunk; ++i) buf[i] = static_cast<int16_t>(std::clamp(static_cast<int>(st[2 * i] * gain_), -32768, 32767));
         const int64_t now = esp_timer_get_time();
+        // 自分の声を聞かない: 話している間とその後 0.15 s は捨てる。窓に入れる音（ring）にも入れず、数え直す（filled = 0）。
+        // 立ち上がりは、そこから 0.5 s の新しい音がたまってから判定するので、窓の頭の 0.5 s に自分の音（合図・返事の残り）が入らない（nonkikws_service.c と同じ）
+        if (speaking_()) { quiet_until = now + 150000; in_win = false; filled = 0; continue; }
+        if (now < quiet_until) { filled = 0; continue; }
         std::copy(ring.begin() + kChunk, ring.end(), ring.begin());
         std::copy(buf, buf + kChunk, ring.end() - kChunk);
         filled = std::min(ring.size(), filled + kChunk);
-        // 自分の声を聞かない: 話している間とその後 0.15 s は捨てる
-        if (speaking_()) { quiet_until = now + 150000; in_win = false; continue; }
-        if (now < quiet_until) continue;
         if (state_ == State::Listening && !in_win && now > listen_deadline) {
             state_ = State::Standby;
             on_reply_("", "");   // 画面の「聞いてるよ」を消す

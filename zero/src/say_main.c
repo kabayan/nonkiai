@@ -60,7 +60,13 @@ int main(int argc, char **argv) {
     const double synth_s = (esp_timer_get_time() - t1) / 1e6, audio_s = (double)o.n / SR;
     fprintf(stderr, "synth %s: %.3f s for %.3f s audio (xRT %.3f, playback included when playing)\n",
             r == ESP_OK ? "ok" : "FAILED", synth_s, audio_s, audio_s > 0 ? synth_s / audio_s : 0.0);
-    if (o.wav) { wav_header(o.wav, (uint32_t)o.n); fclose(o.wav); }
+    int io_err = 0;
+    if (o.wav) {   // 書けなかった（ディスクがいっぱいなど）ときは、途中までの WAV を成功として残さない
+        wav_header(o.wav, (uint32_t)o.n);
+        io_err = ferror(o.wav) != 0;
+        if (fclose(o.wav) != 0) io_err = 1;
+        if (io_err) fprintf(stderr, "%s: 書き込みに失敗\n", wav_path);
+    }
     if (o.pa) { pa_simple_drain(o.pa, NULL); pa_simple_free(o.pa); }
-    return r == ESP_OK ? 0 : 1;
+    return r == ESP_OK && !io_err ? 0 : 1;
 }

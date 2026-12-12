@@ -18,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -192,8 +193,8 @@ struct Voice {
         cv.notify_one();
     }
     void stop() {
+        std::lock_guard<std::mutex> l(mu);   // 取り出しと同じ排他の中で立てる（取り出した直後に止めても、次の abort = false に消されない）
         abort = true;
-        std::lock_guard<std::mutex> l(mu);
         queue.clear();
     }
     void shutdown() {
@@ -267,10 +268,11 @@ struct Voice {
                 if (abort) return;
                 if (sp.pcm && sp.ready > played && esp_timer_get_time() >= sp.start_at) {
                     const int16_t *p = sp.pcm + played;
-                    const size_t n = std::min<size_t>(sp.ready - played, 4096);
+                    const size_t n = std::min<size_t>(sp.ready - played, 4096), total = sp.total;
                     l.unlock();
-                    on_samples(p, n, sp.total, this);
+                    const bool ok = on_samples(p, n, total, this);
                     l.lock();
+                    if (!ok) { abort = true; return; }   // 鳴らせない（PulseAudio の失敗）: 残りの合成も止める
                     played += n;
                     continue;
                 }
@@ -309,8 +311,8 @@ struct Voice {
                 text = queue.front();
                 queue.pop_front();
                 busy = true;   // 取り出すのと同じ排他の中で立てる（speaking() が隙間で偽にならない）
+                abort = false;
             }
-            abort = false;
             if (text == kCueStart || text == kCueEnd) {   // 合図の 2 音（正弦波。頭と尻を 5 ms で絞って、ぷつっと鳴らないようにする）
                 const bool start = text == kCueStart;
                 std::vector<int16_t> pcm;
@@ -437,11 +439,13 @@ int main(int argc, char **argv) {
             }
     }
     std::mt19937 song_rng(static_cast<uint32_t>(esp_timer_get_time()));
-    // 曲を選んで歌う。画面の文は「♪ 曲名」
-    auto sing = [&]() -> std::string {
+    std::mutex song_mu;   // キー（このスレッド）と聞き取りのスレッドの両方から呼ばれる
+    // 曲を選んで歌う。画面の文は「♪ 曲名」。interrupt: 話している途中のものを止めて歌う（キー）。偽なら待ち行列の後ろに足す（聞き取り: 先に「ポピ」を鳴らす）
+    auto sing = [&](bool interrupt) -> std::string {
+        std::lock_guard<std::mutex> l(song_mu);
         if (songs.empty()) { voice.say("ごめんね、歌える曲がないの"); return "歌える曲がない（songs/）"; }
         const std::string &score = songs[song_rng() % songs.size()];
-        voice.stop();
+        if (interrupt) voice.stop();
         voice.say(std::string(kSingRequest) + score);
         char title[64] = "";
         nk_tts_sing_title(score.c_str(), title, sizeof title);
@@ -452,7 +456,7 @@ int main(int argc, char **argv) {
         [&](const std::string &heard, const std::string &reply) {
             if (reply.empty()) return;
             if (reply == kSingRequest) {
-                const std::string shown = sing();
+                const std::string shown = sing(false);
                 std::lock_guard<std::mutex> l(ui_mu);
                 said = shown;
                 return;
@@ -476,7 +480,7 @@ int main(int argc, char **argv) {
             if (text.empty()) return;
             if (!voice_ok) { status = "声が使えません"; return; }
             if (text == "うたって" || text == "うたって。") {   // 「歌って」と打ったら歌う
-                const std::string shown = sing();
+                const std::string shown = sing(true);
                 input.clear();
                 std::lock_guard<std::mutex> l(ui_mu);
                 said = shown;
@@ -492,8 +496,7 @@ int main(int argc, char **argv) {
         if (c == '\b') { input.backspace(); return; }
         if (c == '`' || c == '~') { input.clear(); return; }
         if (static_cast<unsigned char>(c) < 0x20) return;
-        input.feed(c);
-        if (input.units.size() > kMaxUnits) { input.backspace(); status = "これ以上は入りません"; }
+        if (!input.feed_within(c, kMaxUnits, SIZE_MAX)) status = "これ以上は入りません";
     };
     for (char c : test_keys) on_char(c);
 
