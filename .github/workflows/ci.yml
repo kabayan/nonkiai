@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libpulse-dev libfreetype-dev libmbedtls-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libpulse-dev libfreetype-dev
       - name: Build
         run: cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
       - name: Test

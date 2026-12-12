@@ -1,5 +1,5 @@
 # Cardputer Zero（Raspberry Pi CM0 / Debian arm64）向けの nonkiai。設計は DESIGN.md。
-# 実機の上でビルドする: sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev python3-pil
+# 実機の上でビルドする: sudo apt install cmake libpulse-dev libfreetype-dev python3-pil
 #   cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
 cmake_minimum_required(VERSION 3.16)
 project(nonkiai_zero C CXX)
@@ -28,8 +28,7 @@ target_compile_definitions(nonkitts_core PUBLIC
 target_compile_options(nonkitts_core PRIVATE -O3 -w)
 
 # ---- ESP-IDF の代わり（shim/）----
-find_library(MBEDCRYPTO mbedcrypto REQUIRED)
-add_library(nk_shim STATIC shim/shim.c)
+add_library(nk_shim STATIC shim/shim.c shim/sha256.c)   # SHA-256 も shim が持つ（外の mbedtls は版で API が違う）
 target_include_directories(nk_shim PUBLIC shim)
 
 # ---- つなぎ（firmware/components/sanotts_embed。nonki_dualcore.c は FreeRTOS なので入れない）----
@@ -39,7 +38,7 @@ add_library(sanotts_embed STATIC
 target_include_directories(sanotts_embed PUBLIC ${EMBED}/include ${SANO}/esp32/main)
 target_compile_definitions(sanotts_embed PRIVATE NONKI_KANJI=1 CHARSET_UTF_8 EN_FRONT_WORK_EXTERN=1 NONKI_ARENA_BYTES=174080)
 target_compile_options(sanotts_embed PRIVATE -O2 -w)
-target_link_libraries(sanotts_embed PUBLIC nonkitts_core nk_shim ${MBEDCRYPTO} m pthread)
+target_link_libraries(sanotts_embed PUBLIC nonkitts_core nk_shim m pthread)
 
 # ---- コマンド: nonkiai-say "文" [-o out.wav]（-o が無ければ PulseAudio で鳴らす）----
 find_library(PULSE_SIMPLE pulse-simple REQUIRED)
@@ -70,10 +69,17 @@ target_sources(nonkiai-zero PRIVATE src/listen.cpp)
 target_link_libraries(nonkiai-zero PRIVATE nonkikws_core)
 
 # ---- ホストの試験（音は出さない）: ctest --test-dir build-zero ----
+# 試験は assert で確かめるので、Release（-DNDEBUG）でも消えないよう -UNDEBUG で組む
 enable_testing()
-add_executable(test_window_cutter tests/test_window_cutter.cpp)   # 聞き取りの窓の切り方（src/window_cutter.h）
+add_executable(test_window_cutter tests/test_window_cutter.cpp)
+target_compile_options(test_window_cutter PRIVATE -UNDEBUG)   # 聞き取りの窓の切り方（src/window_cutter.h）
 target_include_directories(test_window_cutter PRIVATE src)
 add_test(NAME window_cutter COMMAND test_window_cutter)
 add_executable(test_romaji_kana ${FW}/main/test_romaji_kana.cpp)  # ローマ字 → かな（Cardputer と共用）
+target_compile_options(test_romaji_kana PRIVATE -UNDEBUG)
 target_include_directories(test_romaji_kana PRIVATE ${FW}/main)
 add_test(NAME romaji_kana COMMAND test_romaji_kana)
+add_executable(test_sha256 tests/test_sha256.c)                   # shim の SHA-256（FIPS 180-4 の例）
+target_compile_options(test_sha256 PRIVATE -UNDEBUG)
+target_link_libraries(test_sha256 PRIVATE nk_shim)
+add_test(NAME sha256 COMMAND test_sha256)

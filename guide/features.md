@@ -43,7 +43,7 @@ M5Stack の Cardputer Zero（Raspberry Pi CM0、Debian）では、ファーム�
 - **入れ方**（Cardputer Zero の上で、このリポジトリを置いたディレクトリから）:
 
   ```sh
-  sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev python3-pil
+  sudo apt install cmake libpulse-dev libfreetype-dev python3-pil
   cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
   python3 zero/packaging/make_data.py ~/nonkiai-data
   sudo sh zero/packaging/install.sh ~/nonkiai-data
