@@ -565,7 +565,7 @@ int main(int argc, char **argv) {
         if (listening) draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("聞いてるよ…"), kYellow);
         else if (!status.empty()) draw_text(scr, font_s, 4, top + 15, scr.w - 4, fit_tail(font_s, utf8_cps(status), scr.w - 8), kOrange);
         else draw_text(scr, font_s, 4, top + 15, scr.w - 4,
-                       fit_tail(font_s, utf8_cps(said_now.empty() ? "「のんきちゃん」と呼ぶか、ローマ字で入力して Enter" : said_now), scr.w - 8),
+                       fit_tail(font_s, utf8_cps(said_now.empty() ? "「のんきちゃん」か、打ってEnter" : said_now), scr.w - 8),
                        voice.busy ? kCyan : kGrey);
         scr.rect(0, top + 21, scr.w, 1, kGrey);
         // 入力欄: 末尾が見えるよう、2 行に入る分だけ（頭を落とす）
