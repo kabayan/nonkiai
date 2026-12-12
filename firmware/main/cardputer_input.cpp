@@ -86,6 +86,10 @@ void draw()
     d.startWrite();
     d.fillRect(0, top, w, d.height() - top, TFT_BLACK);
     d.setFont(&fonts::efontJA_16);
+    // 起動中の進捗の表示（main.cpp の nk_boot_progress）が中央そろえ・文字の大きさを変えたままにする。左上そろえ・等倍に戻さないと、
+    // 1 行目がカーソルを中心に描かれて上の顔の帯に食い込む
+    d.setTextDatum(top_left);
+    d.setTextSize(1);
     d.setTextWrap(false, false);
     d.setCursor(0, top + 1);
     if (s_status[0] != '\0') {

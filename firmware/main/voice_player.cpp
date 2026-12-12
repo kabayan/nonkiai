@@ -2104,7 +2104,7 @@ bool voice_player_speech_stop(void) {
 nk_say_result_t voice_player_tell_story(uint8_t index) {
 #if CONFIG_NK_BOARD_CARDPUTER
     (void)index;
-    return NK_SAY_NOT_READY;   // Cardputer は物語も話さない（歌と同じく内部 SRAM が足りない）
+    return NK_SAY_UNSUPPORTED;   // Cardputer は物語も話さない（歌と同じく内部 SRAM が足りない）
 #endif
     VoiceAudioGuard guard;
     if (index >= kListenStoryCount) return NK_SAY_EMPTY;
@@ -2124,7 +2124,7 @@ nk_say_result_t voice_player_sing(bool dry, int key) {
 #if CONFIG_NK_BOARD_CARDPUTER
     // Cardputer（PSRAM なし）は歌わない: 前置き・数えの音を常駐で持つと内部 SRAM が数十 KB 減り、ふつうの発話が合成できなくなる
     (void)dry; (void)key;
-    return NK_SAY_NOT_READY;
+    return NK_SAY_UNSUPPORTED;
 #endif
     VoiceAudioGuard guard;
     if (!s_song_text || s_song_len == 0) return NK_SAY_EMPTY;
@@ -2152,6 +2152,7 @@ const char *voice_player_say_result_text(nk_say_result_t r) {
     case NK_SAY_MODEL_WRITE: return "モデル／辞書の書き込み中です（辞書の書き込みの後は、再起動するまでこの状態が続きます）";
     case NK_SAY_BUSY: return "発話中です（終わってからもう一度送ってください）";
     case NK_SAY_QUEUE_FULL: return "発話の待ち行列がいっぱいです";
+    case NK_SAY_UNSUPPORTED: return "この機種では使えません（Cardputer は歌と物語に対応していません）";
     }
     return "不明";
 }

@@ -83,3 +83,20 @@ add_executable(test_sha256 tests/test_sha256.c)                   # shim の SHA
 target_compile_options(test_sha256 PRIVATE -UNDEBUG)
 target_link_libraries(test_sha256 PRIVATE nk_shim)
 add_test(NAME sha256 COMMAND test_sha256)
+
+# ---- 開発用: 録った窓を起動語のモデルにかけ直す（tools/kws_eval.cpp）。EQ なし / あり（firmware と同じマイクの補正。直接の FIR・区間だけ補正）----
+foreach(_eq 0 1)
+    set(_t kws_eval)
+    if(_eq)
+        set(_t kws_eval_eq)
+    endif()
+    add_executable(${_t} tools/kws_eval.cpp
+        ${KWS}/nonkikws_wakehubert/wakehubert.cpp ${KWS}/nonkikws_wakehubert/nonkikws_backend_wakehubert.cpp)
+    target_include_directories(${_t} PRIVATE ${KWS}/nonkikws ${KWS}/nonkikws/include ${KWS}/nonkikws_wakehubert/include
+        ${KWS}/nonkikws_wakehubert ${FW}/data/stt32/sing)
+    target_compile_options(${_t} PRIVATE -O3 -fno-fast-math -ffp-contract=off -w)
+    if(_eq)
+        target_compile_definitions(${_t} PRIVATE NONKIKWS_WH_EQ=1 NONKIKWS_WH_EQ_SEG=1 NONKIKWS_WH_EQ_IMPL=0)
+    endif()
+    target_link_libraries(${_t} PRIVATE nk_shim m)
+endforeach()

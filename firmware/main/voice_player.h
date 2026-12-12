@@ -33,6 +33,7 @@ uint32_t voice_player_synth_failures(void);
 typedef enum {
     NK_SAY_OK, NK_SAY_EMPTY, NK_SAY_TOO_LONG, NK_SAY_NOT_READY, NK_SAY_LISTENING,
     NK_SAY_MODEL_WRITE, NK_SAY_BUSY, NK_SAY_QUEUE_FULL,
+    NK_SAY_UNSUPPORTED,   // この機種では使えない（Cardputer の歌・物語。内部 SRAM が足りない）
 } nk_say_result_t;
 nk_say_result_t voice_player_say_diag(const char *text, bool verbose);
 const char *voice_player_say_result_text(nk_say_result_t result);

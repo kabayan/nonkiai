@@ -390,6 +390,29 @@ char key_char(int code, bool shift) {
     return 0;
 }
 
+// バッテリー（/sys/class/power_supply の type が Battery のもの。Cardputer Zero は bq27220-0）。読めなければ capacity < 0
+struct Battery { int capacity = -1; bool charging = false; };
+Battery read_battery() {
+    Battery b;
+    for (const char *dir : {"/sys/class/power_supply/bq27220-0", "/sys/class/power_supply/BAT0"}) {
+        auto read = [&](const char *name) {
+            char path[128], buf[32] = {0};
+            snprintf(path, sizeof path, "%s/%s", dir, name);
+            FILE *f = fopen(path, "r");
+            if (!f) return std::string();
+            if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+            fclose(f);
+            return std::string(buf, strcspn(buf, "\n"));
+        };
+        const std::string cap = read("capacity");
+        if (cap.empty()) continue;
+        b.capacity = std::clamp(atoi(cap.c_str()), 0, 100);
+        b.charging = read("status") == "Charging";
+        break;
+    }
+    return b;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -515,6 +538,10 @@ int main(int argc, char **argv) {
     for (char c : test_keys) on_char(c);
 
     const int face_h = 98;
+    constexpr int64_t kEscHoldUs = 3000000;
+    int64_t esc_since = 0;                 // ESC を押し始めた時刻（離していれば 0）
+    Battery battery = read_battery();
+    int64_t battery_at = esp_timer_get_time();
     while (running && !g_stop) {
         // キー
         if (kbd >= 0) {
@@ -526,8 +553,13 @@ int main(int argc, char **argv) {
                     if (ev[i].type != EV_KEY) continue;
                     const int code = ev[i].code, val = ev[i].value;
                     if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) { shift = val != 0; continue; }
+                    if (code == KEY_ESC) {
+                        // 公式のアプリと同じく 3 s 押し続けるとランチャーに戻る（"Hold ESC 3s to return home"）。短く押したら話しているのを止めるだけ
+                        if (val == 1) { esc_since = esp_timer_get_time(); voice.stop(); }
+                        else if (val == 0) esc_since = 0;
+                        continue;
+                    }
                     if (val == 0) continue;                       // 離した
-                    if (code == KEY_ESC) on_char(0x1b);
                     else if (code == KEY_ENTER) { if (val == 1) on_char('\n'); }
                     else if (code == KEY_BACKSPACE) on_char('\b');   // 押しっぱなしでも続けて消す
                     else if (val == 1) { const char c = key_char(code, shift); if (c) on_char(c); }
@@ -539,6 +571,8 @@ int main(int argc, char **argv) {
 
         // 顔（firmware/main/main.cpp の draw_face と同じ形を、scale k で大きくする）
         const int64_t now = esp_timer_get_time();
+        if (esc_since && now - esc_since >= kEscHoldUs) break;   // ESC の長押し: ランチャーに戻る
+        if (now - battery_at >= 10000000) { battery = read_battery(); battery_at = now; }   // 10 s ごと
         if (now >= next_blink) { blink_until = now + 150000; next_blink = now + 2500000 + static_cast<int64_t>(rng() % 3500000); }
         const bool blinking = now < blink_until;
         const bool mouth_open = voice.level_now() > 1200.0f;
@@ -556,13 +590,24 @@ int main(int argc, char **argv) {
         if (mouth_open) scr.rect(cx - K(11), cy + K(17), K(22), K(18), kWhite);
         else scr.line(cx - K(11), cy + K(23), cx + K(11), cy + K(23), 3, kWhite);
 
+        // 左上: 戻り方（公式のアプリの "Hold ESC to exit" と同じ）
+        draw_text(scr, font_s, 4, 16, scr.w, utf8_cps("ESC長押し:戻る"), kGrey);
+        // バッテリー（右上）。充電中は「充電」、15 % 以下は橙
+        if (battery.capacity >= 0) {
+            const std::vector<uint32_t> bt = utf8_cps((battery.charging ? "充電 " : "") + std::to_string(battery.capacity) + "%");
+            draw_text(scr, font_s, scr.w - 4 - text_width(font_s, bt), 16, scr.w, bt, battery.capacity <= 15 && !battery.charging ? kOrange : kGrey);
+        }
+
         // しゃべった文（か、知らせ）と入力欄 2 行
         const int top = face_h;
         std::string said_now;
         { std::lock_guard<std::mutex> l(ui_mu); said_now = said; }
         const bool listening = listen_ok && listener.state() == Listener::State::Listening && !voice.speaking();
         if (voice.failed.exchange(false)) status = "うまく話せませんでした（文を短くしてね）";
-        if (listening) draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("聞いてるよ…"), kYellow);
+        if (esc_since) {
+            const int left = static_cast<int>((kEscHoldUs - (now - esc_since) + 999999) / 1000000);
+            draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("ESC を押し続けると戻ります（あと " + std::to_string(left) + " 秒）"), kYellow);
+        } else if (listening) draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("聞いてるよ…"), kYellow);
         else if (!status.empty()) draw_text(scr, font_s, 4, top + 15, scr.w - 4, fit_tail(font_s, utf8_cps(status), scr.w - 8), kOrange);
         else draw_text(scr, font_s, 4, top + 15, scr.w - 4,
                        fit_tail(font_s, utf8_cps(said_now.empty() ? "「のんきちゃん」か、打ってEnter" : said_now), scr.w - 8),
