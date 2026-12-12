@@ -4,7 +4,7 @@ English | [日本語](README.md)
 
 <a id="s1"></a>
 
-nonkiai (Nonki-chan AI) is firmware for playing with plush toys and other toys by voice, using an M5Stack ATOMS3R (ESP32-S3) with an Atomic Voice Base or an M5Stack StackChan. Call it “Nonki-chan” or tap the device and it listens for what you want it to do, then answers aloud. Recognition and speech synthesis run on the device without a cloud service or a smartphone.
+nonkiai (Nonki-chan AI) is firmware for playing with plush toys and other toys by voice, using an M5Stack ATOMS3R (ESP32-S3) with an Atomic Voice Base or an M5Stack StackChan. Call it “Nonki-chan” or tap the device and it listens for what you want it to do, then answers aloud. Recognition and speech synthesis run on the device without a cloud service or a smartphone. It also runs on the M5Stack [Cardputer](guide/features.en.md#cardputer) (speaks what you type) and [Cardputer Zero](guide/features.en.md#cardputer-zero) (as a Linux app).
 
 This repository is a snapshot synced from the development repository. It does not carry that history.
 
@@ -12,6 +12,7 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## Changelog
 
+- 2026-12-12 [Cardputer and Cardputer Zero](guide/features.en.md#cardputer): the Cardputer (no PSRAM) speaks what you type in romaji (no listening or Bluetooth). On the Cardputer Zero it runs as a launcher app with wake-word listening, replies, songs and keyboard input
 - 2026-12-11 [Tells a story when you say "ohanashi"](#story): in plush mode, say "ohanashi" (story) and it tells a short story (for now, three short placeholder folk tales until the real stories are ready; Japanese and English). You can try them from the settings page without speaking. The bundled recognition model (Nonki-chan) now has 21 outputs, including "ohanashi"
 - 2026-12-11 [Change speaking speed and pitch inside a sentence](guide/features.en.md#voicecmd): write a marker such as `###FH` at the start of a sentence (or after 「。」) and that utterance is spoken faster and higher (or slower and lower)
 - 2026-12-11 [StackChan microphone sensitivity](guide/features.en.md#stackchan): the StackChan listening microphone sensitivity can be set in 7 steps from the settings page (default +14 dB)
@@ -152,8 +153,9 @@ flowchart LR
 
 | Item | Details |
 |---|---|
-| Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable |
-| Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp |
+| Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable. With fewer features: M5Stack Cardputer (original model) and Cardputer Zero |
+| Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp. The Cardputer build uses `sdkconfig.defaults.cardputer` (checked with ESP-IDF 5.5) |
+| Cardputer Zero app | C / C++ (`zero/`; CMake, PulseAudio, FreeType). Speech synthesis and wake-word listening use the firmware's sources |
 | Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
 | Speech synthesis | A copy of nonkiTTS (derived from sanoTTS-jp; `firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
 | Web pages | HTML / JavaScript (Web Bluetooth, Web Serial, esptool-js) |
@@ -165,7 +167,7 @@ The weather is fetched from [Open-Meteo](https://open-meteo.com/) by the browser
 
 All models together take about 6 MB (recognition about 1.6 MB, speech synthesis about 1.6 MB, reading dictionary about 3.0 MB; all INT8). They live in the microcontroller's flash memory.
 
-See [Setup](guide/setup.en.md) for the browser pages and [Additional features](guide/features.en.md) for StackChan, servo and speed and pitch controls.
+See [Setup](guide/setup.en.md) for the browser pages and [Additional features](guide/features.en.md) for StackChan, Cardputer, Cardputer Zero, servo and speed and pitch controls.
 
 <a id="s17"></a>
 

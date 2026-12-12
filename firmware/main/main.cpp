@@ -19,6 +19,9 @@
 #include "display_orb.h"
 #include "ble_stream.h"
 #include "board.h"
+#if CONFIG_NK_BOARD_CARDPUTER
+#include "cardputer_input.h"
+#endif
 #include "device_weather.h"
 #include "direction_ir.h"
 #include "imu_sampler.h"
@@ -241,14 +244,18 @@ static void draw_face(bool force = false)
     last_frame = frame;
 
     const int w = M5.Display.width();
+#if CONFIG_NK_BOARD_CARDPUTER
+    const int h = nk::kCardputerFaceHeight;   // 下はローマ字入力の帯（cardputer_input.cpp）
+#else
     const int h = M5.Display.height();
+#endif
     const int cx = w / 2;
     const int eye_cx = cx + eyes.x;
     const int cy = h / 2 + (asleep ? (breath == 0 ? 0 : (breath == 2 ? 2 : 1)) : 0);
     const int eye_cy = cy + eyes.y;
     const uint16_t ink = TFT_WHITE;
     M5.Display.startWrite();
-    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.fillRect(0, 0, w, h, TFT_BLACK);
     if (asleep || blinking) {
         M5.Display.drawLine(eye_cx - 29, eye_cy - 6, eye_cx - 13, eye_cy - 6, ink);
         M5.Display.drawLine(eye_cx + 13, eye_cy - 6, eye_cx + 29, eye_cy - 6, ink);
@@ -586,20 +593,23 @@ extern "C" void app_main(void)
     // DLS-258: 保存した歌の曲（NVS）を読む。BLE の一覧の要求（接続した直後に来うる）が空の置き場に当たらないよう、BLE より前に済ませる
     // （読んだ曲を確かめる解析器の作業領域は PSRAM に取って、すぐ返す。内部 DRAM は mutex の数十 B しか使わない）。
     if (nk_song_store_init() != ESP_OK) ESP_LOGW(kTag, "song store init failed: 歌の追加・「歌って」は使えません");
+#if !CONFIG_NK_BOARD_CARDPUTER  // Cardputer（PSRAM なし）: BLE（約 114 KB）を入れると TTS が内部 SRAM に入らない
     ESP_ERROR_CHECK(nk_ble_init());
+#endif
 
     // M5.begin は IMU とスピーカーの両方の前提なので board 側に一本化してある。
     nk_board_init();
     nk_boot_progress("M5 ok", 5);
 
-#if !CONFIG_NK_BOARD_STACKCHAN
+#if !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_CARDPUTER
     const esp_err_t ir_err = nk_ir_init();
     if (ir_err != ESP_OK) ESP_LOGW(kTag, "IR unavailable: %s", esp_err_to_name(ir_err));
 #else
     // DLS-281: IR の送信（AtomS3R の GPIO47 と、Grove の GPIO2 の RMT）は AtomS3R 専用で、StackChan では止める（nonkiai-stackchan-dev DLS-004。向こうの main.cpp も nk_ir_init を持たない）。
     // GPIO2 は、M5Unified の StackChan の外付け I2C（Port A）の SDA（M5Unified.cpp の _pin_table_i2c_ex_in）で、ここで出力にして RMT をつなぐと、その線を奪う。
     // 初期化しなければ nk_ir_request* は ESP_ERR_INVALID_STATE を返し、IR の送信は起きない。
-    ESP_LOGI(kTag, "IR なし（StackChan）: nk_ir_init を呼ばない");
+    // Cardputer も同じ: 書いた GPIO47 は無く、GPIO2 は Grove の線。PSRAM が無いので RMT とタスクの内部 SRAM も惜しい
+    ESP_LOGI(kTag, "IR なし（StackChan・Cardputer）: nk_ir_init を呼ばない");
 #endif
 
     // IMU の無い機種 (EchoS3R) は nk_imu_init() を呼ばない。想定どおりなのでエラーにはしない
@@ -637,7 +647,11 @@ extern "C" void app_main(void)
     // Reserve stt32's persistent buffers/stacks before sanoTTS builds its
     // filler cache and performs transient frontend allocations in PSRAM.
     log_mem_line("stt32-before");
+#if CONFIG_NK_BOARD_CARDPUTER  // 起動語の待受（約 300 KB）は PSRAM なしでは入らない
+    const esp_err_t listen_err = ESP_ERR_NOT_SUPPORTED;
+#else
     const esp_err_t listen_err = nk_voice_listen_init();
+#endif
     log_mem_line("stt32-after");
     if (listen_err != ESP_OK) ESP_LOGE(kTag, "stt32 init failed: %s", esp_err_to_name(listen_err));
     nk_boot_progress("STT32 init", 8);
@@ -665,6 +679,9 @@ extern "C" void app_main(void)
     if (has_display) {
         M5.Display.setRotation(1);
         M5.Display.fillScreen(TFT_BLACK);
+#if CONFIG_NK_BOARD_CARDPUTER
+        nk_cardputer_input_init();   // 画面は顔の代わりにローマ字入力に使う（ほかの初期化がピンを触り終えた後）
+#endif
 #if CONFIG_NK_BOARD_STACKCHAN
         nk_subtitle_init();   // DLS-093: font 区画があれば字幕を出す
 #endif
@@ -697,6 +714,9 @@ extern "C" void app_main(void)
     bool sing_stop_press = false;      // 歌を止めた押し（離すまで）
     for (;;) {
         M5.update();
+#if CONFIG_NK_BOARD_CARDPUTER
+        if (has_display) nk_cardputer_input_poll();
+#endif
         const uint32_t button_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
         if (M5.BtnA.wasPressed()) {
             nk_imu_note_button(button_ms, true);
@@ -713,7 +733,12 @@ extern "C" void app_main(void)
         }
         if (M5.BtnA.wasClicked() && !sing_stop_press) {
             // 画面のない機種は表示スタイルを切り替えず、NVS にも書かない。発声の試験だけ行う。
-            if (has_display) {
+#if CONFIG_NK_BOARD_CARDPUTER
+            constexpr bool switch_style = false;   // 顔を横向きに固定（下はローマ字入力）。表示の切り替えも NVS への保存もしない
+#else
+            constexpr bool switch_style = true;
+#endif
+            if (has_display && switch_style) {
                 style = nk_display_style_next(style);
                 nk_voice_config_set_display_style(style);
                 if (style == static_cast<uint8_t>(DisplayStyle::Orb)) nk_display_orb_reset_failure();
@@ -748,16 +773,20 @@ extern "C" void app_main(void)
         // 顔の目（draw_face）とサーボ（servo_option.cpp）は同じ瞬きを読む。寝ている間・タップの直後は瞬きが立たない（サーボも動かない）。
         const FaceMood mood = nk_face_mood(button_ms);
         nk_blink_step(button_ms, mood.asleep, mood.happy);
+#if CONFIG_NK_BOARD_CARDPUTER
+        style = static_cast<uint8_t>(DisplayStyle::Face);   // 顔は上の帯に横向きで出すだけ（NVS に横向き以外が残っていても）。回転を決める前に直す
+#endif
         const uint8_t rotation = nk_display_style_is_face(style)
             ? (1 + nk_display_style_face_quarter(style)) % 4 : 1;
+        const bool draw_screen = has_display;
         // 画面のない機種は回転も描画も（オーブのスプライト確保も）しない。後ろの時刻ログとスタック監視は同じように回る。
-        if (has_display && rotation != display_rotation) {
+        if (draw_screen && rotation != display_rotation) {
             M5.Display.setRotation(rotation);
             display_rotation = rotation;
             force_redraw = true;
         }
         bool draw_fallback = false;
-        if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
+        if (draw_screen && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
 #if CONFIG_NK_BOARD_STACKCHAN
             if (force_redraw) M5.Display.fillScreen(TFT_BLACK);
 #endif
@@ -768,12 +797,12 @@ extern "C" void app_main(void)
             }
         }
 #if CONFIG_NK_BOARD_STACKCHAN
-        if (has_display && (nk_display_style_is_face(style) || draw_fallback)) {
+        if (draw_screen && (nk_display_style_is_face(style) || draw_fallback)) {
             draw_face(force_redraw);
             nk_subtitle_draw(force_redraw);   // DLS-093: 顔の下の帯に字幕
         }
 #else
-        if (has_display && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
+        if (draw_screen && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
 #endif
         force_redraw = false;
         if (first_face) {

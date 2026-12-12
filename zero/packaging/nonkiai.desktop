@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Nonkiai
+Exec=/usr/share/nonkiai/bin/nonkiai-zero
+Terminal=false
+Sysplause=true
+Icon=share/images/nonkiai.png
+Type=Application

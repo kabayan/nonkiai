@@ -14,6 +14,44 @@ M5Stack の StackChan（16 MB のフラッシュ）でも、同じリポジト�
 
 書き込みは、書き込みの画面（USB）に StackChan をつなぐと、画面が機種を見分けて StackChan 向けの一式（`firmware/prebuilt-stackchan/`）を使います。別の機種向けのアプリは書かずに止めます（別の機種のアプリを書くと、その端末では起動しなくなるためです）。esptool で書くときは `firmware/prebuilt-stackchan/` で `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` を実行します。
 
+<a id="cardputer"></a>
+
+## Cardputer で使う
+
+M5Stack の Cardputer（初期モデル。ESP32-S3、8 MB のフラッシュ、PSRAM なし）でも、同じリポジトリのファームが動きます。PSRAM が無いので、ATOMS3R より機能を絞っています。
+
+- **できること**: キーボードで打った文を話します。画面の上に顔、下に最後に話した文と入力欄を出します。音量は最大です。
+- **できないこと**: 起動語（聞きとり）、Bluetooth（設定の画面・書き込みの画面のつなぎ）、歌、物語、IMU、赤外線、サーボ。聞きとりと Bluetooth は内部の RAM に入りません。
+- **入力**: ローマ字で打つとひらがなになり、Enter で話します。BS で 1 字、左上の `` ` `` で全部消します。「ん」は `nn` か `n'`、小さい「っ」は子音を重ねます（`kitte`）。`-` は「ー」、`,` は「、」、`.` は「。」です。1 回に入るのは、かなで 36 字までです（長い文は「。」「、」で区切って合成します）。
+- **書き込み**: 書き込みの画面はまだ Cardputer 向けのアプリを知らないので、ESP-IDF 5.5 で組んで書きます。区画表は ATOMS3R と同じです。
+
+  ```sh
+  cd firmware
+  idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" build
+  idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" -p <PORT> flash
+  ```
+
+<a id="cardputer-zero"></a>
+
+## Cardputer Zero で使う
+
+M5Stack の Cardputer Zero（Raspberry Pi CM0、Debian）では、ファームではなく Linux のアプリ（`zero/`）として動きます。声の合成と起動語の聞きとりは、ファームと同じソースを使います。ランチャーの一覧に「Nonkiai」として出ます。
+
+- **できること**: 「のんきちゃん」と呼んで合図の音のあとに話すと返事をします（[認識の言葉](../README.md#features)は同じ。返事も同じ文）。「歌って」で 1 曲歌い、「おはなし」で物語を話します。キーボードで打った文も話します（漢字まじりの文も読めます）。`utatte` と打って Enter でも歌います。ESC でランチャーに戻ります。
+- **できないこと**: 天気（わからないと答えます）、「上」「下」での音量の変更、赤外線、Bluetooth（設定の画面）、設定の保存。
+- **音量**: 起動している間だけ、出力の音量を 100 % にします（終わると元に戻します）。
+- **入れ方**（Cardputer Zero の上で、このリポジトリを置いたディレクトリから）:
+
+  ```sh
+  sudo apt install cmake libpulse-dev libfreetype-dev python3-pil
+  cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
+  python3 zero/packaging/make_data.py ~/nonkiai-data
+  sudo sh zero/packaging/install.sh ~/nonkiai-data
+  systemctl --user restart APPLaunch   # ランチャーの一覧に出なければ
+  ```
+
+- **聞きとりの調整**: 環境変数 `NONKIAI_MIC_GAIN`（マイクの倍率。既定 4）で感度を変えられます。`NONKIAI_DUMP_DIR=<ディレクトリ>` を付けて起動すると、聞きとりにかけた音を WAV で残します。作りは `zero/DESIGN.md` を見てください。
+
 <a id="english"></a>
 
 ## 英語で使う

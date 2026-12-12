@@ -4,7 +4,7 @@
 
 <a id="s1"></a>
 
-nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan だけで、ぬいぐるみやおもちゃを声で遊べるようにするファームウェアです。「のんきちゃん」と呼ぶか本体をたたくと、何をしてほしいかを聞きとり、声で返事をします。聞きとりも音声合成もマイコンの中で動くので、クラウドやスマホにつなぐ必要はありません。
+nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan だけで、ぬいぐるみやおもちゃを声で遊べるようにするファームウェアです。「のんきちゃん」と呼ぶか本体をたたくと、何をしてほしいかを聞きとり、声で返事をします。聞きとりも音声合成もマイコンの中で動くので、クラウドやスマホにつなぐ必要はありません。M5Stack の [Cardputer](guide/features.md#cardputer)（キーボードで打った文を話す）と [Cardputer Zero](guide/features.md#cardputer-zero)（Linux のアプリ）でも動きます。
 
 このリポジトリは、開発用のリポジトリから同期したスナップショットです。履歴は持ちません。
 
@@ -12,6 +12,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 
 ## 更新履歴
 
+- 2026-12-12 [Cardputer と Cardputer Zero に対応](guide/features.md#cardputer): Cardputer（PSRAM なし）ではキーボードのローマ字で打った文を話します（聞きとりと Bluetooth は無し）。Cardputer Zero ではランチャーのアプリとして、起動語の聞きとり・返事・歌・キーボードの入力が動きます
 - 2026-12-11 [「おはなし」で物語を話す](#story): ぬいぐるみモードで「おはなし」と言うと、短い物語を話します（今は本番の物語ができるまでのダミーの昔話 3 話。日本語・英語）。設定の画面から聞きとりなしで試せます。同梱の聞きとりのモデル（のんきちゃん）は「おはなし」の入った 21 出力になりました
 - 2026-12-11 [文の中で話す速さ・高さを変える](guide/features.md#voicecmd): 話させる文の頭か「。」の後に `###FH` のように書くと、その発話だけ速く・高く（遅く・低く）話します
 - 2026-12-11 [StackChan のマイクの感度](guide/features.md#stackchan): StackChan の聞きとりのマイクの感度を、設定の画面から 7 段で変えられます（既定は +14 dB）
@@ -152,8 +153,9 @@ flowchart LR
 
 | 項目 | 内容 |
 |---|---|
-| ハードウェア | M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan（16 MB のフラッシュ）。USB-C ケーブル |
-| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp |
+| ハードウェア | M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan（16 MB のフラッシュ）。USB-C ケーブル。機能を絞って M5Stack の Cardputer（初期モデル）・Cardputer Zero |
+| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp。Cardputer 向けは `sdkconfig.defaults.cardputer`（ESP-IDF 5.5 で確かめた） |
+| Cardputer Zero のアプリ | C / C++（`zero/`。CMake、PulseAudio、FreeType）。声の合成と起動語の聞きとりはファームと同じソース |
 | 聞きとり | nonkiKWS（旧 stt32。ソースの写し `firmware/third_party/stt32` と重み `firmware/data/stt32` を同梱） |
 | 音声合成 | nonkiTTS（sanoTTS-jp から派生）の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |
 | 画面 | HTML / JavaScript（Web Bluetooth・Web Serial、esptool-js） |
@@ -165,7 +167,7 @@ flowchart LR
 
 モデルの大きさは、すべて合わせて約 6 MB です（聞きとり 約 1.6 MB、音声合成 約 1.6 MB、読みの辞書 約 3.0 MB。いずれも INT8）。マイコンのフラッシュメモリに入っています。
 
-ブラウザの画面は[導入と設定](guide/setup.md)、StackChan・サーボ・発話の速さと高さは[追加の使い方](guide/features.md)を見てください。
+ブラウザの画面は[導入と設定](guide/setup.md)、StackChan・Cardputer・Cardputer Zero・サーボ・発話の速さと高さは[追加の使い方](guide/features.md)を見てください。
 
 <a id="s17"></a>
 

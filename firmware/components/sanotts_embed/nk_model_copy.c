@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "nonki_model";
 
@@ -21,6 +22,7 @@ static esp_partition_mmap_handle_t s_handle;
 static bool s_mapped;
 static void *s_copy;
 static size_t s_copy_bytes;
+static const void *s_image;  // 読む先（PSRAM の写し、または flash の写像）
 
 bool nonki_model_open(nonki_weights *w) {
     const esp_partition_t *part = esp_partition_find_first(
@@ -41,6 +43,18 @@ bool nonki_model_open(nonki_weights *w) {
     s_mapped = true;
 
     const size_t n = part->size;
+#if !CONFIG_SPIRAM
+    // PSRAM の無い機種（Cardputer）: 写さず、flash の写像をそのまま読む（16 B 境界は、写像の番地が 4 KB 境界なので満たす）。
+    s_copy_bytes = n;
+    nonki_status s0 = nonki_weights_open(w, ptr, n);
+    if (s0 != NONKI_OK) {
+        ESP_LOGE(TAG, "nonki_weights_open: %s", nonki_strerror(s0));
+        return false;
+    }
+    s_image = ptr;
+    ESP_LOGI(TAG, "重み OK（flash の写像を直接読む）: %" PRIu32 " tensors / base %p", w->n_tensors, (const void *)w->base);
+    return true;
+#endif
     const int64_t t0 = esp_timer_get_time();
     s_copy = heap_caps_aligned_alloc(16, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_copy) {
@@ -48,6 +62,7 @@ bool nonki_model_open(nonki_weights *w) {
         return false;
     }
     memcpy(s_copy, ptr, n);
+    s_image = s_copy;
     s_copy_bytes = n;
     if (memcmp(s_copy, ptr, n) != 0) {
         ESP_LOGE(TAG, "PSRAM の写しが flash と一致しない");
@@ -70,6 +85,7 @@ void nonki_model_close(void) {
         esp_partition_munmap(s_handle);
         s_mapped = false;
     }
+    s_image = NULL;
     if (s_copy) {
         heap_caps_free(s_copy);
         s_copy = NULL;
@@ -79,5 +95,5 @@ void nonki_model_close(void) {
 
 const void *nk_model_image(size_t *partition_bytes) {
     if (partition_bytes) *partition_bytes = s_copy_bytes;
-    return s_copy;
+    return s_image;
 }

@@ -127,7 +127,7 @@ static size_t s_dsp_scratch_cap = 0;
 
 // 利得の計算に使う REG32。確かめられていなければ、いちばん大きい DAC 利得（0xFF）を前提にする（実際の値はそれ以下なので、割れない側）。
 static uint8_t dsp_effective_reg() {
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     // DLS-281: StackChan の AW88298 に、ES8311 の REG32 のような DAC の利得は無い（M5Unified が決めた固定の設定で、音量は M5 のデジタルの音量だけ）。
     // 後ろの利得は M5 の減衰だけ（DAC の利得は 1 倍 = 0 dB の値）として数える。0xFF（+32 dB）で数えると、リミッタ入のとき上限が 1/40 に下がり、声がつぶれる。
     return nk::dsp::kDacRegUnity;
@@ -147,7 +147,7 @@ static void dsp_refresh_live() {
     const float down = nk::dsp::m5_gain(m5, s_spk_mag) * nk::dsp::dac_gain(reg);  // M5 の減衰 × DAC 利得（リミッタより後ろの鎖）
     // リミッタが要るのは、リミッタの後ろの利得が 1 倍を超えるか、ソフトの利得が 1 倍を超える（int16 に収まらない）とき。
     s_dsp.set_live(nk::dsp::limiter_ceiling(m5, s_spk_mag, reg), down > 1.0f || s_dsp.config().gain > 1.0f);
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     s_dsp.set_would_clip_level(0);                        // ES8311 の旧い鎖が無いので、「旧い鎖で割れる標本」は数えない
 #else
     const float g_old = nk::dsp::old_chain_gain(v, s_spk_mag);
@@ -210,7 +210,7 @@ static void dsp_reconcile(bool i2c_ok, const char *why) {
     c.eq = nk::dsp::request_eq(req);
     c.eq_cut_db = nk::dsp::request_eq_cut_db(req);
     s_spk_mag = M5.Speaker.config().magnification;
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER   // Cardputer にも ES8311 は無い（NS4168。音量は M5 のデジタルの音量だけ）
     // DLS-281: StackChan の AW88298 は M5Unified が初期化する（nonkiai-stackchan-dev の voice_player.cpp の dsp_reconcile と同じ組み立て）。ES8311 の REG32 は無いので、
     // I2C は使わない（i2c_ok は見ない）。音量は M5 のデジタルの音量（M5.Speaker.setVolume）だけで掛け、論理音量 v をそのまま M5 の音量にする（M5 の音量 = v。
     // Speaker.begin / end をまたいでも変わらないので、スピーカーが止まっている間も同じ）。ソフトの利得は足さない（リミッタ・EQ は設定どおり PCM に掛かる）。
@@ -462,6 +462,7 @@ public:
     ~VoiceAudioGuard() { if (s_audio_mutex) xSemaphoreGive(s_audio_mutex); }
 };
 static std::atomic<uint32_t> s_tracked(NK_SPEECH_IDLE);
+static std::atomic<uint32_t> s_synth_failures{0};   // 文を合成できなかった回数（Cardputer の入力欄が、受け付けた文の失敗を知らせるのに読む）
 static uint32_t s_next_speech_ticket = 0; // serialized queued producers
 static void cancel_tracked() {
     auto expected = s_tracked.load();
@@ -604,7 +605,11 @@ static bool hts_stream_consumer_cb(const int16_t *samples, size_t count,
 // プリロール 4 チャンク（8,192 sample）を 1 回の playRaw、以後は pull 1 回分（2,048 sample）を
 // 1 回の playRaw（リング 3 本。playRaw はキューが満杯ならブロックする）。isPlaying での先行制限はしない。
 constexpr size_t kTtsPullSamples = 2048;
+#if CONFIG_NK_BOARD_CARDPUTER
+constexpr size_t kTtsPrerollSamples = 2048;  // Cardputer（PSRAM なし）: 内部 SRAM の空きに入る大きさ
+#else
 constexpr size_t kTtsPrerollSamples = 8192;
+#endif
 constexpr int kTtsRingN = 3;
 #if CONFIG_NK_BOARD_STACKCHAN
 // DLS-284（nonkiai-stackchan-dev DLS-085）: 通常の先行は4プル、投入は1プルずつ。StackChan の長い返答は8プル先行、4プルずつ投入する。
@@ -891,7 +896,7 @@ static void show_boot_voice_name() {
              name ? name : (sha8 ? sha8 : "?"));
     nk_boot_voice_name(label);
 }
-static void nk_fillers_preload() {
+[[maybe_unused]] static void nk_fillers_preload() {   // Cardputer のビルドは呼ばない
     const size_t psram_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     const size_t int_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const int64_t t0 = esp_timer_get_time();
@@ -1187,6 +1192,7 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
             }
             if (completed) flush_silence_and_wait();
             else ESP_LOGW(kTag, "[EXACT SYNTH FAILED] %s", esp_err_to_name(err));
+            if (err != ESP_OK && !s_abort_requested.load()) s_synth_failures.fetch_add(1);   // 止めたのではなく合成できなかった
         }
         completed = completed && !s_abort_requested.load();
         if (!completed) M5.Speaker.stop(kVoiceChannel);
@@ -1938,6 +1944,8 @@ void voice_task(void *arg) {
 
 } // namespace
 
+uint32_t voice_player_synth_failures(void) { return s_synth_failures.load(); }
+
 esp_err_t voice_player_init(void) {
     struct InitDone {
         ~InitDone() { s_voice_init_done.store(true); }
@@ -1945,14 +1953,29 @@ esp_err_t voice_player_init(void) {
     // 声（TTS）の初期化。重みは model 区画、辞書は dict・userdict 区画から読む（ファイルシステムは使わない。DLS-234）
     nk_tts_set_boundary_cb(nk_boundary_cb);
     nk_tts_set_progress_cb(nk_boot_progress);
+#if CONFIG_NK_BOARD_CARDPUTER
+    // PSRAM なし: 再生バッファは TTS の作業領域より先に取る（後からでは断片化で取れない）。発話のたびの確保（nk_stream_consumer_cb）はこれを使う
+    s_nk_pre = static_cast<int16_t *>(heap_caps_malloc(kTtsPrerollSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    for (int i = 0; i < kTtsRingN; ++i)
+        s_nk_ring[i] = static_cast<int16_t *>(heap_caps_malloc(kTtsPullSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_nk_pre || !s_nk_ring[0] || !s_nk_ring[1] || !s_nk_ring[2]) {
+        // 1 本でも欠けたら全部返す（nk_stream_consumer_cb は s_nk_pre が nullptr のときだけ確保し直して確かめる）
+        heap_caps_free(s_nk_pre);
+        s_nk_pre = nullptr;
+        for (int i = 0; i < kTtsRingN; ++i) { heap_caps_free(s_nk_ring[i]); s_nk_ring[i] = nullptr; }
+        ESP_LOGE(kTag, "TTS 再生バッファを起動時に確保できない");
+    }
+#endif
     esp_err_t hts_err = nk_tts_init();
     show_boot_voice_name();
     if (hts_err != ESP_OK) {
         ESP_LOGW(kTag, "nk_tts_init failed (%s)。声は使えない（WAV の予備は無い）", esp_err_to_name(hts_err));
     } else {
+#if !CONFIG_NK_BOARD_CARDPUTER  // Cardputer（PSRAM なし）は、合成した音を常駐で持つ余裕がない
         nk_fillers_preload();
         sing_count_prepare("起動時に");      // 歌い出しの直前の「3、2、1。」（sing32 DLS-017）
         sing_intro_prepare("起動時に");      // DLS-339: 「歌を歌うね。」
+#endif
 #if CONFIG_NK_BOARD_STACKCHAN
         nk_boot_progress("歌の前置き", 97);
         // DLS-318: 英語の声は、英語の曲名の前置きを合成する（本体の英語の曲 ID 0・1）
@@ -2079,6 +2102,10 @@ bool voice_player_speech_stop(void) {
 #endif
 
 nk_say_result_t voice_player_tell_story(uint8_t index) {
+#if CONFIG_NK_BOARD_CARDPUTER
+    (void)index;
+    return NK_SAY_NOT_READY;   // Cardputer は物語も話さない（歌と同じく内部 SRAM が足りない）
+#endif
     VoiceAudioGuard guard;
     if (index >= kListenStoryCount) return NK_SAY_EMPTY;
     if (!s_voice_queue || !nk_tts_is_ready()) return NK_SAY_NOT_READY;
@@ -2094,6 +2121,11 @@ nk_say_result_t voice_player_tell_story(uint8_t index) {
 }
 
 nk_say_result_t voice_player_sing(bool dry, int key) {
+#if CONFIG_NK_BOARD_CARDPUTER
+    // Cardputer（PSRAM なし）は歌わない: 前置き・数えの音を常駐で持つと内部 SRAM が数十 KB 減り、ふつうの発話が合成できなくなる
+    (void)dry; (void)key;
+    return NK_SAY_NOT_READY;
+#endif
     VoiceAudioGuard guard;
     if (!s_song_text || s_song_len == 0) return NK_SAY_EMPTY;
     if (key < -24 || key > 24) return NK_SAY_TOO_LONG;

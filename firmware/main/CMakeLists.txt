@@ -3,6 +3,8 @@
 set(NK_STACKCHAN_ONLY_SRCS "")
 if(CONFIG_NK_BOARD_STACKCHAN)
     list(APPEND NK_STACKCHAN_ONLY_SRCS "subtitle.cpp" "stackchan_head.cpp")
+elseif(CONFIG_NK_BOARD_CARDPUTER)
+    list(APPEND NK_STACKCHAN_ONLY_SRCS "cardputer_input.cpp")   # キーボードのローマ字入力（Cardputer のビルドだけ）
 endif()
 
 idf_component_register(
@@ -135,6 +137,8 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_stt32_wake_var_nc")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_board_kind")
 if(CONFIG_NK_BOARD_STACKCHAN)
     set_source_files_properties("app_board_kind.c" PROPERTIES COMPILE_DEFINITIONS "NK_BOARD_KIND=\"stackchan\"")
+elseif(CONFIG_NK_BOARD_CARDPUTER)
+    set_source_files_properties("app_board_kind.c" PROPERTIES COMPILE_DEFINITIONS "NK_BOARD_KIND=\"cardputer\"")
 endif()
 
 option(NONKI_LISTEN_DIAGNOSTICS "Enable developer-only listen/PCM diagnostic CTRL" OFF)
