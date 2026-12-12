@@ -15,6 +15,8 @@ install -m 755 "$ROOT/build-zero/nonkiai-say" /usr/share/nonkiai/bin/nonkiai-say
 for f in model.bin dict.bin stt32w.bin; do install -m 644 "$DATA/$f" /usr/share/nonkiai/$f; done
 # ユーザー辞書は、すでに入っていれば残す
 [ -f /usr/share/nonkiai/userdict.bin ] || install -m 644 "$DATA/userdict.bin" /usr/share/nonkiai/userdict.bin
+install -d /usr/share/nonkiai/songs
+install -m 644 "$ROOT"/firmware/data/songs/S0*.txt /usr/share/nonkiai/songs/   # 歌（日本語の 3 曲）
 install -m 644 "$HERE/nonkiai.desktop" /usr/share/APPLaunch/applications/nonkiai.desktop
 # アイコン: Web 画面のアイコン（docs/icon-192.png）をランチャーの大きさ（90×90）にする
 python3 -c "from PIL import Image; Image.open('$ROOT/docs/icon-192.png').convert('RGBA').resize((90, 90), Image.LANCZOS).save('/usr/share/APPLaunch/share/images/nonkiai.png')"

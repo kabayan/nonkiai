@@ -11,6 +11,7 @@
 // on_reply の返事がこれなら、文ではなく合図の音（firmware の voice_listen.cpp の cue と同じ 2 音）
 inline constexpr const char kCueStart[] = "\x01start";   // 聞き始め: 660 Hz 100 ms → 990 Hz 150 ms（ピポ）
 inline constexpr const char kCueEnd[] = "\x01end";       // 聞き終わり: 990 Hz 100 ms → 660 Hz 150 ms（ポピ）
+inline constexpr const char kSingRequest[] = "\x01sing";  // 「歌って」: 曲を選んで歌う（app_main.cpp）
 
 class Listener {
 public:

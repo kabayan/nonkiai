@@ -62,7 +62,7 @@ std::string Listener::reply_for(const nonkikws_result_t &r, std::string *heard) 
     *heard = nk_listen_intent_name(intent);
     static std::mt19937 rng(static_cast<uint32_t>(esp_timer_get_time()));
     char out[kListenReplyBytes];
-    if (intent == NK_LISTEN_SING) return "ごめんね、ここではまだ歌えないの";
+    if (intent == NK_LISTEN_SING) return kSingRequest;   // 歌は app_main.cpp が曲を選んで歌う
     int index = 0;
     if (intent == NK_LISTEN_STORY) index = static_cast<int>(rng() % kListenStoryCount);
     else if (nk_listen_conversation_row(intent) >= 0 || intent == NK_LISTEN_MORNING || intent == NK_LISTEN_NIGHT)

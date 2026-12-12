@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -231,6 +232,73 @@ struct Voice {
         }
         return !v->abort;
     }
+    // 歌（firmware の voice_player.cpp の do_sing と同じ順）:「歌を歌うね。」（間 0.8 s）「<曲名>。」「3、2、1。」のあと、句ごとに合成しながら歌う。
+    // 合成（このスレッド）が句を足すたびに on_ready が呼ばれ、鳴らすスレッドが start_at の時刻から pcm[0..ready) を順に鳴らす
+    struct SingPlay {
+        std::mutex mu;
+        std::condition_variable cv;
+        const int16_t *pcm = nullptr;
+        size_t total = 0, ready = 0;
+        int64_t start_at = 0;
+        bool done = false;
+    };
+    static inline std::atomic<bool> *s_abort_flag = nullptr;
+    static bool sing_should_abort() { return s_abort_flag && s_abort_flag->load(); }
+    static void sing_ready(void *ctx, const int16_t *pcm, size_t total, size_t ready, int64_t start_at_us) {
+        auto *sp = static_cast<SingPlay *>(ctx);
+        std::lock_guard<std::mutex> l(sp->mu);
+        if (!sp->pcm) sp->start_at = start_at_us;
+        sp->pcm = pcm, sp->total = total, sp->ready = ready;
+        sp->cv.notify_one();
+    }
+    void speak_now(const char *text) { if (!abort) nk_tts_synthesize_text_stream(text, on_samples, this); }
+    void sing(const std::string &score) {
+        char title[64], line[96];
+        speak_now("歌を歌うね。");
+        const std::vector<int16_t> gap(kSampleRate * 8 / 10, 0);
+        if (!abort) on_samples(gap.data(), gap.size(), gap.size(), this);
+        if (nk_tts_sing_title(score.c_str(), title, sizeof title)) { snprintf(line, sizeof line, "%s。", title); speak_now(line); }
+        speak_now("3、2、1。");
+        SingPlay sp;
+        std::thread player([&] {
+            size_t played = 0;
+            std::unique_lock<std::mutex> l(sp.mu);
+            for (;;) {
+                if (abort) return;
+                if (sp.pcm && sp.ready > played && esp_timer_get_time() >= sp.start_at) {
+                    const int16_t *p = sp.pcm + played;
+                    const size_t n = std::min<size_t>(sp.ready - played, 4096);
+                    l.unlock();
+                    on_samples(p, n, sp.total, this);
+                    l.lock();
+                    played += n;
+                    continue;
+                }
+                if (sp.done) {
+                    if (!sp.pcm || played >= sp.ready) return;
+                    sp.start_at = 0;   // 合成が終わった（残りはすぐ鳴らす）
+                    continue;
+                }
+                sp.cv.wait_for(l, std::chrono::milliseconds(10));   // 句が足されるか、鳴らし始める時刻を待つ
+            }
+        });
+        int16_t *pcm = nullptr;
+        size_t n = 0;
+        nk_sing_report_t rep{};
+        s_abort_flag = &abort;
+        const esp_err_t r = abort ? ESP_FAIL : nk_tts_sing_render(score.c_str(), 5 /* firmware の kSongDefaultKey */, &pcm, &n,
+                                                                    sing_should_abort, &rep, sing_ready, &sp);
+        {
+            std::lock_guard<std::mutex> l(sp.mu);
+            if (r == ESP_OK) sp.pcm = pcm, sp.total = n, sp.ready = n;
+            sp.done = true;
+            sp.cv.notify_one();
+        }
+        player.join();
+        fprintf(stderr, "[SING] %s 句 %d / 曲 %u ms / 合成 %u ms / 合成÷音の最大 %.3f %s\n", r == ESP_OK ? "完了" : "失敗",
+                rep.phrases, (unsigned)rep.audio_ms, (unsigned)rep.synth_ms, rep.worst_x1000 / 1000.0, rep.error);
+        free(pcm);
+    }
     void run() {
         for (;;) {
             std::string text;
@@ -255,6 +323,13 @@ struct Voice {
                 }
                 on_samples(pcm.data(), pcm.size(), pcm.size(), this);
                 pa_simple_drain(pa, nullptr);
+                busy = false;
+                continue;
+            }
+            if (text.rfind(kSingRequest, 0) == 0) {   // kSingRequest + 曲のテキスト
+                sing(text.substr(strlen(kSingRequest)));
+                if (abort) pa_simple_flush(pa, nullptr);
+                else pa_simple_drain(pa, nullptr);
                 busy = false;
                 continue;
             }
@@ -347,10 +422,41 @@ int main(int argc, char **argv) {
     std::string said, status = voice_ok ? "" : "声が使えません";
     // 起動語で呼ばれたときの返事（聞き取りのスレッドから来る。画面の文は ui_mu で守る）
     std::mutex ui_mu;
+    // 歌える曲（/usr/share/nonkiai/songs/*.txt。firmware/data/songs の日本語の 3 曲）
+    std::vector<std::string> songs;
+    {
+        const char *d = getenv("NONKIAI_DATA");
+        const std::string dir = std::string(d && *d ? d : "/usr/share/nonkiai") + "/songs/";
+        for (const char *name : {"S01_jingle_bells_ja.txt", "S02_donguri_korokoro.txt", "S03_haru_yo_koi.txt"})
+            if (FILE *f = fopen((dir + name).c_str(), "rb")) {
+                std::string t;
+                char b[4096];
+                for (size_t k; (k = fread(b, 1, sizeof b, f)) > 0;) t.append(b, k);
+                fclose(f);
+                songs.push_back(t);
+            }
+    }
+    std::mt19937 song_rng(static_cast<uint32_t>(esp_timer_get_time()));
+    // 曲を選んで歌う。画面の文は「♪ 曲名」
+    auto sing = [&]() -> std::string {
+        if (songs.empty()) { voice.say("ごめんね、歌える曲がないの"); return "歌える曲がない（songs/）"; }
+        const std::string &score = songs[song_rng() % songs.size()];
+        voice.stop();
+        voice.say(std::string(kSingRequest) + score);
+        char title[64] = "";
+        nk_tts_sing_title(score.c_str(), title, sizeof title);
+        return std::string("♪ ") + title;
+    };
     Listener listener;
     const bool listen_ok = voice_ok && listener.start([&] { return voice.speaking(); },
         [&](const std::string &heard, const std::string &reply) {
             if (reply.empty()) return;
+            if (reply == kSingRequest) {
+                const std::string shown = sing();
+                std::lock_guard<std::mutex> l(ui_mu);
+                said = shown;
+                return;
+            }
             voice.say(reply);
             if (reply == kCueStart || reply == kCueEnd) return;   // 合図の音は画面の文を変えない
             std::lock_guard<std::mutex> l(ui_mu);
@@ -369,6 +475,13 @@ int main(int argc, char **argv) {
             const std::string text = input.text();
             if (text.empty()) return;
             if (!voice_ok) { status = "声が使えません"; return; }
+            if (text == "うたって" || text == "うたって。") {   // 「歌って」と打ったら歌う
+                const std::string shown = sing();
+                input.clear();
+                std::lock_guard<std::mutex> l(ui_mu);
+                said = shown;
+                return;
+            }
             voice.stop();   // 話している途中なら止めて、新しい文を話す
             voice.say(text);
             std::lock_guard<std::mutex> l(ui_mu);
