@@ -46,3 +46,22 @@ find_library(PULSE_SIMPLE pulse-simple REQUIRED)
 find_library(PULSE pulse REQUIRED)
 add_executable(nonkiai-say src/say_main.c)
 target_link_libraries(nonkiai-say PRIVATE sanotts_embed ${PULSE_SIMPLE} ${PULSE})
+
+# ---- APPLaunch のアプリ: nonkiai-zero（画面・キー・声）----
+find_package(Freetype REQUIRED)
+add_executable(nonkiai-zero src/app_main.cpp)
+target_include_directories(nonkiai-zero PRIVATE ${FW}/main)   # romaji_kana.h（Cardputer と同じローマ字の表）、listen_messages.h ほか（返事の文。ヘッダだけ）
+target_link_libraries(nonkiai-zero PRIVATE sanotts_embed Freetype::Freetype ${PULSE_SIMPLE} ${PULSE})
+target_compile_options(nonkiai-zero PRIVATE -O2 -Wall)
+
+# ---- 起動語（nonkikws_wakehubert の推論と nonkikws_policy の判定。firmware と同じ写し）----
+set(KWS ${FW}/third_party/stt32/firmware/components)
+add_library(nonkikws_core STATIC
+    ${KWS}/nonkikws_wakehubert/wakehubert.cpp ${KWS}/nonkikws_wakehubert/nonkikws_backend_wakehubert.cpp
+    ${KWS}/nonkikws/nonkikws_policy.c)
+target_include_directories(nonkikws_core PUBLIC ${KWS}/nonkikws ${KWS}/nonkikws/include ${KWS}/nonkikws_wakehubert/include
+    PRIVATE ${KWS}/nonkikws_wakehubert ${FW}/data/stt32/sing)   # qlayout.h（stt32w.bin の重みと組）
+target_compile_options(nonkikws_core PRIVATE -O2 -fno-fast-math -ffp-contract=off -w)
+target_link_libraries(nonkikws_core PUBLIC nk_shim m)
+target_sources(nonkiai-zero PRIVATE src/listen.cpp)
+target_link_libraries(nonkiai-zero PRIVATE nonkikws_core)

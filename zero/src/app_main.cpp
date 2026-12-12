@@ -1,0 +1,428 @@
+// nonkiai-zero: Cardputer Zero の APPLaunch のアプリ。上に顔、その下にしゃべった文と入力欄。
+// キーボードのローマ字をひらがなにし（firmware/main/romaji_kana.h）、Enter でしゃべる。BS で 1 字、` で全部消す。ESC でランチャーに戻る。
+// 画面は APPLAUNCH_LINUX_FBDEV_DEVICE（無ければ /dev/fb0。320×170 RGB565）、キーは APPLAUNCH_LINUX_KEYBOARD_DEVICE
+// （無ければ名前が tca8418 の evdev）。音は PulseAudio（PipeWire）。
+// 試験用: --keys "konnnichiha\n"（起動後にその字を打ったことにする。\n は Enter、\e は ESC）
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <pulse/simple.h>
+
+#include "esp_timer.h"
+#include "listen.h"
+#include "nk_tts.h"
+#include "romaji_kana.h"
+
+namespace {
+
+constexpr int kSampleRate = 22050;
+constexpr size_t kMaxUnits = 100;   // 入力欄のかなの単位の上限（長い文は nk_tts が。で分けて合成する）
+
+uint16_t rgb(int r, int g, int b) { return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
+const uint16_t kBlack = 0, kWhite = 0xFFFF, kCyan = rgb(0, 220, 255), kYellow = rgb(255, 220, 0), kGrey = rgb(90, 90, 90),
+               kOrange = rgb(255, 150, 0);
+
+// ---- 画面（裏の画像に描き、まとめて fb へ写す）----
+struct Screen {
+    int fd = -1, w = 0, h = 0, stride = 0;
+    uint8_t *mem = nullptr;
+    size_t len = 0;
+    std::vector<uint16_t> buf;
+
+    bool open(const char *path) {
+        fd = ::open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0) { perror(path); return false; }
+        fb_var_screeninfo v{};
+        fb_fix_screeninfo f{};
+        if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &f) || v.bits_per_pixel != 16) {
+            fprintf(stderr, "%s: RGB565 の fb ではない\n", path);
+            return false;
+        }
+        w = static_cast<int>(v.xres), h = static_cast<int>(v.yres), stride = static_cast<int>(f.line_length);
+        len = f.smem_len;
+        mem = static_cast<uint8_t *>(mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+        if (mem == MAP_FAILED) { perror("mmap fb"); return false; }
+        buf.assign(static_cast<size_t>(w) * h, kBlack);
+        return true;
+    }
+    void present() {
+        for (int y = 0; y < h; ++y) memcpy(mem + static_cast<size_t>(y) * stride, &buf[static_cast<size_t>(y) * w], static_cast<size_t>(w) * 2);
+    }
+    void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < w && y < h) buf[static_cast<size_t>(y) * w + x] = c; }
+    void rect(int x, int y, int rw, int rh, uint16_t c) { for (int j = y; j < y + rh; ++j) for (int i = x; i < x + rw; ++i) px(i, j, c); }
+    void circle(int cx, int cy, int r, uint16_t c) {
+        for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) if (i * i + j * j <= r * r) px(cx + i, cy + j, c);
+    }
+    void line(int x0, int y0, int x1, int y1, int th, uint16_t c) {   // 太さ th の線（点ごとに小さな四角を置く）
+        const int n = std::max(std::abs(x1 - x0), std::abs(y1 - y0));
+        for (int k = 0; k <= n; ++k) {
+            const int x = x0 + (n ? (x1 - x0) * k / n : 0), y = y0 + (n ? (y1 - y0) * k / n : 0);
+            rect(x - th / 2, y - th / 2, th, th, c);
+        }
+    }
+};
+
+// ---- 日本語の字（FreeType + Noto Sans CJK）----
+struct Font {
+    FT_Library lib = nullptr;
+    FT_Face face = nullptr;
+    int px_size = 16;
+    struct Glyph { int w, h, left, top, adv; std::vector<uint8_t> a; };
+    std::map<uint32_t, Glyph> cache;
+
+    bool open(const char *path, int size) {
+        // .ttc の 0 番が Noto Sans CJK JP（fc-match "Noto Sans CJK JP" で確かめた）
+        if (FT_Init_FreeType(&lib) || FT_New_Face(lib, path, 0, &face)) return false;
+        px_size = size;
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(size));
+        return true;
+    }
+    const Glyph &glyph(uint32_t cp) {
+        auto it = cache.find(cp);
+        if (it != cache.end()) return it->second;
+        Glyph g{0, 0, 0, 0, px_size / 2, {}};
+        if (FT_Load_Char(face, cp, FT_LOAD_RENDER) == 0) {
+            const FT_GlyphSlot s = face->glyph;
+            g = {static_cast<int>(s->bitmap.width), static_cast<int>(s->bitmap.rows), s->bitmap_left, s->bitmap_top,
+                 static_cast<int>(s->advance.x >> 6), {}};
+            for (int y = 0; y < g.h; ++y)
+                g.a.insert(g.a.end(), s->bitmap.buffer + y * s->bitmap.pitch, s->bitmap.buffer + y * s->bitmap.pitch + g.w);
+        }
+        return cache.emplace(cp, std::move(g)).first->second;
+    }
+};
+
+std::vector<uint32_t> utf8_cps(const std::string &s) {
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < s.size();) {
+        const uint8_t c = static_cast<uint8_t>(s[i]);
+        const int n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        uint32_t cp = n == 1 ? c : c & (0x3F >> (n - 1));
+        for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<uint8_t>(s[i + k]) & 0x3F);
+        out.push_back(cp);
+        i += static_cast<size_t>(n);
+    }
+    return out;
+}
+
+int text_width(Font &f, const std::vector<uint32_t> &cps) {
+    int w = 0;
+    for (uint32_t cp : cps) w += f.glyph(cp).adv;
+    return w;
+}
+
+// (x, base) から描き、右端 xmax を超えたら打ち切る。描いた後の x を返す
+int draw_text(Screen &s, Font &f, int x, int base, int xmax, const std::vector<uint32_t> &cps, uint16_t color) {
+    const int r = color >> 11, g = (color >> 5) & 0x3F, b = color & 0x1F;
+    for (uint32_t cp : cps) {
+        const Font::Glyph &gl = f.glyph(cp);
+        if (x + gl.adv > xmax) break;
+        for (int y = 0; y < gl.h; ++y)
+            for (int i = 0; i < gl.w; ++i) {
+                const int a = gl.a[static_cast<size_t>(y) * gl.w + i];
+                if (a == 0) continue;
+                const int px = x + gl.left + i, py = base - gl.top + y;
+                if (px < 0 || py < 0 || px >= s.w || py >= s.h) continue;
+                const uint16_t d = s.buf[static_cast<size_t>(py) * s.w + px];
+                const int dr = d >> 11, dg = (d >> 5) & 0x3F, db = d & 0x1F;
+                s.buf[static_cast<size_t>(py) * s.w + px] = static_cast<uint16_t>(
+                    ((dr + (r - dr) * a / 255) << 11) | ((dg + (g - dg) * a / 255) << 5) | (db + (b - db) * a / 255));
+            }
+        x += gl.adv;
+    }
+    return x;
+}
+
+// 先頭から 1 字ずつ落として width に収める（頭に「…」）
+std::vector<uint32_t> fit_tail(Font &f, std::vector<uint32_t> cps, int width) {
+    if (text_width(f, cps) <= width) return cps;
+    const uint32_t ell = 0x2026;
+    while (!cps.empty() && text_width(f, cps) + f.glyph(ell).adv > width) cps.erase(cps.begin());
+    cps.insert(cps.begin(), ell);
+    return cps;
+}
+
+// ---- 声（合成と再生は別のスレッド。口の開きは、いま鳴っている音の大きさで決める）----
+struct Voice {
+    pa_simple *pa = nullptr;
+    std::thread th;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> queue;
+    std::deque<std::pair<int64_t, float>> levels;   // (鳴る時刻 us, RMS)
+    std::atomic<bool> abort{false}, quit{false}, busy{false};
+
+    bool start() {
+        const pa_sample_spec ss = {PA_SAMPLE_S16LE, kSampleRate, 1};
+        int err = 0;
+        pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_PLAYBACK, nullptr, "voice", &ss, nullptr, nullptr, &err);
+        if (!pa) { fprintf(stderr, "pa_simple_new: %d\n", err); return false; }
+        th = std::thread([this] { run(); });
+        return true;
+    }
+    void say(const std::string &text) {
+        std::lock_guard<std::mutex> l(mu);
+        queue.push_back(text);
+        cv.notify_one();
+    }
+    void stop() {
+        abort = true;
+        std::lock_guard<std::mutex> l(mu);
+        queue.clear();
+    }
+    void shutdown() {
+        quit = true;
+        stop();
+        cv.notify_one();
+        if (th.joinable()) th.join();
+        if (pa) pa_simple_free(pa);
+    }
+    bool speaking() {
+        std::lock_guard<std::mutex> l(mu);
+        return busy || !queue.empty();
+    }
+    float level_now() {
+        const int64_t now = esp_timer_get_time();
+        std::lock_guard<std::mutex> l(mu);
+        while (levels.size() > 1 && levels[1].first <= now) levels.pop_front();
+        if (levels.empty() || levels.front().first > now || now - levels.front().first > 50000) return 0.0f;
+        return levels.front().second;
+    }
+    static bool on_samples(const int16_t *s, size_t n, size_t, void *u) {
+        auto *v = static_cast<Voice *>(u);
+        for (size_t off = 0; off < n && !v->abort; off += 512) {
+            const size_t m = std::min<size_t>(512, n - off);
+            double sum = 0;
+            for (size_t i = 0; i < m; ++i) sum += static_cast<double>(s[off + i]) * s[off + i];
+            if (pa_simple_write(v->pa, s + off, m * 2, nullptr) < 0) return false;
+            const int64_t lat = static_cast<int64_t>(pa_simple_get_latency(v->pa, nullptr));
+            const int64_t at = esp_timer_get_time() + lat - static_cast<int64_t>(m) * 1000000 / kSampleRate;
+            std::lock_guard<std::mutex> l(v->mu);
+            v->levels.emplace_back(at, static_cast<float>(std::sqrt(sum / m)));
+        }
+        return !v->abort;
+    }
+    void run() {
+        for (;;) {
+            std::string text;
+            {
+                std::unique_lock<std::mutex> l(mu);
+                cv.wait(l, [this] { return quit || !queue.empty(); });
+                if (quit) return;
+                text = queue.front();
+                queue.pop_front();
+                busy = true;   // 取り出すのと同じ排他の中で立てる（speaking() が隙間で偽にならない）
+            }
+            abort = false;
+            const esp_err_t r = nk_tts_synthesize_text_stream(text.c_str(), on_samples, this);
+            if (abort) pa_simple_flush(pa, nullptr);
+            else pa_simple_drain(pa, nullptr);
+            if (r != ESP_OK && !abort) fprintf(stderr, "合成に失敗: %s\n", esp_err_to_name(r));
+            busy = false;
+        }
+    }
+};
+
+// ---- キー（evdev）----
+int open_keyboard() {
+    if (const char *p = getenv("APPLAUNCH_LINUX_KEYBOARD_DEVICE"); p && *p) {
+        const int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) return fd;
+    }
+    for (int i = 0; i < 32; ++i) {
+        char path[32], name[128] = {0};
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        ioctl(fd, EVIOCGNAME(sizeof name), name);
+        if (strstr(name, "tca8418")) return fd;
+        close(fd);
+    }
+    return -1;
+}
+
+// Linux のキーコード → 打った字（Shift つき）。字にならないキーは 0
+char key_char(int code, bool shift) {
+    static const char *const kRows[][2] = {
+        {"1234567890-=", "!@#$%^&*()_+"},   // KEY_1(2) .. KEY_EQUAL(13)
+        {"qwertyuiop[]", "QWERTYUIOP{}"},   // KEY_Q(16) .. KEY_RIGHTBRACE(27)
+        {"asdfghjkl;'`", "ASDFGHJKL:\"~"},  // KEY_A(30) .. KEY_GRAVE(41)
+        {"\\zxcvbnm,./", "|ZXCVBNM<>?"},    // KEY_BACKSLASH(43) .. KEY_SLASH(53)
+    };
+    static const int kStart[] = {KEY_1, KEY_Q, KEY_A, KEY_BACKSLASH};
+    if (code == KEY_SPACE) return ' ';
+    for (int r = 0; r < 4; ++r) {
+        const int i = code - kStart[r];
+        if (i >= 0 && i < static_cast<int>(strlen(kRows[r][0]))) return kRows[r][shift ? 1 : 0][i];
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    std::string test_keys;
+    for (int i = 1; i < argc; ++i)
+        if (strcmp(argv[i], "--keys") == 0 && i + 1 < argc) test_keys = argv[++i];
+    for (size_t p; (p = test_keys.find("\\n")) != std::string::npos;) test_keys.replace(p, 2, "\n");
+    for (size_t p; (p = test_keys.find("\\e")) != std::string::npos;) test_keys.replace(p, 2, "\x1b");
+
+    Screen scr;
+    const char *fb = getenv("APPLAUNCH_LINUX_FBDEV_DEVICE");
+    if (!scr.open(fb && *fb ? fb : "/dev/fb0")) return 1;
+    Font font_l, font_s;
+    const char *ttc = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+    if (!font_l.open(ttc, 20) || !font_s.open(ttc, 16)) { fprintf(stderr, "font %s\n", ttc); return 1; }
+    const int kbd = open_keyboard();
+    if (kbd < 0) fprintf(stderr, "キーボードが見つからない\n");
+
+    // 起動中の表示
+    scr.rect(0, 0, scr.w, scr.h, kBlack);
+    draw_text(scr, font_s, 8, scr.h / 2, scr.w, utf8_cps("のんきちゃんを起こしています…"), kCyan);
+    scr.present();
+    if (nk_tts_init() != ESP_OK) {
+        draw_text(scr, font_s, 8, scr.h / 2 + 24, scr.w, utf8_cps("声の準備に失敗しました（ESC で戻る）"), kOrange);
+        scr.present();
+    }
+    Voice voice;
+    const bool voice_ok = nk_tts_is_ready() && voice.start();
+
+    nk::RomajiInput input;
+    std::string said, status = voice_ok ? "" : "声が使えません";
+    // 起動語で呼ばれたときの返事（聞き取りのスレッドから来る。画面の文は ui_mu で守る）
+    std::mutex ui_mu;
+    Listener listener;
+    const bool listen_ok = voice_ok && listener.start([&] { return voice.speaking(); },
+        [&](const std::string &heard, const std::string &reply) {
+            if (reply.empty()) return;
+            voice.say(reply);
+            std::lock_guard<std::mutex> l(ui_mu);
+            said = heard.empty() ? reply : "「" + heard + "」" + reply;
+        });
+    if (voice_ok && !listen_ok) status = "起動語は使えません（stt32w.bin）";
+    bool shift = false, running = true;
+    std::mt19937 rng(static_cast<uint32_t>(esp_timer_get_time()));
+    int64_t next_blink = esp_timer_get_time() + 2000000, blink_until = 0;
+
+    auto on_char = [&](char c) {
+        status.clear();
+        if (c == 0x1b) { running = false; return; }
+        if (c == '\n') {
+            input.flush();
+            const std::string text = input.text();
+            if (text.empty()) return;
+            if (!voice_ok) { status = "声が使えません"; return; }
+            voice.stop();   // 話している途中なら止めて、新しい文を話す
+            voice.say(text);
+            std::lock_guard<std::mutex> l(ui_mu);
+            said = text;
+            input.clear();
+            return;
+        }
+        if (c == '\b') { input.backspace(); return; }
+        if (c == '`' || c == '~') { input.clear(); return; }
+        if (static_cast<unsigned char>(c) < 0x20) return;
+        input.feed(c);
+        if (input.units.size() > kMaxUnits) { input.backspace(); status = "これ以上は入りません"; }
+    };
+    for (char c : test_keys) on_char(c);
+
+    const int face_h = 98;
+    while (running) {
+        // キー
+        if (kbd >= 0) {
+            pollfd pfd{kbd, POLLIN, 0};
+            if (poll(&pfd, 1, 33) > 0) {
+                input_event ev[32];
+                const ssize_t n = read(kbd, ev, sizeof ev);
+                for (ssize_t i = 0; i < n / static_cast<ssize_t>(sizeof ev[0]); ++i) {
+                    if (ev[i].type != EV_KEY) continue;
+                    const int code = ev[i].code, val = ev[i].value;
+                    if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) { shift = val != 0; continue; }
+                    if (val == 0) continue;                       // 離した
+                    if (code == KEY_ESC) on_char(0x1b);
+                    else if (code == KEY_ENTER) { if (val == 1) on_char('\n'); }
+                    else if (code == KEY_BACKSPACE) on_char('\b');   // 押しっぱなしでも続けて消す
+                    else if (val == 1) { const char c = key_char(code, shift); if (c) on_char(c); }
+                }
+            }
+        } else {
+            usleep(33000);
+        }
+
+        // 顔（firmware/main/main.cpp の draw_face と同じ形を、scale k で大きくする）
+        const int64_t now = esp_timer_get_time();
+        if (now >= next_blink) { blink_until = now + 150000; next_blink = now + 2500000 + static_cast<int64_t>(rng() % 3500000); }
+        const bool blinking = now < blink_until;
+        const bool mouth_open = voice.level_now() > 1200.0f;
+        const float k = 1.45f;
+        auto K = [k](float v) { return static_cast<int>(std::lround(v * k)); };
+        const int cx = scr.w / 2, cy = (face_h - K(49)) / 2 + K(14);
+        scr.rect(0, 0, scr.w, scr.h, kBlack);
+        if (blinking) {
+            scr.line(cx - K(29), cy - K(6), cx - K(13), cy - K(6), 3, kWhite);
+            scr.line(cx + K(13), cy - K(6), cx + K(29), cy - K(6), 3, kWhite);
+        } else {
+            scr.circle(cx - K(21), cy - K(7), K(7), kWhite);
+            scr.circle(cx + K(21), cy - K(7), K(7), kWhite);
+        }
+        if (mouth_open) scr.rect(cx - K(11), cy + K(17), K(22), K(18), kWhite);
+        else scr.line(cx - K(11), cy + K(23), cx + K(11), cy + K(23), 3, kWhite);
+
+        // しゃべった文（か、知らせ）と入力欄 2 行
+        const int top = face_h;
+        std::string said_now;
+        { std::lock_guard<std::mutex> l(ui_mu); said_now = said; }
+        const bool listening = listen_ok && listener.state() == Listener::State::Listening && !voice.speaking();
+        if (listening) draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("聞いてるよ…"), kYellow);
+        else if (!status.empty()) draw_text(scr, font_s, 4, top + 15, scr.w - 4, fit_tail(font_s, utf8_cps(status), scr.w - 8), kOrange);
+        else draw_text(scr, font_s, 4, top + 15, scr.w - 4,
+                       fit_tail(font_s, utf8_cps(said_now.empty() ? "「のんきちゃん」と呼ぶか、ローマ字で入力して Enter" : said_now), scr.w - 8),
+                       voice.busy ? kCyan : kGrey);
+        scr.rect(0, top + 21, scr.w, 1, kGrey);
+        // 入力欄: 末尾が見えるよう、2 行に入る分だけ（頭を落とす）
+        const std::vector<uint32_t> pend = utf8_cps(input.pending + "_");
+        const int line_w = scr.w - 8;
+        std::vector<uint32_t> kana = fit_tail(font_l, utf8_cps(input.text()), 2 * line_w - text_width(font_l, pend) - font_l.px_size);
+        std::vector<uint32_t> all = kana;
+        all.insert(all.end(), pend.begin(), pend.end());
+        size_t split = all.size();   // 1 行目に入る字数
+        for (int w = 0, i = 0; i < static_cast<int>(all.size()); ++i) {
+            w += font_l.glyph(all[i]).adv;
+            if (w > line_w) { split = static_cast<size_t>(i); break; }
+        }
+        int x = 4, base = top + 44;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (i == split) { x = 4; base += 25; }
+            x = draw_text(scr, font_l, x, base, scr.w, {all[i]}, i < kana.size() ? kWhite : kYellow);
+        }
+        scr.present();
+    }
+    if (listen_ok) listener.stop();
+    voice.shutdown();
+    scr.rect(0, 0, scr.w, scr.h, kBlack);
+    scr.present();
+    return 0;
+}

@@ -22,7 +22,11 @@ zero/
   shim/                 ESP-IDF の代わり: esp_log・esp_heap_caps（malloc）・esp_partition（区画 = $NONKIAI_DATA/<label>.bin を mmap）
                         esp_timer・nvs（保存しない）・esp_crc・portMUX（pthread）・sdkconfig.h（空）
   src/say_main.c        nonkiai-say: 文を合成して鳴らす / WAV に書く（Z1）
-  （Z2 以降）src/app_main.cpp ほか: 画面（fb に顔・しゃべった文・入力欄）、キー（evdev → romaji_kana.h）、音（PulseAudio）
+  src/app_main.cpp      nonkiai-zero: APPLaunch のアプリ。画面（fb に顔・しゃべった文・入力欄。字は FreeType + Noto Sans CJK）、
+                        キー（evdev → firmware/main/romaji_kana.h）、声（PulseAudio。口は鳴っている音の大きさで開く）（Z2）
+  src/listen.cpp        起動語（Z3）: マイク 16 kHz → 音の立ち上がりの 0.5 s 前から 3 s の窓 → nonkikws_wakehubert → nonkikws_policy。
+                        呼ばれたら「なあに？」と返し、次の発話の意図に firmware/main/listen_messages.h の返事をする
+  packaging/            make_data.py（データを作る）・install.sh（/usr/share/nonkiai と APPLaunch に入れる）・nonkiai.desktop
 ```
 
 - 合成のコアは `firmware/third_party/sanoTTS-jp/csrc`、つなぎは `firmware/components/sanotts_embed`（`nk_tts.c` ほか）と `esp32/main` の `nonki_kanji.c`・`nonki_dict.c`。どれも書き換えない。
@@ -36,14 +40,20 @@ zero/
 | 段階 | 内容 | 状態 |
 |---|---|---|
 | Z1 | shim と TTS を実機でビルド。`nonkiai-say` で合成・再生 | 済: 漢字まじりの文で xRT 0.67（1 コア）、PulseAudio で鳴る |
-| Z2 | APPLaunch のアプリ: 画面（顔・しゃべった文・入力欄）、キーのローマ字入力、ESC で戻る | |
-| Z3 | マイク + 起動語（`nonkikws_wakehubert` のホスト用の経路。重みは `stt32w.bin`） | |
-| Z4 | BlueZ の BLE で WebUI とつなぐ（`wire_format.h` の約束のまま） | |
+| Z2 | APPLaunch のアプリ: 画面（顔・しゃべった文・入力欄）、キーのローマ字入力、ESC で戻る | 済: 待機中 RSS 18 MB・CPU 5 % |
+| Z3 | マイク + 起動語（`nonkikws_wakehubert` のホスト用の経路。重みは `stt32w.bin`） | 済: 推論 0.5 s/窓。スピーカーから流した TTS の「のんきちゃん」で起動・返事まで通った。人の声での精度は未確認 |
+| Z4 | BlueZ の BLE で WebUI とつなぐ（`wire_format.h` の約束のまま） | 未着手（要るかどうかを決めてから） |
+
+注意:
+- マイク（ES8389）の音は小さい（ピーク -30 dBFS ほど）。聞き取りの前にデジタルで 8 倍（+18 dB）する。`NONKIAI_MIC_GAIN` で変えられる（4 倍では起動語の確率が足りず、8・16 倍で起動した）。
+- 天気は知らない（「まだわからないの」と答える）。歌は歌わない（firmware の歌の経路は持ってきていない）。設定は保存しない（NVS の代わりは無い）。
 
 ## ビルドと試し方（実機の上）
 
 ```sh
 sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev
 cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
+python3 zero/packaging/make_data.py ~/nonkiai-data          # （Mac で作って送ってもよい）
 NONKIAI_DATA=~/nonkiai-data ./build-zero/nonkiai-say "こんにちは、のんきちゃんです。" [-o out.wav]
+sudo sh zero/packaging/install.sh ~/nonkiai-data            # ランチャーに「のんきちゃん」が出る（出なければ systemctl --user restart APPLaunch）
 ```
