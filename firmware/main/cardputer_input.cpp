@@ -6,6 +6,8 @@
 
 #include <M5Unified.hpp>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <string>
@@ -13,6 +15,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 
 #include "romaji_kana.h"
 #include "serial_say_core.h"
@@ -46,7 +49,9 @@ nk::RomajiInput s_input;
 bool s_dirty = true;
 const char *s_status = "";   // 断られた理由など（決まった文だけ。確保しない）。次のキーで消える
 std::string s_said;     // 最後にしゃべらせた文
-uint32_t s_failures_seen = 0;   // voice_player_synth_failures() の前の値（増えたら「話せなかった」を出す）
+uint32_t s_failures_seen = 0;
+int s_battery = -1;             // バッテリーの残量 %（読めなければ -1）
+int64_t s_battery_at = -10000000;   // 最後に読んだ時刻（10 s ごとに読み直す）   // voice_player_synth_failures() の前の値（増えたら「話せなかった」を出す）
 
 void scan(bool now[kRows][kCols])
 {
@@ -91,13 +96,24 @@ void draw()
     d.setTextDatum(top_left);
     d.setTextSize(1);
     d.setTextWrap(false, false);
+    // 1 行目の右端: バッテリーの残量（M5Unified が GPIO10 の ADC から求める。充電中かどうかは分からない）。15 % 以下は橙
+    int text_w = w;
+    if (s_battery >= 0) {
+        char bt[16];
+        snprintf(bt, sizeof bt, "%d%%", s_battery);
+        const int bw = d.textWidth(bt);
+        d.setTextColor(s_battery <= 15 ? TFT_ORANGE : TFT_DARKGREY, TFT_BLACK);
+        d.setCursor(w - bw, top + 1);
+        d.print(bt);
+        text_w = w - bw - 6;
+    }
     d.setCursor(0, top + 1);
     if (s_status[0] != '\0') {
         d.setTextColor(TFT_ORANGE, TFT_BLACK);
-        d.print(fit_tail(s_status, w).c_str());
+        d.print(fit_tail(s_status, text_w).c_str());
     } else {
         d.setTextColor(TFT_CYAN, TFT_BLACK);
-        d.print(fit_tail(s_said.empty() ? "ローマ字で入力・Enterで話す" : s_said, w).c_str());
+        d.print(fit_tail(s_said.empty() ? "ローマ字で入力・Enterで話す" : s_said, text_w).c_str());
     }
     d.drawFastHLine(0, top + line_h, w, TFT_DARKGREY);
     // 入力欄は 2 行。折り返して入りきらない分は頭を落とす（2 行ぶんの幅から 1 字の余裕を引いた幅に収める）
@@ -177,6 +193,11 @@ void nk_cardputer_input_poll(void)
         }
     }
     std::memcpy(s_prev, now, sizeof(s_prev));
+    if (const int64_t t = esp_timer_get_time(); t - s_battery_at >= 10000000) {
+        s_battery_at = t;
+        const int level = M5.Power.getBatteryLevel();   // 0〜100。読めなければ負
+        if (level != s_battery) { s_battery = level < 0 ? -1 : std::min(level, 100); s_dirty = true; }
+    }
     if (const uint32_t f = voice_player_synth_failures(); f != s_failures_seen) {
         s_failures_seen = f;
         s_status = "うまく話せませんでした（文を短くしてね）";   // 受け付けた後に合成できなかった（数字などで長くなった）

@@ -20,7 +20,7 @@ To flash, connect the StackChan to the flashing page (USB): the page recognizes 
 
 The firmware in this repository also runs on the M5Stack Cardputer (original model: ESP32-S3, 8 MB flash, no PSRAM). Without PSRAM it has fewer features than the ATOMS3R.
 
-- **What works**: it speaks the sentences you type on the keyboard. The face is at the top of the screen; the last sentence spoken and the input line are below it. The volume is at maximum.
+- **What works**: it speaks the sentences you type on the keyboard. The face is at the top of the screen; the last sentence spoken and the input line are below it, with the battery level (%) at the right end of the first line. The volume is at maximum.
 - **What does not**: the wake word (listening), Bluetooth (the settings and writer pages), songs, stories, IMU, infrared and servo. Listening and Bluetooth do not fit in the internal RAM.
 - **Typing**: romaji becomes hiragana; Enter speaks it. BS deletes one character and the `` ` `` key at the top left clears everything. Type `nn` or `n'` for ん and double the consonant for small っ (`kitte`). `-` is ー, `,` is 、 and `.` is 。. One sentence holds up to 36 kana (long text is synthesized in pieces split at 。 and 、).
 - **Writing**: the writer page recognises a Cardputer (8 MB flash and no PSRAM in the chip) and refuses an ATOMS3R app, which needs PSRAM. No Cardputer bundle is published yet, so build and write it with ESP-IDF 5.4.4 (as for the other boards). The partition table is the same as on the ATOMS3R.
