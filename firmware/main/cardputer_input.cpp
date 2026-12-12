@@ -1,0 +1,155 @@
+// Cardputer のビルド（CONFIG_NK_BOARD_CARDPUTER）だけ: キーボードのローマ字入力をひらがなにして画面に出し、Enter でしゃべる。
+// 後退（BS）で 1 字消す。左上の ` キー（Fn で ESC）で全部消す。main.cpp のループが nk_cardputer_input_poll() を 10 ms ごとに呼ぶ。
+// キーボードは 74HC138 で行を選び（出力 GPIO 8/9/11 = A0〜A2）、7 本の入力（GPIO 13/15/3/4/5/6/7、押すと LOW）を読む。
+// 配置と読み方は M5Cardputer ライブラリの Keyboard（初期モデル）と同じ。
+#include "cardputer_input.h"
+
+#include <M5Unified.hpp>
+
+#include <cstring>
+#include <string>
+
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+
+#include "romaji_kana.h"
+#include "serial_say_core.h"
+#include "voice_player.h"
+
+namespace {
+
+const char *const kTag = "nk-kbd";
+
+constexpr gpio_num_t kAddrPins[3] = {GPIO_NUM_8, GPIO_NUM_9, GPIO_NUM_11};
+constexpr gpio_num_t kInPins[7] = {GPIO_NUM_13, GPIO_NUM_15, GPIO_NUM_3, GPIO_NUM_4, GPIO_NUM_5, GPIO_NUM_6, GPIO_NUM_7};
+
+constexpr char kBs = 0x08, kTab = 0x09, kEnter = '\n', kFn = 0x01, kShift = 0x02, kCtrl = 0x03, kOpt = 0x04, kAlt = 0x05;
+constexpr int kRows = 4, kCols = 14;
+// [行][列] = {普通, Shift}。キーボードの見た目どおり（上の行が 0）
+constexpr char kKeys[kRows][kCols][2] = {
+    {{'`', '~'}, {'1', '!'}, {'2', '@'}, {'3', '#'}, {'4', '$'}, {'5', '%'}, {'6', '^'}, {'7', '&'}, {'8', '*'}, {'9', '('},
+     {'0', ')'}, {'-', '_'}, {'=', '+'}, {kBs, kBs}},
+    {{kTab, kTab}, {'q', 'Q'}, {'w', 'W'}, {'e', 'E'}, {'r', 'R'}, {'t', 'T'}, {'y', 'Y'}, {'u', 'U'}, {'i', 'I'}, {'o', 'O'},
+     {'p', 'P'}, {'[', '{'}, {']', '}'}, {'\\', '|'}},
+    {{kFn, kFn}, {kShift, kShift}, {'a', 'A'}, {'s', 'S'}, {'d', 'D'}, {'f', 'F'}, {'g', 'G'}, {'h', 'H'}, {'j', 'J'}, {'k', 'K'},
+     {'l', 'L'}, {';', ':'}, {'\'', '"'}, {kEnter, kEnter}},
+    {{kCtrl, kCtrl}, {kOpt, kOpt}, {kAlt, kAlt}, {'z', 'Z'}, {'x', 'X'}, {'c', 'C'}, {'v', 'V'}, {'b', 'B'}, {'n', 'N'}, {'m', 'M'},
+     {',', '<'}, {'.', '>'}, {'/', '?'}, {' ', ' '}},
+};
+
+bool s_prev[kRows][kCols];
+nk::RomajiInput s_input;
+bool s_dirty = true;
+bool s_was_playing = false;
+std::string s_status;
+
+void scan(bool now[kRows][kCols])
+{
+    std::memset(now, 0, sizeof(bool) * kRows * kCols);
+    for (int i = 0; i < 8; ++i) {
+        for (int b = 0; b < 3; ++b) gpio_set_level(kAddrPins[b], (i >> b) & 1);
+        esp_rom_delay_us(2);
+        for (int j = 0; j < 7; ++j) {
+            if (gpio_get_level(kInPins[j]) != 0) continue;
+            const int x = i > 3 ? 2 * j : 2 * j + 1;
+            const int y = 3 - (i > 3 ? i - 4 : i);
+            now[y][x] = true;
+        }
+    }
+}
+
+void draw()
+{
+    auto &d = M5.Display;
+    d.startWrite();
+    d.fillScreen(TFT_BLACK);
+    d.setFont(&fonts::efontJA_16);
+    d.setTextWrap(true, false);
+    d.setTextColor(TFT_CYAN, TFT_BLACK);
+    d.setCursor(0, 0);
+    d.print("ローマ字で入力 Enterで話す");
+    d.drawFastHLine(0, 18, d.width(), TFT_DARKGREY);
+    d.setCursor(0, 22);
+    d.setTextColor(TFT_WHITE, TFT_BLACK);
+    d.print(s_input.text().c_str());
+    d.setTextColor(TFT_YELLOW, TFT_BLACK);
+    d.print(s_input.pending.c_str());
+    d.setTextColor(TFT_GREEN, TFT_BLACK);
+    d.print("_");
+    d.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    d.setCursor(0, d.height() - 16);
+    d.print(s_status.c_str());
+    d.endWrite();
+}
+
+void speak()
+{
+    s_input.flush();
+    const std::string text = s_input.text();
+    if (text.empty()) return;
+    const nk_say_result_t r = voice_player_say_diag(text.c_str(), false);
+    ESP_LOGI(kTag, "[KBD] 「%s」: %s", text.c_str(), voice_player_say_result_text(r));
+    if (r == NK_SAY_OK) {
+        s_input.clear();
+        s_status = "話し中…";
+    } else {
+        s_status = voice_player_say_result_text(r);
+    }
+}
+
+void on_key(char c)
+{
+    s_status.clear();
+    if (c == kEnter) { speak(); return; }
+    if (c == kBs) { s_input.backspace(); return; }
+    if (c == '`' || c == '~') { s_input.clear(); return; }
+    if (c < 0x20) return;   // Fn・Ctrl など
+    s_input.feed(c);
+    if (s_input.text().size() + s_input.pending.size() > nk::kSayTextMax) {   // 1 回で話せる長さ（UTF-8 で 127 B）を超えたら打った字を戻す
+        s_input.backspace();
+        s_status = "これ以上は入りません";
+    }
+}
+
+}  // namespace
+
+void nk_cardputer_input_init(void)
+{
+    gpio_config_t out{};
+    out.mode = GPIO_MODE_OUTPUT;
+    for (gpio_num_t p : kAddrPins) out.pin_bit_mask |= 1ULL << p;
+    gpio_config(&out);
+    gpio_config_t in{};
+    in.mode = GPIO_MODE_INPUT;
+    in.pull_up_en = GPIO_PULLUP_ENABLE;
+    for (gpio_num_t p : kInPins) in.pin_bit_mask |= 1ULL << p;
+    gpio_config(&in);
+    s_dirty = true;
+}
+
+void nk_cardputer_input_poll(void)
+{
+    bool now[kRows][kCols];
+    scan(now);
+    const bool shift = now[2][1];
+    for (int y = 0; y < kRows; ++y) {
+        for (int x = 0; x < kCols; ++x) {
+            if (now[y][x] && !s_prev[y][x]) {
+                on_key(kKeys[y][x][shift ? 1 : 0]);
+                s_dirty = true;
+            }
+        }
+    }
+    std::memcpy(s_prev, now, sizeof(s_prev));
+    const bool playing = voice_player_is_playing();
+    if (s_was_playing && !playing && s_status == "話し中…") {
+        s_status.clear();
+        s_dirty = true;
+    }
+    s_was_playing = playing;
+    if (s_dirty) {
+        s_dirty = false;
+        draw();
+    }
+}

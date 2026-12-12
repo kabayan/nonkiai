@@ -3,6 +3,8 @@
 set(NK_STACKCHAN_ONLY_SRCS "")
 if(CONFIG_NK_BOARD_STACKCHAN)
     list(APPEND NK_STACKCHAN_ONLY_SRCS "subtitle.cpp" "stackchan_head.cpp")
+elseif(CONFIG_NK_BOARD_CARDPUTER)
+    list(APPEND NK_STACKCHAN_ONLY_SRCS "cardputer_input.cpp")   # キーボードのローマ字入力（Cardputer のビルドだけ）
 endif()
 
 idf_component_register(

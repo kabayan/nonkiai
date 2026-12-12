@@ -19,6 +19,9 @@
 #include "display_orb.h"
 #include "ble_stream.h"
 #include "board.h"
+#if CONFIG_NK_BOARD_CARDPUTER
+#include "cardputer_input.h"
+#endif
 #include "device_weather.h"
 #include "direction_ir.h"
 #include "imu_sampler.h"
@@ -671,6 +674,9 @@ extern "C" void app_main(void)
     if (has_display) {
         M5.Display.setRotation(1);
         M5.Display.fillScreen(TFT_BLACK);
+#if CONFIG_NK_BOARD_CARDPUTER
+        nk_cardputer_input_init();   // 画面は顔の代わりにローマ字入力に使う（ほかの初期化がピンを触り終えた後）
+#endif
 #if CONFIG_NK_BOARD_STACKCHAN
         nk_subtitle_init();   // DLS-093: font 区画があれば字幕を出す
 #endif
@@ -703,6 +709,9 @@ extern "C" void app_main(void)
     bool sing_stop_press = false;      // 歌を止めた押し（離すまで）
     for (;;) {
         M5.update();
+#if CONFIG_NK_BOARD_CARDPUTER
+        if (has_display) nk_cardputer_input_poll();
+#endif
         const uint32_t button_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
         if (M5.BtnA.wasPressed()) {
             nk_imu_note_button(button_ms, true);
@@ -756,14 +765,19 @@ extern "C" void app_main(void)
         nk_blink_step(button_ms, mood.asleep, mood.happy);
         const uint8_t rotation = nk_display_style_is_face(style)
             ? (1 + nk_display_style_face_quarter(style)) % 4 : 1;
+#if CONFIG_NK_BOARD_CARDPUTER
+        const bool draw_screen = false;   // 画面はローマ字入力（nk_cardputer_input_poll）が使う
+#else
+        const bool draw_screen = has_display;
+#endif
         // 画面のない機種は回転も描画も（オーブのスプライト確保も）しない。後ろの時刻ログとスタック監視は同じように回る。
-        if (has_display && rotation != display_rotation) {
+        if (draw_screen && rotation != display_rotation) {
             M5.Display.setRotation(rotation);
             display_rotation = rotation;
             force_redraw = true;
         }
         bool draw_fallback = false;
-        if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
+        if (draw_screen && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
 #if CONFIG_NK_BOARD_STACKCHAN
             if (force_redraw) M5.Display.fillScreen(TFT_BLACK);
 #endif
@@ -774,12 +788,12 @@ extern "C" void app_main(void)
             }
         }
 #if CONFIG_NK_BOARD_STACKCHAN
-        if (has_display && (nk_display_style_is_face(style) || draw_fallback)) {
+        if (draw_screen && (nk_display_style_is_face(style) || draw_fallback)) {
             draw_face(force_redraw);
             nk_subtitle_draw(force_redraw);   // DLS-093: 顔の下の帯に字幕
         }
 #else
-        if (has_display && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
+        if (draw_screen && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
 #endif
         force_redraw = false;
         if (first_face) {
