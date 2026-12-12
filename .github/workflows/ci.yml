@@ -1,0 +1,47 @@
+# ビルドとホストの試験。actions と ESP-IDF の Docker イメージは、ハッシュで固定する（更新するときは、タグとハッシュを一緒に書き換える）
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Cardputer Zero のアプリ（zero/）のビルドと、ホストの試験（窓の切り方・ローマ字）。音は出さない
+  zero:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libpulse-dev libfreetype-dev libmbedtls-dev
+      - name: Build
+        run: cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
+      - name: Test
+        run: ctest --test-dir build-zero --output-on-failure
+
+  # ファームのビルド（AtomS3R・EchoS3R の既定、StackChan、Cardputer）
+  firmware:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: atoms3r
+            args: ""
+          - board: stackchan
+            args: -D SDKCONFIG=sdkconfig.stackchan -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.stackchan"
+          - board: cardputer
+            args: -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer"
+    name: firmware (${{ matrix.board }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+        with:
+          esp_idf_version: v5.5@sha256:00e94c6ff8bc1f7bd22b234ff43db3f3056cb33dedac6819df9fbedbcb5c6ebb
+          target: esp32s3
+          path: firmware
+          command: idf.py -B build_${{ matrix.board }} ${{ matrix.args }} build
