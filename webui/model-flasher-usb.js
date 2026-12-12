@@ -620,14 +620,16 @@ async function wizardConnected() {
   $('wzLangState').textContent = wz.lang ? LANG_TEXT[wz.lang].chosen : '話す言語を選んでください';
   update();
 }
-function fillSelect(id, entries, empty) {
-  $(id).textContent = '';
-  const head = document.createElement('option'); head.value = ''; head.textContent = empty; $(id).appendChild(head);
-  for (const [value, text, disabled] of entries) {
-    const option = document.createElement('option'); option.value = value; option.textContent = text; option.disabled = Boolean(disabled); $(id).appendChild(option);
+function fillSelect(id, entries, empty, {listbox = false} = {}) {
+  const select = $(id);
+  select.textContent = '';
+  if (listbox) select.size = Math.max(2, Math.min(8, entries.length));
+  const rows = listbox && entries.length ? entries : [['', empty, listbox], ...entries];
+  for (const [value, text, disabled] of rows) {
+    const option = document.createElement('option'); option.value = value; option.textContent = text; option.disabled = Boolean(disabled); select.appendChild(option);
   }
   const first = entries.find(entry => !entry[2]);
-  $(id).value = first ? first[0] : '';
+  select.value = first ? first[0] : '';
 }
 async function chooseLang(lang) {
   if (!loader || busy || wz.loading) return;
@@ -637,7 +639,7 @@ async function chooseLang(lang) {
   try { await refreshRuns(); await refreshWake(); }
   finally { wz.loading = false; }
   const voices = runs.map((run, i) => [run, i]).filter(([run]) => runLang(run) === lang);
-  fillSelect('wzVoice', voices.map(([run, i]) => [String(i), `${run.voice} / ${run.label}`]), voices.length ? '声を選んでください' : LANG_TEXT[lang].none);
+  fillSelect('wzVoice', voices.map(([run, i]) => [String(i), `${run.voice} / ${run.label}`]), LANG_TEXT[lang].none, {listbox: true});
   $('wzVoiceState').textContent = voices.length ? `${voices.length} 件` : $('catalogState').textContent;
   fillSelect('wzWake', wakeList.map((model, i) => [String(i), `${model.name} / ${model.status}` + (model.problem ? ` / 使えません：${model.problem}` : ''), model.problem]), '起動語を選んでください');
   $('wzWakeState').textContent = wakeList.length ? '起動語は日本語の呼びかけです（英語の声でも同じです）' : $('wakeListState').textContent;

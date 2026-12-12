@@ -89,6 +89,9 @@ pre, #log, #ble-log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas
 #log, #ble-log { min-height: 10rem; max-height: 30rem; overflow: auto; margin-top: .4rem; }
 #wakeDevice, #wakeState, #wakeListState, #wzBoard { white-space: pre-wrap; overflow-wrap: anywhere; }   /* 起動語の欄は、今の起動語・選んだ重みの情報・書けない理由を行ごとに分けて出す */
 select { display: block; width: 100%; padding: 9px; margin: .3rem 0; border: 1px solid var(--line); border-radius: 12px; background: white; }
+select[size] option { padding: 4px 6px; border-radius: 8px; }
+select[size] option:checked { background: linear-gradient(var(--pink), var(--pink)); color: white; }
+select[size] option:disabled:checked { background: transparent; color: GrayText; }
 input[type=file] { display: block; max-width: 100%; margin: .5rem 0; }
 input[type=checkbox] { accent-color: var(--pink); }
 label { font-size: 15px; }
