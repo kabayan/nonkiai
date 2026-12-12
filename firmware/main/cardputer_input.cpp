@@ -113,7 +113,7 @@ void draw()
         d.print(fit_tail(s_status, text_w).c_str());
     } else {
         d.setTextColor(TFT_CYAN, TFT_BLACK);
-        d.print(fit_tail(s_said.empty() ? "ローマ字で入力・Enterで話す" : s_said, text_w).c_str());
+        d.print(fit_tail(s_said.empty() ? "ローマ字で打ってEnter" : s_said, text_w).c_str());   // 案内はバッテリーの分を除いた幅（約 190 px）に入る長さ
     }
     d.drawFastHLine(0, top + line_h, w, TFT_DARKGREY);
     // 入力欄は 2 行。折り返して入りきらない分は頭を落とす（2 行ぶんの幅から 1 字の余裕を引いた幅に収める）
