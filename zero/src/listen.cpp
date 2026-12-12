@@ -48,6 +48,21 @@ bool Listener::start(std::function<bool()> speaking, std::function<void(const st
         fprintf(stderr, "起動語のモデルに「のんきちゃん」が無い\n");
         return false;
     }
+    // マイクはここで開く（開けなければ false を返し、画面は起動語の案内を出さない）
+    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
+    // 20 ms ずつ受け取る（既定のままだと PulseAudio がまとめて渡し、そのぶん判定が遅れる）
+    pa_buffer_attr ba;
+    ba.maxlength = static_cast<uint32_t>(-1);
+    ba.tlength = ba.prebuf = ba.minreq = static_cast<uint32_t>(-1);
+    ba.fragsize = static_cast<uint32_t>(kChunk * 4);   // 2 チャンネル × 16 ビット
+    int err = 0;
+    pa_ = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, &ba, &err);
+    if (!pa_) {
+        fprintf(stderr, "マイクを開けない: %d\n", err);
+        be_->deinit();
+        be_ = nullptr;
+        return false;
+    }
     th_ = std::thread([this] { run(); });
     return true;
 }
@@ -80,15 +95,8 @@ void Listener::run() {
     if (const char *g = getenv("NONKIAI_MIC_GAIN"); g && atof(g) > 0) gain_ = static_cast<float>(atof(g));
     const char *dump_dir = getenv("NONKIAI_DUMP_DIR");   // 試験用: 推論にかけた窓を WAV で残す
     int dump_seq = 0;
-    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
-    // 20 ms ずつ受け取る（既定のままだと PulseAudio がまとめて渡し、そのぶん判定が遅れる）
-    pa_buffer_attr ba;
-    ba.maxlength = static_cast<uint32_t>(-1);
-    ba.tlength = ba.prebuf = ba.minreq = static_cast<uint32_t>(-1);
-    ba.fragsize = static_cast<uint32_t>(kChunk * 4);   // 2 チャンネル × 16 ビット
+    pa_simple *const pa = pa_;
     int err = 0;
-    pa_simple *pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, &ba, &err);
-    if (!pa) { fprintf(stderr, "マイクを開けない: %d\n", err); return; }
 
     // 窓の切り方は nonkikws_service.c（firmware の待受 kStandbyEndHoldMs = 200・聞き取り kListenEndHoldMs = 500・kListenEndMarginDb = 6）と同じ:
     //   背景 = 直前 1 s（20 ms × 50）の平均二乗の 10 パーセンタイル（下限 4）。立ち上がり = 背景 + 12 dB を超えた 20 ms
@@ -203,4 +211,5 @@ void Listener::run() {
         }
     }
     pa_simple_free(pa);
+    pa_ = nullptr;
 }

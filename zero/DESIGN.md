@@ -61,7 +61,7 @@ zero/
 ## ビルドと試し方（実機の上）
 
 ```sh
-sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev
+sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev python3-pil
 cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
 python3 zero/packaging/make_data.py ~/nonkiai-data          # （Mac で作って送ってもよい）
 NONKIAI_DATA=~/nonkiai-data ./build-zero/nonkiai-say "こんにちは、のんきちゃんです。" [-o out.wav]

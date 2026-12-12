@@ -43,7 +43,7 @@ namespace {
 volatile sig_atomic_t g_stop = 0;   // SIGTERM / SIGINT（ランチャーや timeout が止めた）: ループを抜けて、音量を戻してから終わる
 
 constexpr int kSampleRate = 22050;
-constexpr size_t kMaxUnits = 100;   // 入力欄のかなの単位の上限（長い文は nk_tts が。で分けて合成する）
+constexpr size_t kMaxUnits = 80;    // 入力欄のかなの単位の上限。句点の無い文は 1 回で合成する（NK_MAX_IDS 350 = かな 85 字ほど）ので、それより短く
 
 uint16_t rgb(int r, int g, int b) { return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
 const uint16_t kBlack = 0, kWhite = 0xFFFF, kCyan = rgb(0, 220, 255), kYellow = rgb(255, 220, 0), kGrey = rgb(90, 90, 90),
@@ -177,7 +177,20 @@ struct Voice {
     std::condition_variable cv;
     std::deque<std::string> queue;
     std::deque<std::pair<int64_t, float>> levels;   // (鳴る時刻 us, RMS)
-    std::atomic<bool> abort{false}, quit{false}, busy{false};
+    std::atomic<bool> abort{false}, quit{false}, busy{false}, failed{false};   // failed: 最後の文を合成できなかった（画面に出す）
+    // 鳴らし終わりを待つ。pa_simple_drain は止められないので、渡した音が鳴り終わる時刻（今 + 再生の遅れ）まで 20 ms ずつ待ち、
+    // 止める指示（abort）が来たら捨てる。捨てたら、捨てた音の口の動き（levels）も消す
+    void finish_playback() {
+        const int64_t end = esp_timer_get_time() + static_cast<int64_t>(pa_simple_get_latency(pa, nullptr));
+        while (!abort && esp_timer_get_time() < end) usleep(20000);
+        if (abort) {
+            pa_simple_flush(pa, nullptr);
+            std::lock_guard<std::mutex> l(mu);
+            levels.clear();
+        } else {
+            pa_simple_drain(pa, nullptr);   // 残りはわずか（鳴り終わる時刻の後）
+        }
+    }
 
     bool start() {
         const pa_sample_spec ss = {PA_SAMPLE_S16LE, kSampleRate, 1};
@@ -324,21 +337,19 @@ struct Voice {
                     }
                 }
                 on_samples(pcm.data(), pcm.size(), pcm.size(), this);
-                pa_simple_drain(pa, nullptr);
+                finish_playback();
                 busy = false;
                 continue;
             }
             if (text.rfind(kSingRequest, 0) == 0) {   // kSingRequest + 曲のテキスト
                 sing(text.substr(strlen(kSingRequest)));
-                if (abort) pa_simple_flush(pa, nullptr);
-                else pa_simple_drain(pa, nullptr);
+                finish_playback();
                 busy = false;
                 continue;
             }
             const esp_err_t r = nk_tts_synthesize_text_stream(text.c_str(), on_samples, this);
-            if (abort) pa_simple_flush(pa, nullptr);
-            else pa_simple_drain(pa, nullptr);
-            if (r != ESP_OK && !abort) fprintf(stderr, "合成に失敗: %s\n", esp_err_to_name(r));
+            finish_playback();
+            if (r != ESP_OK && !abort) { fprintf(stderr, "合成に失敗: %s\n", esp_err_to_name(r)); failed = true; }
             busy = false;
         }
     }
@@ -410,11 +421,14 @@ int main(int argc, char **argv) {
         scr.present();
     }
     // 出力（PipeWire）の音量を、起動しているあいだだけ 100 % にする（既定の 60 % では内蔵スピーカーの声が小さい）。終わるときに元に戻す
+    // 元の音量はチャンネルごとの生の値（例 "39322 39322"）で持つ（左右が違う設定も、% への丸めもなく戻す）
     std::string saved_volume;
-    if (FILE *p = popen("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -o '[0-9]*%' | head -1", "r")) {
-        char b[16] = {0};
-        if (fgets(b, sizeof b, p)) saved_volume = std::string(b).substr(0, strcspn(b, "\n"));
+    if (FILE *p = popen("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | head -1 | grep -oE ': [0-9]+ /' | grep -oE '[0-9]+' | tr '\\n' ' '", "r")) {
+        char b[256] = {0};
+        if (fgets(b, sizeof b, p)) saved_volume = b;
         pclose(p);
+        while (!saved_volume.empty() && saved_volume.back() == ' ') saved_volume.pop_back();
+        if (saved_volume.find_first_not_of("0123456789 ") != std::string::npos) saved_volume.clear();   // 数とすき間だけを system に渡す
     }
     if (!saved_volume.empty()) (void)!system("pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null");
     Voice voice;
@@ -547,6 +561,7 @@ int main(int argc, char **argv) {
         std::string said_now;
         { std::lock_guard<std::mutex> l(ui_mu); said_now = said; }
         const bool listening = listen_ok && listener.state() == Listener::State::Listening && !voice.speaking();
+        if (voice.failed.exchange(false)) status = "うまく話せませんでした（文を短くしてね）";
         if (listening) draw_text(scr, font_s, 4, top + 15, scr.w - 4, utf8_cps("聞いてるよ…"), kYellow);
         else if (!status.empty()) draw_text(scr, font_s, 4, top + 15, scr.w - 4, fit_tail(font_s, utf8_cps(status), scr.w - 8), kOrange);
         else draw_text(scr, font_s, 4, top + 15, scr.w - 4,

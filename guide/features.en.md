@@ -43,7 +43,7 @@ On the M5Stack Cardputer Zero (Raspberry Pi CM0, Debian), nonkiai runs as a Linu
 - **Installing** (on the Cardputer Zero, in the directory holding this repository):
 
   ```sh
-  sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev
+  sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev python3-pil
   cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
   python3 zero/packaging/make_data.py ~/nonkiai-data
   sudo sh zero/packaging/install.sh ~/nonkiai-data

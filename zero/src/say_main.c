@@ -67,6 +67,10 @@ int main(int argc, char **argv) {
         if (fclose(o.wav) != 0) io_err = 1;
         if (io_err) fprintf(stderr, "%s: 書き込みに失敗\n", wav_path);
     }
-    if (o.pa) { pa_simple_drain(o.pa, NULL); pa_simple_free(o.pa); }
+    if (o.pa) {   // 鳴らし終わる前に音のサーバーが切れたら、最後まで鳴っていないので失敗にする
+        int pa_err = 0;
+        if (pa_simple_drain(o.pa, &pa_err) < 0) { fprintf(stderr, "再生に失敗: %d\n", pa_err); io_err = 1; }
+        pa_simple_free(o.pa);
+    }
     return r == ESP_OK && !io_err ? 0 : 1;
 }

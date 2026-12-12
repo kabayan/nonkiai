@@ -9,6 +9,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 BIN=$ROOT/build-zero/nonkiai-zero
 [ -x "$BIN" ] || { echo "先にビルドする: cmake -S zero -B build-zero && cmake --build build-zero -j4"; exit 1; }
+python3 -c "import PIL" 2>/dev/null || { echo "アイコンを作るのに Pillow が要る: sudo apt install python3-pil"; exit 1; }
 install -d /usr/share/nonkiai/bin
 install -m 755 "$BIN" /usr/share/nonkiai/bin/nonkiai-zero
 install -m 755 "$ROOT/build-zero/nonkiai-say" /usr/share/nonkiai/bin/nonkiai-say

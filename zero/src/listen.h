@@ -25,6 +25,7 @@ private:
     void run();
     std::string reply_for(const nonkikws_result_t &r, std::string *heard);
     const nonkikws_backend_t *be_ = nullptr;
+    struct pa_simple *pa_ = nullptr;   // マイク（start() で開き、run() の終わりで閉じる）
     float gain_ = 4.0f;   // マイク（左のチャンネル）のデジタルの倍率（+12 dB。1 チャンネルで開いていたときの 8 倍と同じ大きさ）
     std::thread th_;
     std::atomic<bool> quit_{false};
