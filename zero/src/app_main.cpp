@@ -445,15 +445,23 @@ int main(int argc, char **argv) {
     }
     // 出力（PipeWire）の音量を、起動しているあいだだけ 100 % にする（既定の 60 % では内蔵スピーカーの声が小さい）。終わるときに元に戻す
     // 元の音量はチャンネルごとの生の値（例 "39322 39322"）で持つ（左右が違う設定も、% への丸めもなく戻す）
-    std::string saved_volume;
-    if (FILE *p = popen("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | head -1 | grep -oE ': [0-9]+ /' | grep -oE '[0-9]+' | tr '\\n' ' '", "r")) {
+    // 戻す先は、上げた時の出力の名前で決める（途中で既定の出力が替わっても、上げた出力を戻す）。名前は英数字と . _ - : だけを system に渡す
+    std::string sink, saved_volume;
+    if (FILE *p = popen("pactl get-default-sink 2>/dev/null", "r")) {
+        char b[256] = {0};
+        if (fgets(b, sizeof b, p)) sink.assign(b, strcspn(b, "\n"));
+        pclose(p);
+        if (sink.empty() || sink.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:") != std::string::npos) sink.clear();
+    }
+    if (!sink.empty())
+    if (FILE *p = popen(("pactl get-sink-volume " + sink + " 2>/dev/null | head -1 | grep -oE ': [0-9]+ /' | grep -oE '[0-9]+' | tr '\\n' ' '").c_str(), "r")) {
         char b[256] = {0};
         if (fgets(b, sizeof b, p)) saved_volume = b;
         pclose(p);
         while (!saved_volume.empty() && saved_volume.back() == ' ') saved_volume.pop_back();
         if (saved_volume.find_first_not_of("0123456789 ") != std::string::npos) saved_volume.clear();   // 数とすき間だけを system に渡す
     }
-    if (!saved_volume.empty()) (void)!system("pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null");
+    if (!saved_volume.empty()) (void)!system(("pactl set-sink-volume " + sink + " 100% 2>/dev/null").c_str());
     Voice voice;
     const bool voice_ok = nk_tts_is_ready() && voice.start();
 
@@ -633,7 +641,7 @@ int main(int argc, char **argv) {
     }
     // 先に音量を戻して画面を消す。PulseAudio の読み書き（pa_simple_read / write）は止める手段が無く、録音・再生の先が止まっていると
     // スレッドの終わりを待てないことがあるので、待つのは 3 s まで（過ぎたら SIGALRM の既定の動作でプロセスが終わり、ランチャーに戻る）
-    if (!saved_volume.empty()) (void)!system(("pactl set-sink-volume @DEFAULT_SINK@ " + saved_volume + " 2>/dev/null").c_str());
+    if (!saved_volume.empty()) (void)!system(("pactl set-sink-volume " + sink + " " + saved_volume + " 2>/dev/null").c_str());
     scr.rect(0, 0, scr.w, scr.h, kBlack);
     scr.present();
     signal(SIGALRM, SIG_DFL);
