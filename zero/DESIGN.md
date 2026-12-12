@@ -26,6 +26,9 @@ zero/
                         キー（evdev → firmware/main/romaji_kana.h）、声（PulseAudio。口は鳴っている音の大きさで開く）（Z2）
   src/listen.cpp        起動語（Z3）: マイク 16 kHz → 音の立ち上がりの 0.5 s 前から 3 s の窓 → nonkikws_wakehubert → nonkikws_policy。
                         呼ばれたら「なあに？」と返し、次の発話の意図に firmware/main/listen_messages.h の返事をする
+  src/window_cutter.h   聞き取りの窓の切り方（背景・立ち上がり・話し終わり・自分の音の除き方）。PulseAudio にも ESP にも依らない
+  tests/                ホストの試験（`ctest --test-dir build-zero`。音は出さない）: test_window_cutter（窓の切り方 7 件。
+                        16 kHz モノラルの WAV を渡すと、待受として切った窓を出す）と firmware/main/test_romaji_kana.cpp
   packaging/            make_data.py（データを作る）・install.sh（/usr/share/nonkiai と APPLaunch に入れる）・nonkiai.desktop
 ```
 

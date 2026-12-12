@@ -65,3 +65,12 @@ target_compile_options(nonkikws_core PRIVATE -O3 -mcpu=cortex-a53 -fno-fast-math
 target_link_libraries(nonkikws_core PUBLIC nk_shim m)
 target_sources(nonkiai-zero PRIVATE src/listen.cpp)
 target_link_libraries(nonkiai-zero PRIVATE nonkikws_core)
+
+# ---- ホストの試験（音は出さない）: ctest --test-dir build-zero ----
+enable_testing()
+add_executable(test_window_cutter tests/test_window_cutter.cpp)   # 聞き取りの窓の切り方（src/window_cutter.h）
+target_include_directories(test_window_cutter PRIVATE src)
+add_test(NAME window_cutter COMMAND test_window_cutter)
+add_executable(test_romaji_kana ${FW}/main/test_romaji_kana.cpp)  # ローマ字 → かな（Cardputer と共用）
+target_include_directories(test_romaji_kana PRIVATE ${FW}/main)
+add_test(NAME romaji_kana COMMAND test_romaji_kana)

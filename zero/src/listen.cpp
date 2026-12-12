@@ -16,14 +16,15 @@
 
 #include "esp_timer.h"
 #include "listen_messages.h"
+#include "window_cutter.h"
 #include "nonkikws_backend.h"
 #include "nonkikws_policy.h"
 
 namespace {
 constexpr int kRate = 16000;
 constexpr size_t kChunk = 320;                    // 20 ms
-constexpr size_t kWindow = NONKIKWS_WINDOW_SAMPLES;   // 3 s
-constexpr size_t kPre = kRate / 2;                // 立ち上がりの前 0.5 s も窓に入れる
+static_assert(nk::WindowCutter::kWindow == NONKIKWS_WINDOW_SAMPLES, "窓の長さは nonkikws の窓と同じ（3 s）");
+static_assert(nk::WindowCutter::kChunk * 50 == kRate, "20 ms ずつ");
 constexpr float kWakeMinScore = 0.1f;             // firmware/main/voice_listen.cpp と同じ
 constexpr uint32_t kWakeMaxRank = 2;
 constexpr int64_t kListenTimeoutUs = 8000000;     // 呼ばれてから次の発話を待つ長さ
@@ -98,80 +99,32 @@ void Listener::run() {
     pa_simple *const pa = pa_;
     int err = 0;
 
-    // 窓の切り方は nonkikws_service.c（firmware の待受 kStandbyEndHoldMs = 200・聞き取り kListenEndHoldMs = 500・kListenEndMarginDb = 6）と同じ:
-    //   背景 = 直前 1 s（20 ms × 50）の平均二乗の 10 パーセンタイル（下限 4）。立ち上がり = 背景 + 12 dB を超えた 20 ms
-    //   窓は立ち上がりの 0.5 s 前から。声らしい 20 ms が 0.2 s 以上あったあと、背景 + 6 dB 以下が end_hold 続いたら閉じて推論する（最長 3 s）
-    std::vector<int16_t> ring(kWindow + kPre);   // 直近の音（窓 + 前置き）
-    size_t filled = 0;
-    std::vector<int16_t> win(kWindow);
+    // 窓の切り方は window_cutter.h（nonkikws_service.c と同じ。ホストの試験 zero/tests/test_window_cutter.cpp）
+    nk::WindowCutter cutter;
     std::vector<float> scores(be_->class_count());
-    std::vector<uint32_t> hist;                  // 背景の履歴（窓の外の 20 ms の平均二乗）
-    size_t hist_pos = 0;
-    auto background = [&] {
-        std::vector<uint32_t> v(hist);
-        std::sort(v.begin(), v.end());
-        const uint32_t bg = v[(v.size() * 10 + 99) / 100 - 1];
-        return std::max<uint32_t>(bg, 4);
-    };
-    bool in_win = false;
-    uint64_t end_thr100 = 0;
-    int end_run = 0, voiced = 0;
-    size_t since = 0, len = 0;
+    size_t len = 0;
+    int end_hold = 0;
     int64_t quiet_until = 0, listen_deadline = 0, closed_at = 0;
     int16_t buf[kChunk], st[kChunk * 2];
     while (!quit_) {
         if (pa_simple_read(pa, st, sizeof st, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
         for (size_t i = 0; i < kChunk; ++i) buf[i] = static_cast<int16_t>(std::clamp(static_cast<int>(st[2 * i] * gain_), -32768, 32767));
         const int64_t now = esp_timer_get_time();
-        // 自分の声を聞かない: 話している間とその後 0.15 s は捨てる。窓に入れる音（ring）にも入れず、数え直す（filled = 0）。
-        // 立ち上がりは、そこから 0.5 s の新しい音がたまってから判定するので、窓の頭の 0.5 s に自分の音（合図・返事の残り）が入らない（nonkikws_service.c と同じ）
-        if (speaking_()) { quiet_until = now + 150000; in_win = false; filled = 0; continue; }
-        if (now < quiet_until) { filled = 0; continue; }
-        std::copy(ring.begin() + kChunk, ring.end(), ring.begin());
-        std::copy(buf, buf + kChunk, ring.end() - kChunk);
-        filled = std::min(ring.size(), filled + kChunk);
-        if (state_ == State::Listening && !in_win && now > listen_deadline) {
+        // 自分の声を聞かない: 話している間とその後 0.15 s は、窓にも背景にも入れない（cutter の guard）
+        if (speaking_()) quiet_until = now + 150000;
+        const bool guard = now < quiet_until;
+        if (!guard && state_ == State::Listening && !cutter.in_window() && now > listen_deadline) {
             state_ = State::Standby;
             on_reply_("", "");   // 画面の「聞いてるよ」を消す
         }
-        uint64_t sum = 0;
-        for (int16_t s : buf) sum += static_cast<uint64_t>(static_cast<int64_t>(s) * s);
-        const uint32_t ms = static_cast<uint32_t>(sum / kChunk);
-        if (!in_win) {
-            // 待受は 0.5 s の新しい音がたまってから判定する。合図の後の聞き取りは、すぐ答えた短い言葉を取りこぼさないよう待たない
-            // （足りない前置きは、自分の音ではなく無音で埋める。下の窓の切り出し）
-            const bool lead_ok = state_ == State::Listening ? filled >= kChunk : filled >= kPre + kChunk;
-            if (hist.size() >= 5 && lead_ok && static_cast<uint64_t>(ms) * 100 > static_cast<uint64_t>(background()) * 1585) {
-                in_win = true;   // 立ち上がり（背景 + 12 dB）
-                since = kChunk;
-                end_thr100 = static_cast<uint64_t>(background() * 3.981 * 100.0 + 0.5);   // 背景 + 6 dB
-                end_run = 0;
-                voiced = 1;
-            } else {
-                if (hist.size() < 50) hist.push_back(ms); else hist[hist_pos] = ms;
-                hist_pos = (hist_pos + 1) % 50;
-            }
-            continue;
-        }
-        since += kChunk;
-        const int end_hold = state_ == State::Standby ? 10 : 25;   // 20 ms の数（0.2 s・0.5 s）
-        bool close = false;
-        if (static_cast<uint64_t>(ms) * 100 <= end_thr100) {
-            if (voiced >= 10 && ++end_run >= end_hold) close = true;   // 0.2 s 以上の声のあとの静けさ（クリックは言葉ではない）
-        } else {
-            end_run = 0;
-            ++voiced;
-        }
-        if (kPre + since >= kWindow) close = true;
-        if (!close) continue;
-        in_win = false;
+        const auto mode = state_ == State::Standby ? nk::WindowCutter::Mode::Standby : nk::WindowCutter::Mode::Command;
+        end_hold = mode == nk::WindowCutter::Mode::Standby ? 10 : 25;
+        if (!cutter.feed(buf, guard, mode)) continue;
         closed_at = now;
-        len = std::min(kWindow, kPre + since);
-        const size_t have = std::min(len, filled);   // 合図の直後は、窓の頭が新しい音に足りない（無音で埋める）
-        std::fill(win.begin(), win.begin() + static_cast<long>(len - have), int16_t{0});
-        std::copy(ring.end() - static_cast<long>(have), ring.end(), win.begin() + static_cast<long>(len - have));
+        len = cutter.length();
+        const int16_t *const win = cutter.window();
         const int64_t t0 = esp_timer_get_time();
-        const int ir = be_->infer(win.data(), len, scores.data(), scores.size());
+        const int ir = be_->infer(win, len, scores.data(), scores.size());
         const int64_t infer_ms = (esp_timer_get_time() - t0) / 1000;
         if (ir != 0) continue;   // 窓に声が無かった
         nonkikws_result_t r{};
@@ -185,7 +138,7 @@ void Listener::run() {
                 fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fl, 4, 1, f);
                 fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f);
                 fwrite(&al, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
-                fwrite(win.data(), 2, len, f);
+                fwrite(win, 2, len, f);
                 fclose(f);
             }
         };
