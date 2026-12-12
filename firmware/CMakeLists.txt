@@ -71,6 +71,11 @@ nk_warn_legacy_saan_cache()
 # `if(NK_BOARD_STACKCHAN)` を使って足す。NK_BOARD_STACKCHAN は project() の前から使える（上の「機種の判定」）。CONFIG_NK_BOARD_STACKCHAN は使えない。
 # 下の if(NOT DEFINED) は既存の build ディレクトリのキャッシュ値を上書きしないので、StackChan は別の build ディレクトリ（build_stackchan）で組む。
 # （下の既定値の並びとその foreach の本文は、tools/test_pf_voice.py・test_voice_defaults_migration.py・test_voice_flags_check.py が文字として切り出して使う。形を変えない。）
+# Cardputer（PSRAM なし。sdkconfig.defaults.cardputer）: FFT と励起の表を RAM に写さない（flash のまま読む）。内部 SRAM を読み付けに回す。速さは足りている（定常 xRT 約 0.6）
+if(SDKCONFIG_DEFAULTS MATCHES "sdkconfig\\.defaults\\.cardputer")
+    set(NONKI_FFT_TAB_RAM 0 CACHE STRING "sanoTTS-jp: NONKI_FFT_TAB_RAM" FORCE)
+    set(NONKI_EXC_TAB_RAM 0 CACHE STRING "sanoTTS-jp: NONKI_EXC_TAB_RAM" FORCE)
+endif()
 foreach(_kv
         "NONKI_KANJI=1" "NONKI_ENABLE_PIE=1" "NONKI_DUALCORE=1"
         "NONKI_ARENA_BYTES=174080" "NONKI_MEM_HEAD_PF=8" "NONKI_HEAD_EXT=1"

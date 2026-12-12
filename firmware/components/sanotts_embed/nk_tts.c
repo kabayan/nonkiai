@@ -85,7 +85,12 @@ _Static_assert(sizeof(nk_app_model_flags) <= 64, "フラグの目印が長すぎ
 __attribute__((section(".rodata_custom_desc"), used))
 const char nk_app_langs[] = "NKLANG1" "ja,en";
 
+#if CONFIG_NK_BOARD_CARDPUTER
+// Cardputer（PSRAM なし）: 予測器の作業領域も arena から取るので、1 回で合成できるのは ids 150 個ほど（実測で 149 は通り 159 は arena 不足）。超えると。と、で分割する
+#define NK_MAX_IDS 150
+#else
 #define NK_MAX_IDS 350   // 1 回で合成できる ids の上限。超えると。で分割する
+#endif
 #define NK_IDS_CAP (2 * 128 + 3)
 #define NK_OUT_SAMPLES 512
 #define NK_SEG_BYTES 512  // 分割した 1 区間の UTF-8 の上限（NUL を含む）
@@ -809,6 +814,9 @@ static const char *sentence_end(const char *b) {
     }
     for (const char *p = b; *p; ++p) {
         if (strncmp(p, "。", 3) == 0 || strncmp(p, "！", 3) == 0 || strncmp(p, "？", 3) == 0) return p + 3;
+#if CONFIG_NK_BOARD_CARDPUTER
+        if (strncmp(p, "、", 3) == 0) return p + 3;   // 1 回で合成できる長さが短いので、読点でも分ける（1 回で合成できる文は分けない）
+#endif
     }
     return b + strlen(b);
 }

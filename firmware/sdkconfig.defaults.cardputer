@@ -7,3 +7,11 @@
 # ⚠️ sdkconfig.cardputer が既にあると、そこに残る値がこの上書きより優先される。ここを変えたら sdkconfig.cardputer を消して configure し直す。
 CONFIG_SPIRAM=n
 CONFIG_NK_BOARD_CARDPUTER=y
+# 内部 SRAM を空ける（漢字の読み付け〔Open JTalk〕は、かなだけの文でも通り、文が長いほど RAM を使う）:
+#   main タスクのスタックは 16 KB 中 3 KB しか使わない。IRAM に置く関数の一部を flash に移す（IRAM と DRAM は同じ SRAM を分け合う）
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_ESP_TIMER_IN_IRAM=n
+CONFIG_LOG_IN_IRAM=n

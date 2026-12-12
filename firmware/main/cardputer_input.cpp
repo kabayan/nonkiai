@@ -27,6 +27,7 @@ constexpr gpio_num_t kInPins[7] = {GPIO_NUM_13, GPIO_NUM_15, GPIO_NUM_3, GPIO_NU
 
 constexpr char kBs = 0x08, kTab = 0x09, kEnter = '\n', kFn = 0x01, kShift = 0x02, kCtrl = 0x03, kOpt = 0x04, kAlt = 0x05;
 constexpr int kRows = 4, kCols = 14;
+constexpr size_t kMaxUnits = 36;   // 入力欄のかなの単位の上限
 // [行][列] = {普通, Shift}。キーボードの見た目どおり（上の行が 0）
 constexpr char kKeys[kRows][kCols][2] = {
     {{'`', '~'}, {'1', '!'}, {'2', '@'}, {'3', '#'}, {'4', '$'}, {'5', '%'}, {'6', '^'}, {'7', '&'}, {'8', '*'}, {'9', '('},
@@ -128,7 +129,8 @@ void on_key(char c)
     if (c == '`' || c == '~') { s_input.clear(); return; }
     if (c < 0x20) return;   // Fn・Ctrl など
     s_input.feed(c);
-    if (s_input.text().size() + s_input.pending.size() > nk::kSayTextMax) {   // 1 回で話せる長さ（UTF-8 で 127 B）を超えたら打った字を戻す
+    // 1 回で話せる長さ（UTF-8 で 127 B）と、句読点なしで 1 回で合成できる長さ（かな 36 字ほど。nk_tts.c の NK_MAX_IDS）を超えたら打った字を戻す
+    if (s_input.text().size() + s_input.pending.size() > nk::kSayTextMax || s_input.units.size() > kMaxUnits) {
         s_input.backspace();
         s_status = "これ以上は入りません";
     }
