@@ -50,7 +50,7 @@ M5Stack の Cardputer Zero（Raspberry Pi CM0、Debian）では、ファーム�
   systemctl --user restart APPLaunch   # ランチャーの一覧に出なければ
   ```
 
-- **聞きとりの調整**: 環境変数 `NONKIAI_MIC_GAIN`（マイクの倍率。既定 4）で感度を変えられます。`NONKIAI_DUMP_DIR=<ディレクトリ>` を付けて起動すると、聞きとりにかけた音を WAV で残します。作りは `zero/DESIGN.md` を見てください。
+- **聞きとりの調整**: 環境変数 `NONKIAI_MIC_GAIN`（マイクの倍率。既定 8）で感度を変えられます。`NONKIAI_DUMP_DIR=<ディレクトリ>` を付けて起動すると、聞きとりにかけた音を WAV で残します。作りは `zero/DESIGN.md` を見てください。
 
 <a id="english"></a>
 

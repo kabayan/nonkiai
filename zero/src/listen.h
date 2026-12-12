@@ -26,7 +26,7 @@ private:
     std::string reply_for(const nonkikws_result_t &r, std::string *heard);
     const nonkikws_backend_t *be_ = nullptr;
     struct pa_simple *pa_ = nullptr;   // マイク（start() で開き、run() の終わりで閉じる）
-    float gain_ = 4.0f;   // マイク（左のチャンネル）のデジタルの倍率（+12 dB。1 チャンネルで開いていたときの 8 倍と同じ大きさ）
+    float gain_ = 8.0f;   // マイク（左のチャンネル）のデジタルの倍率（+18 dB）。人の声で測った: 4 倍では 30 cm で 3/7 を取りこぼし、8 倍で起動語の確率が上がる。12 倍以上は近くの大きな声が割れる
     std::thread th_;
     std::atomic<bool> quit_{false};
     std::atomic<State> state_{State::Standby};

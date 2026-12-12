@@ -50,7 +50,7 @@ On the M5Stack Cardputer Zero (Raspberry Pi CM0, Debian), nonkiai runs as a Linu
   systemctl --user restart APPLaunch   # if it does not appear in the launcher
   ```
 
-- **Tuning listening**: the environment variable `NONKIAI_MIC_GAIN` (microphone gain, default 4) changes the sensitivity. Start it with `NONKIAI_DUMP_DIR=<dir>` to keep the audio given to recognition as WAV files. The design is in `zero/DESIGN.md`.
+- **Tuning listening**: the environment variable `NONKIAI_MIC_GAIN` (microphone gain, default 8) changes the sensitivity. Start it with `NONKIAI_DUMP_DIR=<dir>` to keep the audio given to recognition as WAV files. The design is in `zero/DESIGN.md`.
 
 <a id="english"></a>
 
