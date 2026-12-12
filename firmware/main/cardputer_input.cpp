@@ -15,6 +15,7 @@
 
 #include "romaji_kana.h"
 #include "serial_say_core.h"
+#include "voice_config.h"
 #include "voice_player.h"
 
 namespace {
@@ -41,8 +42,8 @@ constexpr char kKeys[kRows][kCols][2] = {
 bool s_prev[kRows][kCols];
 nk::RomajiInput s_input;
 bool s_dirty = true;
-bool s_was_playing = false;
-std::string s_status;
+std::string s_status;   // 断られた理由など。次のキーで消える
+std::string s_said;     // 最後にしゃべらせた文
 
 void scan(bool now[kRows][kCols])
 {
@@ -59,27 +60,48 @@ void scan(bool now[kRows][kCols])
     }
 }
 
+// 先頭から UTF-8 の 1 字ずつ落として、width 以内にする（入りきらないときは頭に「…」を付け、末尾を見せる）
+std::string fit_tail(const std::string &text, int width)
+{
+    auto &d = M5.Display;
+    if (d.textWidth(text.c_str()) <= width) return text;
+    std::string t = text;
+    while (!t.empty() && d.textWidth(("…" + t).c_str()) > width) {
+        size_t n = 1;
+        while (n < t.size() && (static_cast<uint8_t>(t[n]) & 0xC0) == 0x80) ++n;
+        t.erase(0, n);
+    }
+    return "…" + t;
+}
+
+// 顔の帯（nk::kCardputerFaceHeight）の下だけを描く: 1 行目にしゃべった内容（か、断られた理由）、その下 2 行が入力欄
 void draw()
 {
     auto &d = M5.Display;
+    const int top = nk::kCardputerFaceHeight, w = d.width();
+    const int line_h = 18;
     d.startWrite();
-    d.fillScreen(TFT_BLACK);
+    d.fillRect(0, top, w, d.height() - top, TFT_BLACK);
     d.setFont(&fonts::efontJA_16);
+    d.setTextWrap(false, false);
+    d.setCursor(0, top + 1);
+    if (!s_status.empty()) {
+        d.setTextColor(TFT_ORANGE, TFT_BLACK);
+        d.print(fit_tail(s_status, w).c_str());
+    } else {
+        d.setTextColor(TFT_CYAN, TFT_BLACK);
+        d.print(fit_tail(s_said.empty() ? "ローマ字で入力・Enterで話す" : s_said, w).c_str());
+    }
+    d.drawFastHLine(0, top + line_h, w, TFT_DARKGREY);
+    // 入力欄は 2 行。折り返して入りきらない分は頭を落とす（2 行ぶんの幅から 1 字の余裕を引いた幅に収める）
+    const std::string pending = s_input.pending + "_";
+    const std::string kana = fit_tail(s_input.text(), 2 * w - d.textWidth("あ") - d.textWidth(pending.c_str()));
     d.setTextWrap(true, false);
-    d.setTextColor(TFT_CYAN, TFT_BLACK);
-    d.setCursor(0, 0);
-    d.print("ローマ字で入力 Enterで話す");
-    d.drawFastHLine(0, 18, d.width(), TFT_DARKGREY);
-    d.setCursor(0, 22);
+    d.setCursor(0, top + line_h + 3);
     d.setTextColor(TFT_WHITE, TFT_BLACK);
-    d.print(s_input.text().c_str());
+    d.print(kana.c_str());
     d.setTextColor(TFT_YELLOW, TFT_BLACK);
-    d.print(s_input.pending.c_str());
-    d.setTextColor(TFT_GREEN, TFT_BLACK);
-    d.print("_");
-    d.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    d.setCursor(0, d.height() - 16);
-    d.print(s_status.c_str());
+    d.print(pending.c_str());
     d.endWrite();
 }
 
@@ -92,7 +114,7 @@ void speak()
     ESP_LOGI(kTag, "[KBD] 「%s」: %s", text.c_str(), voice_player_say_result_text(r));
     if (r == NK_SAY_OK) {
         s_input.clear();
-        s_status = "話し中…";
+        s_said = text;
     } else {
         s_status = voice_player_say_result_text(r);
     }
@@ -125,6 +147,9 @@ void nk_cardputer_input_init(void)
     in.pull_up_en = GPIO_PULLUP_ENABLE;
     for (gpio_num_t p : kInPins) in.pin_bit_mask |= 1ULL << p;
     gpio_config(&in);
+    // Cardputer の内蔵スピーカーは小さいので、声の音量を最大にする（保存はしない。起動のたびに最大）
+    voice_player_set_volume(255);
+    nk_voice_config_set_volume(255);
     s_dirty = true;
 }
 
@@ -142,12 +167,6 @@ void nk_cardputer_input_poll(void)
         }
     }
     std::memcpy(s_prev, now, sizeof(s_prev));
-    const bool playing = voice_player_is_playing();
-    if (s_was_playing && !playing && s_status == "話し中…") {
-        s_status.clear();
-        s_dirty = true;
-    }
-    s_was_playing = playing;
     if (s_dirty) {
         s_dirty = false;
         draw();

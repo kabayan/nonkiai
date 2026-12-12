@@ -244,14 +244,18 @@ static void draw_face(bool force = false)
     last_frame = frame;
 
     const int w = M5.Display.width();
+#if CONFIG_NK_BOARD_CARDPUTER
+    const int h = nk::kCardputerFaceHeight;   // 下はローマ字入力の帯（cardputer_input.cpp）
+#else
     const int h = M5.Display.height();
+#endif
     const int cx = w / 2;
     const int eye_cx = cx + eyes.x;
     const int cy = h / 2 + (asleep ? (breath == 0 ? 0 : (breath == 2 ? 2 : 1)) : 0);
     const int eye_cy = cy + eyes.y;
     const uint16_t ink = TFT_WHITE;
     M5.Display.startWrite();
-    M5.Display.fillScreen(TFT_BLACK);
+    M5.Display.fillRect(0, 0, w, h, TFT_BLACK);
     if (asleep || blinking) {
         M5.Display.drawLine(eye_cx - 29, eye_cy - 6, eye_cx - 13, eye_cy - 6, ink);
         M5.Display.drawLine(eye_cx + 13, eye_cy - 6, eye_cx + 29, eye_cy - 6, ink);
@@ -766,10 +770,9 @@ extern "C" void app_main(void)
         const uint8_t rotation = nk_display_style_is_face(style)
             ? (1 + nk_display_style_face_quarter(style)) % 4 : 1;
 #if CONFIG_NK_BOARD_CARDPUTER
-        const bool draw_screen = false;   // 画面はローマ字入力（nk_cardputer_input_poll）が使う
-#else
-        const bool draw_screen = has_display;
+        style = static_cast<uint8_t>(DisplayStyle::Face);   // 顔は上の帯に横向きで出すだけ（下はローマ字入力）。ボタンでの切り替えはしない
 #endif
+        const bool draw_screen = has_display;
         // 画面のない機種は回転も描画も（オーブのスプライト確保も）しない。後ろの時刻ログとスタック監視は同じように回る。
         if (draw_screen && rotation != display_rotation) {
             M5.Display.setRotation(rotation);
