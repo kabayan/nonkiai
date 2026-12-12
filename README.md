@@ -154,7 +154,7 @@ flowchart LR
 | 項目 | 内容 |
 |---|---|
 | ハードウェア | M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan（16 MB のフラッシュ）。USB-C ケーブル。機能を絞って M5Stack の Cardputer（初期モデル）・Cardputer Zero |
-| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp。Cardputer 向けは `sdkconfig.defaults.cardputer`（ESP-IDF 5.5 で確かめた） |
+| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp。Cardputer 向けは `sdkconfig.defaults.cardputer`。CI（`.github/workflows/ci.yml`）が 3 機種をこの版で組む |
 | Cardputer Zero のアプリ | C / C++（`zero/`。CMake、PulseAudio、FreeType）。声の合成と起動語の聞きとりはファームと同じソース |
 | 聞きとり | nonkiKWS（旧 stt32。ソースの写し `firmware/third_party/stt32` と重み `firmware/data/stt32` を同梱） |
 | 音声合成 | nonkiTTS（sanoTTS-jp から派生）の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |

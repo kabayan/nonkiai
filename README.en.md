@@ -154,7 +154,7 @@ flowchart LR
 | Item | Details |
 |---|---|
 | Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable. With fewer features: M5Stack Cardputer (original model) and Cardputer Zero |
-| Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp. The Cardputer build uses `sdkconfig.defaults.cardputer` (checked with ESP-IDF 5.5) |
+| Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp. The Cardputer build uses `sdkconfig.defaults.cardputer`. CI (`.github/workflows/ci.yml`) builds the three boards with this version |
 | Cardputer Zero app | C / C++ (`zero/`; CMake, PulseAudio, FreeType). Speech synthesis and wake-word listening use the firmware's sources |
 | Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
 | Speech synthesis | A copy of nonkiTTS (derived from sanoTTS-jp; `firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |

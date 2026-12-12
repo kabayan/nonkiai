@@ -23,7 +23,7 @@ The firmware in this repository also runs on the M5Stack Cardputer (original mod
 - **What works**: it speaks the sentences you type on the keyboard. The face is at the top of the screen; the last sentence spoken and the input line are below it. The volume is at maximum.
 - **What does not**: the wake word (listening), Bluetooth (the settings and writer pages), songs, stories, IMU, infrared and servo. Listening and Bluetooth do not fit in the internal RAM.
 - **Typing**: romaji becomes hiragana; Enter speaks it. BS deletes one character and the `` ` `` key at the top left clears everything. Type `nn` or `n'` for ん and double the consonant for small っ (`kitte`). `-` is ー, `,` is 、 and `.` is 。. One sentence holds up to 36 kana (long text is synthesized in pieces split at 。 and 、).
-- **Writing**: the writer page does not know the Cardputer app yet, so build and write it with ESP-IDF 5.5. The partition table is the same as on the ATOMS3R.
+- **Writing**: the writer page does not know the Cardputer app yet, so build and write it with ESP-IDF 5.4.4 (as for the other boards). The partition table is the same as on the ATOMS3R.
 
   ```sh
   cd firmware
