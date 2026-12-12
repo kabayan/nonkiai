@@ -77,7 +77,7 @@ public:
             throw;
         }
         const size_t extra = pending.empty() ? 0 : 1;
-        if (units.size() + extra <= max_units && text().size() + 3 * extra <= max_bytes) return true;
+        if (units.size() + extra <= max_units && bytes() + 3 * extra <= max_bytes) return true;
         *this = std::move(before);
         return false;
     }
@@ -94,6 +94,13 @@ public:
     }
 
     void clear() { units.clear(); pending.clear(); }
+
+    // 決まったかなの UTF-8 のバイト数（text().size() と同じ。文字列を作らないので確保しない: feed_within の上限の確かめで使う）
+    size_t bytes() const {
+        size_t n = 0;
+        for (const auto &u : units) n += u.size();
+        return n;
+    }
 
     std::string text() const {
         std::string s;

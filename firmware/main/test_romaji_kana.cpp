@@ -48,5 +48,10 @@ int main() {
         assert(b.feed_within('a', 10, 6) && b.feed_within('k', 10, 6));
         assert(!b.feed_within('a', 10, 5) && b.text() == "あ" && b.pending == "k");   // 「か」で 6 B > 5 B → 打つ前のまま
     }
+    {   // bytes() は text().size() と同じ
+        nk::RomajiInput t;
+        for (char c : std::string("kyouhaiitenki,3ji")) t.feed(c);
+        assert(t.bytes() == t.text().size());
+    }
     std::puts("ok");
 }
