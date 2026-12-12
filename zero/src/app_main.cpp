@@ -586,10 +586,15 @@ int main(int argc, char **argv) {
         }
         scr.present();
     }
-    if (listen_ok) listener.stop();
-    voice.shutdown();
+    // 先に音量を戻して画面を消す。PulseAudio の読み書き（pa_simple_read / write）は止める手段が無く、録音・再生の先が止まっていると
+    // スレッドの終わりを待てないことがあるので、待つのは 3 s まで（過ぎたら SIGALRM の既定の動作でプロセスが終わり、ランチャーに戻る）
     if (!saved_volume.empty()) (void)!system(("pactl set-sink-volume @DEFAULT_SINK@ " + saved_volume + " 2>/dev/null").c_str());
     scr.rect(0, 0, scr.w, scr.h, kBlack);
     scr.present();
+    signal(SIGALRM, SIG_DFL);
+    alarm(3);
+    if (listen_ok) listener.stop();
+    voice.shutdown();
+    alarm(0);
     return 0;
 }
