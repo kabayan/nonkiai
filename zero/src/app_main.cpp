@@ -7,6 +7,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -36,6 +37,8 @@
 #include "romaji_kana.h"
 
 namespace {
+
+volatile sig_atomic_t g_stop = 0;   // SIGTERM / SIGINT（ランチャーや timeout が止めた）: ループを抜けて、音量を戻してから終わる
 
 constexpr int kSampleRate = 22050;
 constexpr size_t kMaxUnits = 100;   // 入力欄のかなの単位の上限（長い文は nk_tts が。で分けて合成する）
@@ -210,8 +213,12 @@ struct Voice {
         if (levels.empty() || levels.front().first > now || now - levels.front().first > 50000) return 0.0f;
         return levels.front().second;
     }
-    static bool on_samples(const int16_t *s, size_t n, size_t, void *u) {
+    static bool on_samples(const int16_t *in, size_t n, size_t, void *u) {
         auto *v = static_cast<Voice *>(u);
+        // 声を 1.4 倍（+3 dB）にする。合成の山は 0.65 FS ほどなので、割れるのは山のごく一部（そこは切る）
+        std::vector<int16_t> boosted(in, in + n);
+        for (int16_t &x : boosted) x = static_cast<int16_t>(std::clamp(static_cast<int>(x * 1.4f), -32767, 32767));
+        const int16_t *s = boosted.data();
         for (size_t off = 0; off < n && !v->abort; off += 512) {
             const size_t m = std::min<size_t>(512, n - off);
             double sum = 0;
@@ -236,6 +243,21 @@ struct Voice {
                 busy = true;   // 取り出すのと同じ排他の中で立てる（speaking() が隙間で偽にならない）
             }
             abort = false;
+            if (text == kCueStart || text == kCueEnd) {   // 合図の 2 音（正弦波。頭と尻を 5 ms で絞って、ぷつっと鳴らないようにする）
+                const bool start = text == kCueStart;
+                std::vector<int16_t> pcm;
+                for (const auto &[hz, ms] : {std::pair<int, int>{start ? 660 : 990, 100}, {start ? 990 : 660, 150}}) {
+                    const int n = kSampleRate * ms / 1000, fade = kSampleRate / 200;
+                    for (int i = 0; i < n; ++i) {
+                        const float env = std::min({1.0f, i / static_cast<float>(fade), (n - i) / static_cast<float>(fade)});
+                        pcm.push_back(static_cast<int16_t>(12000.0f * env * std::sin(2.0f * static_cast<float>(M_PI) * hz * i / kSampleRate)));
+                    }
+                }
+                on_samples(pcm.data(), pcm.size(), pcm.size(), this);
+                pa_simple_drain(pa, nullptr);
+                busy = false;
+                continue;
+            }
             const esp_err_t r = nk_tts_synthesize_text_stream(text.c_str(), on_samples, this);
             if (abort) pa_simple_flush(pa, nullptr);
             else pa_simple_drain(pa, nullptr);
@@ -289,6 +311,10 @@ int main(int argc, char **argv) {
     for (size_t p; (p = test_keys.find("\\n")) != std::string::npos;) test_keys.replace(p, 2, "\n");
     for (size_t p; (p = test_keys.find("\\e")) != std::string::npos;) test_keys.replace(p, 2, "\x1b");
 
+    struct sigaction sa{};
+    sa.sa_handler = [](int) { g_stop = 1; };
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
     Screen scr;
     const char *fb = getenv("APPLAUNCH_LINUX_FBDEV_DEVICE");
     if (!scr.open(fb && *fb ? fb : "/dev/fb0")) return 1;
@@ -306,6 +332,14 @@ int main(int argc, char **argv) {
         draw_text(scr, font_s, 8, scr.h / 2 + 24, scr.w, utf8_cps("声の準備に失敗しました（ESC で戻る）"), kOrange);
         scr.present();
     }
+    // 出力（PipeWire）の音量を、起動しているあいだだけ 100 % にする（既定の 60 % では内蔵スピーカーの声が小さい）。終わるときに元に戻す
+    std::string saved_volume;
+    if (FILE *p = popen("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -o '[0-9]*%' | head -1", "r")) {
+        char b[16] = {0};
+        if (fgets(b, sizeof b, p)) saved_volume = std::string(b).substr(0, strcspn(b, "\n"));
+        pclose(p);
+    }
+    if (!saved_volume.empty()) (void)!system("pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null");
     Voice voice;
     const bool voice_ok = nk_tts_is_ready() && voice.start();
 
@@ -318,6 +352,7 @@ int main(int argc, char **argv) {
         [&](const std::string &heard, const std::string &reply) {
             if (reply.empty()) return;
             voice.say(reply);
+            if (reply == kCueStart || reply == kCueEnd) return;   // 合図の音は画面の文を変えない
             std::lock_guard<std::mutex> l(ui_mu);
             said = heard.empty() ? reply : "「" + heard + "」" + reply;
         });
@@ -350,7 +385,7 @@ int main(int argc, char **argv) {
     for (char c : test_keys) on_char(c);
 
     const int face_h = 98;
-    while (running) {
+    while (running && !g_stop) {
         // キー
         if (kbd >= 0) {
             pollfd pfd{kbd, POLLIN, 0};
@@ -422,6 +457,7 @@ int main(int argc, char **argv) {
     }
     if (listen_ok) listener.stop();
     voice.shutdown();
+    if (!saved_volume.empty()) (void)!system(("pactl set-sink-volume @DEFAULT_SINK@ " + saved_volume + " 2>/dev/null").c_str());
     scr.rect(0, 0, scr.w, scr.h, kBlack);
     scr.present();
     return 0;

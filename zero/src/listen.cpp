@@ -74,9 +74,12 @@ std::string Listener::reply_for(const nonkikws_result_t &r, std::string *heard) 
 }
 
 void Listener::run() {
-    // マイク（ES8389）の音は小さい（口元から 30 cm ほどの声でピーク -30 dBFS ほど）ので、デジタルで上げてから聞く。NONKIAI_MIC_GAIN で倍率を変えられる
+    // マイク（ES8389）は左のチャンネルにだけ入る（右は無音。1 チャンネルで開くと左右の平均で -6 dB になる）ので 2 チャンネルで開いて左を使う。
+    // 音は小さい（ピーク -30 dBFS ほど）ので、デジタルで上げてから聞く。NONKIAI_MIC_GAIN で倍率を変えられる
     if (const char *g = getenv("NONKIAI_MIC_GAIN"); g && atof(g) > 0) gain_ = static_cast<float>(atof(g));
-    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 1};
+    const char *dump_dir = getenv("NONKIAI_DUMP_DIR");   // 試験用: 推論にかけた窓を WAV で残す
+    int dump_seq = 0;
+    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
     int err = 0;
     pa_simple *pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, nullptr, &err);
     if (!pa) { fprintf(stderr, "マイクを開けない: %d\n", err); return; }
@@ -88,16 +91,16 @@ void Listener::run() {
     float floor_rms = 200.0f;
     int64_t onset_at = -1, quiet_until = 0, listen_deadline = 0;
     size_t since_onset = 0;
-    int16_t buf[kChunk];
+    int16_t buf[kChunk], st[kChunk * 2];
     while (!quit_) {
-        if (pa_simple_read(pa, buf, sizeof buf, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
-        for (int16_t &v : buf) v = static_cast<int16_t>(std::clamp(static_cast<int>(v * gain_), -32768, 32767));
+        if (pa_simple_read(pa, st, sizeof st, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
+        for (size_t i = 0; i < kChunk; ++i) buf[i] = static_cast<int16_t>(std::clamp(static_cast<int>(st[2 * i] * gain_), -32768, 32767));
         const int64_t now = esp_timer_get_time();
         std::copy(ring.begin() + kChunk, ring.end(), ring.begin());
         std::copy(buf, buf + kChunk, ring.end() - kChunk);
         filled = std::min(ring.size(), filled + kChunk);
         // 自分の声を聞かない: 話している間とその後 0.4 s は捨てる
-        if (speaking_()) { quiet_until = now + 400000; onset_at = -1; continue; }
+        if (speaking_()) { quiet_until = now + 150000; onset_at = -1; continue; }   // 自分の音の残りが消えるまで
         if (now < quiet_until) continue;
         if (state_ == State::Listening && onset_at < 0 && now > listen_deadline) {
             state_ = State::Standby;
@@ -120,14 +123,29 @@ void Listener::run() {
         const int64_t infer_ms = (esp_timer_get_time() - t0) / 1000;
         if (ir != 0) continue;   // 窓に声が無かった
         nonkikws_result_t r{};
+        auto dump = [&](const char *kind, const std::string &label, float score) {
+            if (!dump_dir) return;
+            char path[512];
+            snprintf(path, sizeof path, "%s/%03d_%s_%s_%.3f.wav", dump_dir, dump_seq++, kind, label.c_str(), score);
+            if (FILE *f = fopen(path, "wb")) {
+                const uint32_t data = kWindow * 2, riff = 36 + data, sr = kRate, br = kRate * 2, fl = 16;
+                const uint16_t pcm = 1, ch = 1, al = 2, bits = 16;
+                fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fl, 4, 1, f);
+                fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f);
+                fwrite(&al, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+                fwrite(win.data(), 2, kWindow, f);
+                fclose(f);
+            }
+        };
         if (state_ == State::Standby) {
             nonkikws_policy_decide_wake(scores.data(), scores.size(), be_->semantic_ids(), {kWakeMinScore, 0.0f}, kWakeMaxRank, &r);
             fprintf(stderr, "[WAKE] 判定 %s 確率 %.3f（推論 %lld ms）\n", r.decision != NONKIKWS_REJECTED ? "起動" : "×",
                     r.semantic_score, static_cast<long long>(infer_ms));
+            dump("wake", r.decision == NONKIKWS_REJECTED ? "no" : "yes", r.semantic_score);
             if (r.decision == NONKIKWS_REJECTED) continue;
             state_ = State::Listening;
             listen_deadline = now + kListenTimeoutUs;
-            on_reply_("のんきちゃん", "なあに？");
+            on_reply_("のんきちゃん", kCueStart);   // firmware と同じ「ピポ」を鳴らしてから聞く
         } else {
             nonkikws_listen_options_t set{};
             set.intent_mask = kListenPlushMask | kListenToyMask;
@@ -139,6 +157,8 @@ void Listener::run() {
             const std::string reply = r.decision != NONKIKWS_REJECTED ? reply_for(r, &heard) : nk_listen_retry(false);
             fprintf(stderr, "[LISTEN] %s（確率 %.3f、推論 %lld ms）→ %s\n", heard.c_str(), r.semantic_score,
                     static_cast<long long>(infer_ms), reply.c_str());
+            dump("cmd", heard.empty() ? "none" : heard, r.semantic_score);
+            on_reply_(heard.empty() ? "？" : heard, kCueEnd);   // 聞き終えた「ポピ」
             on_reply_(heard.empty() ? "？" : heard, reply);
         }
     }
