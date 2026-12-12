@@ -37,7 +37,7 @@ The firmware in this repository also runs on the M5Stack Cardputer (original mod
 
 On the M5Stack Cardputer Zero (Raspberry Pi CM0, Debian), nonkiai runs as a Linux app (`zero/`) instead of firmware. Speech synthesis and wake-word listening use the same sources as the firmware. It appears in the launcher as "Nonkiai".
 
-- **What works**: call "Nonki-chan", wait for the cue and speak; it replies (the [words](../README.en.md#features) and replies are the same). "歌って" sings a song and "おはなし" tells a story. It also speaks what you type (kanji included); typing `utatte` and Enter also sings. ESC returns to the launcher.
+- **What works**: call "Nonki-chan", wait for the cue and speak; it replies (the [words](../README.en.md#features) and replies are the same). "歌って" sings a song and "おはなし" tells a story. It also speaks what you type (kanji included); typing `utatte` and Enter also sings. Hold ESC for 3 s to return to the launcher (as in the official apps; a short press stops speech). The battery level is shown at the top right.
 - **What does not**: weather (it says it does not know), volume changes with 上 / 下, infrared, Bluetooth (the settings page) and saving settings.
 - **Volume**: while it runs, the output volume is set to 100 % (restored when it exits).
 - **Installing** (on the Cardputer Zero, in the directory holding this repository):
