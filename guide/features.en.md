@@ -14,6 +14,44 @@ The firmware in this repository also runs on the M5Stack StackChan (16 MB flash)
 
 To flash, connect the StackChan to the flashing page (USB): the page recognizes the device and uses the StackChan set (`firmware/prebuilt-stackchan/`). It refuses to write an app built for another device (an app for another device does not boot on it). With esptool, run `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` in `firmware/prebuilt-stackchan/`.
 
+<a id="cardputer"></a>
+
+## Using Cardputer
+
+The firmware in this repository also runs on the M5Stack Cardputer (original model: ESP32-S3, 8 MB flash, no PSRAM). Without PSRAM it has fewer features than the ATOMS3R.
+
+- **What works**: it speaks the sentences you type on the keyboard. The face is at the top of the screen; the last sentence spoken and the input line are below it. The volume is at maximum.
+- **What does not**: the wake word (listening), Bluetooth (the settings and writer pages), songs, stories, IMU, infrared and servo. Listening and Bluetooth do not fit in the internal RAM.
+- **Typing**: romaji becomes hiragana; Enter speaks it. BS deletes one character and the `` ` `` key at the top left clears everything. Type `nn` or `n'` for ん and double the consonant for small っ (`kitte`). `-` is ー, `,` is 、 and `.` is 。. One sentence holds up to 36 kana (long text is synthesized in pieces split at 。 and 、).
+- **Writing**: the writer page does not know the Cardputer app yet, so build and write it with ESP-IDF 5.5. The partition table is the same as on the ATOMS3R.
+
+  ```sh
+  cd firmware
+  idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" build
+  idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" -p <PORT> flash
+  ```
+
+<a id="cardputer-zero"></a>
+
+## Using Cardputer Zero
+
+On the M5Stack Cardputer Zero (Raspberry Pi CM0, Debian), nonkiai runs as a Linux app (`zero/`) instead of firmware. Speech synthesis and wake-word listening use the same sources as the firmware. It appears in the launcher as "Nonkiai".
+
+- **What works**: call "Nonki-chan", wait for the cue and speak; it replies (the [words](../README.en.md#features) and replies are the same). "歌って" sings a song and "おはなし" tells a story. It also speaks what you type (kanji included); typing `utatte` and Enter also sings. ESC returns to the launcher.
+- **What does not**: weather (it says it does not know), volume changes with 上 / 下, infrared, Bluetooth (the settings page) and saving settings.
+- **Volume**: while it runs, the output volume is set to 100 % (restored when it exits).
+- **Installing** (on the Cardputer Zero, in the directory holding this repository):
+
+  ```sh
+  sudo apt install cmake libpulse-dev libfreetype-dev libmbedtls-dev
+  cmake -S zero -B build-zero -DCMAKE_BUILD_TYPE=Release && cmake --build build-zero -j4
+  python3 zero/packaging/make_data.py ~/nonkiai-data
+  sudo sh zero/packaging/install.sh ~/nonkiai-data
+  systemctl --user restart APPLaunch   # if it does not appear in the launcher
+  ```
+
+- **Tuning listening**: the environment variable `NONKIAI_MIC_GAIN` (microphone gain, default 4) changes the sensitivity. Start it with `NONKIAI_DUMP_DIR=<dir>` to keep the audio given to recognition as WAV files. The design is in `zero/DESIGN.md`.
+
 <a id="english"></a>
 
 ## Using it in English
