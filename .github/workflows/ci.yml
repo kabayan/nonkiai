@@ -22,7 +22,7 @@ jobs:
       - name: Test
         run: ctest --test-dir build-zero --output-on-failure
 
-  # ファームのビルド（AtomS3R・EchoS3R の既定、StackChan、Cardputer）
+  # ファームのビルド（AtomS3R・EchoS3R の既定、StackChan、Cardputer）。lock が変わったら失敗にする（版の食い違いを見逃さない）
   firmware:
     runs-on: ubuntu-24.04
     strategy:
@@ -41,7 +41,10 @@ jobs:
       - name: Build
         uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
         with:
-          esp_idf_version: v5.5@sha256:00e94c6ff8bc1f7bd22b234ff43db3f3056cb33dedac6819df9fbedbcb5c6ebb
+          # プロジェクトの版（firmware/dependencies.lock と README の ESP-IDF 5.4.4）。5.5 で組むと lock が書き換わる
+          esp_idf_version: v5.4.4@sha256:9ce51d4ace496845678065dc86f8e55fb9c25fc9f01f45597042afa7ed546926
           target: esp32s3
           path: firmware
           command: idf.py -B build_${{ matrix.board }} ${{ matrix.args }} build
+      - name: dependencies.lock is unchanged
+        run: git diff --exit-code firmware/dependencies.lock

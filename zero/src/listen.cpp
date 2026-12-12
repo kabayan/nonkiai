@@ -4,6 +4,7 @@
 #include "listen.h"
 
 #include <pulse/simple.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,19 @@ int64_t local_ms_now() {
 }
 }  // namespace
 
+// マイクを開く（2 チャンネル。20 ms ずつ受け取る: 既定のままだと PulseAudio がまとめて渡し、そのぶん判定が遅れる）
+static pa_simple *open_mic() {
+    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
+    pa_buffer_attr ba;
+    ba.maxlength = static_cast<uint32_t>(-1);
+    ba.tlength = ba.prebuf = ba.minreq = static_cast<uint32_t>(-1);
+    ba.fragsize = static_cast<uint32_t>(kChunk * 4);   // 2 チャンネル × 16 ビット
+    int err = 0;
+    pa_simple *pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, &ba, &err);
+    if (!pa) fprintf(stderr, "マイクを開けない: %d\n", err);
+    return pa;
+}
+
 bool Listener::start(std::function<bool()> speaking, std::function<void(const std::string &, const std::string &)> on_reply) {
     speaking_ = std::move(speaking);
     on_reply_ = std::move(on_reply);
@@ -50,16 +64,8 @@ bool Listener::start(std::function<bool()> speaking, std::function<void(const st
         return false;
     }
     // マイクはここで開く（開けなければ false を返し、画面は起動語の案内を出さない）
-    const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
-    // 20 ms ずつ受け取る（既定のままだと PulseAudio がまとめて渡し、そのぶん判定が遅れる）
-    pa_buffer_attr ba;
-    ba.maxlength = static_cast<uint32_t>(-1);
-    ba.tlength = ba.prebuf = ba.minreq = static_cast<uint32_t>(-1);
-    ba.fragsize = static_cast<uint32_t>(kChunk * 4);   // 2 チャンネル × 16 ビット
-    int err = 0;
-    pa_ = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, &ba, &err);
+    pa_ = open_mic();
     if (!pa_) {
-        fprintf(stderr, "マイクを開けない: %d\n", err);
         be_->deinit();
         be_ = nullptr;
         return false;
@@ -96,7 +102,7 @@ void Listener::run() {
     if (const char *g = getenv("NONKIAI_MIC_GAIN"); g && atof(g) > 0) gain_ = static_cast<float>(atof(g));
     const char *dump_dir = getenv("NONKIAI_DUMP_DIR");   // 試験用: 推論にかけた窓を WAV で残す
     int dump_seq = 0;
-    pa_simple *const pa = pa_;
+    pa_simple *pa = pa_;
     int err = 0;
 
     // 窓の切り方は window_cutter.h（nonkikws_service.c と同じ。ホストの試験 zero/tests/test_window_cutter.cpp）
@@ -107,7 +113,17 @@ void Listener::run() {
     int64_t quiet_until = 0, listen_deadline = 0, closed_at = 0;
     int16_t buf[kChunk], st[kChunk * 2];
     while (!quit_) {
-        if (pa_simple_read(pa, st, sizeof st, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
+        if (pa_simple_read(pa, st, sizeof st, &err) < 0) {
+            // 読めなくなった（PipeWire の再起動など）: 待受に戻して「聞いてるよ」を消し、1 s ごとに開き直す
+            fprintf(stderr, "マイクの読み出し: %d。開き直す\n", err);
+            pa_simple_free(pa);
+            pa = pa_ = nullptr;
+            if (state_ == State::Listening) { state_ = State::Standby; on_reply_("", ""); }
+            cutter = nk::WindowCutter{};
+            while (!quit_ && !(pa = open_mic())) usleep(1000000);
+            pa_ = pa;
+            continue;
+        }
         for (size_t i = 0; i < kChunk; ++i) buf[i] = static_cast<int16_t>(std::clamp(static_cast<int>(st[2 * i] * gain_), -32768, 32767));
         const int64_t now = esp_timer_get_time();
         // 自分の声を聞かない: 話している間とその後 0.15 s は、窓にも背景にも入れない（cutter の guard）
@@ -168,6 +184,6 @@ void Listener::run() {
             on_reply_(heard.empty() ? "？" : heard, reply);
         }
     }
-    pa_simple_free(pa);
+    if (pa) pa_simple_free(pa);
     pa_ = nullptr;
 }
