@@ -31,11 +31,12 @@ const layoutText = mark => mark.count === 1 ? C.hex32(mark.layoutId) : mark.coun
 const boardText = (mark, device) => mark.invalid ? `不正（${mark.count} 個ある、または形が違います）${device ? '' : '。このアプリは書けません'}`
   : mark.kind ?? (device ? 'なし（目印が入る前のアプリ、または空。端末の機種は、フラッシュの大きさで決めます）'
     : 'なし（このアプリは書けません。どの機種向けか確かめられないので、新しいビルドか、作り直した一式を選んでください）');
-// 端末のフラッシュの大きさ（S.readFlashSize の戻り値 {kb, problem}）の表示。端末の機種は、この大きさで決める（S.BOARD_FLASH_KB。8 MB = atoms3r、16 MB = stackchan）。
+// 端末のフラッシュの大きさ（S.readFlashSize の戻り値 {kb, problem, psram}）の表示。端末の機種は、この大きさと PSRAM の有無で決める（S.BOARD_FLASH_KB。8 MB = atoms3r・cardputer、16 MB = stackchan）。
 const flashText = flash => {
   if (!flash?.kb) return `読めません（${flash?.problem ?? '不明'}）。端末のアプリの目印があれば、それで機種を見ます`;
-  const text = flash.kb >= 1024 ? `${flash.kb / 1024} MB` : `${flash.kb} KB`, kinds = S.boardKindsOfSize(flash.kb);
-  return kinds.length ? `${text}（機種 ${kinds.join('・')} の大きさ）` : `${text}（この画面が知っている機種の大きさではありません。端末のアプリの目印があれば、それで機種を見ます）`;
+  const text = (flash.kb >= 1024 ? `${flash.kb / 1024} MB` : `${flash.kb} KB`) + (flash.psram == null ? '' : flash.psram > 0 ? '・PSRAM あり' : '・PSRAM なし'),
+    kinds = S.boardKindsOf(flash);
+  return kinds.length ? `${text}（機種 ${kinds.join('・')}）` : `${text}（この画面が知っている機種の大きさではありません。端末のアプリの目印があれば、それで機種を見ます）`;
 };
 // アプリが読める起動語の重みの形式の目印（NKSTT32WKH3。S.readAppWakeFormats の戻り値）の表示。この画面が書く起動語は WKH3 だけなので、WKH3 を読める目印が無いアプリには起動語を書けない
 // （前のアプリは NKSTT32L を同じ値で持つが、WKH2 までしか読めない）。
@@ -364,8 +365,8 @@ async function deviceBoard() {
     flash = await S.readFlashSize(loader);
     try { mark = S.readAppBoard(await loader.readFlash(0x10000,4096)).kind; } catch (_) { /* 目印の無い端末として扱う */ }
   }
-  const kinds = flash?.kb ? S.boardKindsOfSize(flash.kb) : [];
-  return kinds.length === 1 ? kinds[0] : mark;
+  const kinds = S.boardKindsOf(flash);                       // 大きさと PSRAM の有無で決まる機種（決まらなければ、残っているアプリの目印がその中にあるときだけ使う）
+  return kinds.length === 1 ? kinds[0] : kinds.length > 1 ? (kinds.includes(mark) ? mark : null) : mark;
 }
 async function boardSet() {
   if (!loader) throw Error('先に端末をつないでください（つないだ端末の機種〔AtomS3R 系・StackChan〕の一式を取ります）');

@@ -166,11 +166,26 @@
   }
   // 機種（kind）と、その機種のフラッシュの大きさ（KB）。端末の機種を、端末の実際のフラッシュの大きさから決めるのに使う（8 MB = atoms3r、16 MB = stackchan。DLS-280 の review）。
   // この画面が知る機種はここにあるものだけ。ESP イメージのヘッダのフラッシュの大きさ（flash_size）は使わない: 8 MB の設定でビルドした StackChan 用の旧いアプリが、AtomS3R に書けてしまうため。
-  const BOARD_FLASH_KB = {atoms3r:8192, stackchan:16384};
+  const BOARD_FLASH_KB = {atoms3r:8192, stackchan:16384, cardputer:8192};
+  // 同じ大きさの機種（8 MB の atoms3r と cardputer）は、チップに入った PSRAM の有無（esptool-js の chip.getPsramCap。eFuse の値）で分ける。
+  // AtomS3R・EchoS3R（ESP32-S3-PICO-1-N8R8）は PSRAM 入り、Cardputer（StampS3 = ESP32-S3FN8）は PSRAM なし。PSRAM の無い Cardputer に AtomS3R の
+  // アプリを書くと、起動のたびに PSRAM の初期化で止まる。表に無い機種（stackchan）は、PSRAM の有無で分けない
+  const BOARD_EMBEDDED_PSRAM = {atoms3r:true, cardputer:false};
   // 端末のフラッシュの大きさ（KB）。esptool-js の ESPLoader.getFlashSize()（JEDEC ID の容量コード → KB。256 KB〜16 MB だけ。表に無い容量は undefined）を使い、
   // 無い・表に無いときは readFlashId() の容量コード（返す整数は メーカー | タイプ << 8 | 容量 << 16 の形で、(id >> 16) & 0xff。0x17 = 8 MB・0x18 = 16 MB）を自分の表（32 MB まで）で読む。読めなければ {kb:null, problem}。投げない。
   const JEDEC_CAPACITY_KB = {0x12:256, 0x13:512, 0x14:1024, 0x15:2048, 0x16:4096, 0x17:8192, 0x18:16384, 0x19:32768};
   async function readFlashSize(loader) {
+    const flash = await readFlashKb(loader);
+    let psram = null;                                    // チップに入った PSRAM の容量の符号（0 = なし）。読めなければ null
+    try {
+      if (loader.chip && typeof loader.chip.getPsramCap === 'function') {
+        const cap = Number(await loader.chip.getPsramCap(loader));
+        if (Number.isSafeInteger(cap) && cap >= 0) psram = cap;
+      }
+    } catch (_) { /* 読めなければ、PSRAM の有無では分けない */ }
+    return {...flash, psram};
+  }
+  async function readFlashKb(loader) {
     try {
       if (typeof loader.getFlashSize === 'function') {
         const kb = await loader.getFlashSize();
@@ -186,6 +201,13 @@
   const BOARD_LABEL = '機種の照合：';                    // 機種の照合の notes の文頭（試験が、ほかの notes と見分ける）
   const sizeText = kb => kb >= 1024 ? `${kb / 1024} MB` : `${kb} KB`;
   const kindsOfSize = kb => Object.keys(BOARD_FLASH_KB).filter(kind => BOARD_FLASH_KB[kind] === kb);
+  // 端末の大きさと PSRAM の有無（readFlashSize の戻り値）から決まる機種。PSRAM が読めなければ、大きさの合う機種の全部（2 つ以上なら決まらない）
+  const kindsOfFlash = flash => {
+    const kinds = flash?.kb ? kindsOfSize(flash.kb) : [];
+    if (kinds.length < 2 || flash.psram == null) return kinds;
+    return kinds.filter(kind => !(kind in BOARD_EMBEDDED_PSRAM) || BOARD_EMBEDDED_PSRAM[kind] === flash.psram > 0);
+  };
+  const psramText = flash => flash?.psram == null ? '' : flash.psram > 0 ? '・PSRAM あり' : '・PSRAM なし';
   const knownSizes = () => Object.keys(BOARD_FLASH_KB).map(kind => `${kind} = ${sizeText(BOARD_FLASH_KB[kind])}`).join('、');
   // 書くアプリ（nextBytes）が、端末の機種に合うかを、書く前（何も書かず・消さない前）に確かめる。currentBytes = 端末に残っているアプリ（factory の先頭 4 KB）、
   // flash = 端末のフラッシュの大きさ（readFlashSize の戻り値 {kb, problem}。まだ読んでいなければ undefined）。戻り値 = {needFlash, problem, note}。problem・needFlash が無ければ合う。
@@ -204,14 +226,21 @@
     if (next.invalid) return {problem:`書くアプリの機種の目印（NKBOARD1）が不正です（${next.count} 個ある、または形が違います）。機種の目印が 1 つだけ入ったビルドのアプリを選んでください`};
     if (!next.kind) return {problem:'このアプリには機種の目印（NKBOARD1）が無く、どの機種向けか確かめられないので書けません。新しいビルドか、作り直した一式を選んでください'};
     if (!flash) return {needFlash:true};
-    const bySize = flash.kb ? kindsOfSize(flash.kb) : [];                  // 端末の実際のフラッシュの大きさから決まる機種
+    let bySize = kindsOfFlash(flash);                                       // 端末の実際のフラッシュの大きさ（と PSRAM の有無）から決まる機種
+    if (bySize.length > 1) {
+      // 同じ大きさの機種を PSRAM の有無で分けられなかった。端末に残るアプリの目印がそのどれかなら、それとみなす。無ければ書かない（取り違えると起動しなくなる）
+      if (!remaining || !bySize.includes(remaining))
+        return {problem:`端末の機種を決められません。端末のフラッシュは ${sizeText(flash.kb)} で、この大きさの機種は ${bySize.join('・')} があり、` +
+          `チップの PSRAM の有無も読めず、端末に残っているアプリにもそのどれかの目印（NKBOARD1）がありません。別の機種のアプリを書くと起動しなくなるので、書きません`};
+      bySize = [remaining];
+    }
     const sizeWhy = flash.kb ? `端末のフラッシュは ${sizeText(flash.kb)} で、この画面が知っている機種の大きさ（${knownSizes()}）のどれでもありません`
       : `端末のフラッシュの大きさを読めません（${flash.problem ?? '不明'}）`;
     if (!bySize.length && !remaining)
       return {problem:`端末の機種を決められません。${sizeWhy}。端末に残っているアプリにも機種の目印（NKBOARD1）が無く、書くアプリ（機種 ${next.kind}）が合うか確かめられないので、書きません。` +
         (flash.kb ? 'この画面が知っている機種の端末につないでください' : '端末をつなぎ直して、もう一度試してください')};
     const device = bySize.length ? bySize : [remaining];                    // 端末の機種（大きさが決まらないときだけ、残っているアプリの目印）
-    const basis = bySize.length ? `端末のフラッシュは ${sizeText(flash.kb)}（機種 ${bySize.join('・')} の大きさ）`
+    const basis = bySize.length ? `端末のフラッシュは ${sizeText(flash.kb)}${psramText(flash)}（機種 ${bySize.join('・')}）`
       : `${sizeWhy}。そこで、端末に残っているアプリの機種の目印（NKBOARD1）から機種 ${remaining} と見ます`;
     const stale = bySize.length && remaining && !bySize.includes(remaining)
       ? `端末に残っているアプリは機種 ${remaining} 向けで、端末の機種（${bySize.join('・')}）と違います（別の機種のアプリが書かれたままの端末です）` : '';
@@ -1000,5 +1029,5 @@
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
   return {validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
+    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,boardKindsOf:kindsOfFlash,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
 });

@@ -22,6 +22,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build-zero --output-on-failure
 
+  # 書き込みの画面の機種の照合（8 MB の AtomS3R と Cardputer を PSRAM の有無で分ける）。runner の node で動かす
+  webui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test
+        run: node webui/model-flasher-board.test.cjs
+
   # ファームのビルド（AtomS3R・EchoS3R の既定、StackChan、Cardputer）。lock が変わったら失敗にする（版の食い違いを見逃さない）
   firmware:
     runs-on: ubuntu-24.04
