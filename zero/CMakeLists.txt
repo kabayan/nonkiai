@@ -61,7 +61,7 @@ add_library(nonkikws_core STATIC
     ${KWS}/nonkikws/nonkikws_policy.c)
 target_include_directories(nonkikws_core PUBLIC ${KWS}/nonkikws ${KWS}/nonkikws/include ${KWS}/nonkikws_wakehubert/include
     PRIVATE ${KWS}/nonkikws_wakehubert ${FW}/data/stt32/sing)   # qlayout.h（stt32w.bin の重みと組）
-target_compile_options(nonkikws_core PRIVATE -O2 -fno-fast-math -ffp-contract=off -w)
+target_compile_options(nonkikws_core PRIVATE -O3 -mcpu=cortex-a53 -fno-fast-math -ffp-contract=off -w)   # 起動語の推論を速く（-O2 から）
 target_link_libraries(nonkikws_core PUBLIC nk_shim m)
 target_sources(nonkiai-zero PRIVATE src/listen.cpp)
 target_link_libraries(nonkiai-zero PRIVATE nonkikws_core)

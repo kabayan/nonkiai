@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <random>
@@ -80,17 +81,35 @@ void Listener::run() {
     const char *dump_dir = getenv("NONKIAI_DUMP_DIR");   // 試験用: 推論にかけた窓を WAV で残す
     int dump_seq = 0;
     const pa_sample_spec ss = {PA_SAMPLE_S16LE, kRate, 2};
+    // 20 ms ずつ受け取る（既定のままだと PulseAudio がまとめて渡し、そのぶん判定が遅れる）
+    pa_buffer_attr ba;
+    ba.maxlength = static_cast<uint32_t>(-1);
+    ba.tlength = ba.prebuf = ba.minreq = static_cast<uint32_t>(-1);
+    ba.fragsize = static_cast<uint32_t>(kChunk * 4);   // 2 チャンネル × 16 ビット
     int err = 0;
-    pa_simple *pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, nullptr, &err);
+    pa_simple *pa = pa_simple_new(nullptr, "nonkiai", PA_STREAM_RECORD, nullptr, "listen", &ss, nullptr, &ba, &err);
     if (!pa) { fprintf(stderr, "マイクを開けない: %d\n", err); return; }
 
+    // 窓の切り方は nonkikws_service.c（firmware の待受 kStandbyEndHoldMs = 200・聞き取り kListenEndHoldMs = 500・kListenEndMarginDb = 6）と同じ:
+    //   背景 = 直前 1 s（20 ms × 50）の平均二乗の 10 パーセンタイル（下限 4）。立ち上がり = 背景 + 12 dB を超えた 20 ms
+    //   窓は立ち上がりの 0.5 s 前から。声らしい 20 ms が 0.2 s 以上あったあと、背景 + 6 dB 以下が end_hold 続いたら閉じて推論する（最長 3 s）
     std::vector<int16_t> ring(kWindow + kPre);   // 直近の音（窓 + 前置き）
     size_t filled = 0;
     std::vector<int16_t> win(kWindow);
     std::vector<float> scores(be_->class_count());
-    float floor_rms = 200.0f;
-    int64_t onset_at = -1, quiet_until = 0, listen_deadline = 0;
-    size_t since_onset = 0;
+    std::vector<uint32_t> hist;                  // 背景の履歴（窓の外の 20 ms の平均二乗）
+    size_t hist_pos = 0;
+    auto background = [&] {
+        std::vector<uint32_t> v(hist);
+        std::sort(v.begin(), v.end());
+        const uint32_t bg = v[(v.size() * 10 + 99) / 100 - 1];
+        return std::max<uint32_t>(bg, 4);
+    };
+    bool in_win = false;
+    uint64_t end_thr100 = 0;
+    int end_run = 0, voiced = 0;
+    size_t since = 0, len = 0;
+    int64_t quiet_until = 0, listen_deadline = 0, closed_at = 0;
     int16_t buf[kChunk], st[kChunk * 2];
     while (!quit_) {
         if (pa_simple_read(pa, st, sizeof st, &err) < 0) { fprintf(stderr, "マイクの読み出し: %d\n", err); break; }
@@ -99,27 +118,46 @@ void Listener::run() {
         std::copy(ring.begin() + kChunk, ring.end(), ring.begin());
         std::copy(buf, buf + kChunk, ring.end() - kChunk);
         filled = std::min(ring.size(), filled + kChunk);
-        // 自分の声を聞かない: 話している間とその後 0.4 s は捨てる
-        if (speaking_()) { quiet_until = now + 150000; onset_at = -1; continue; }   // 自分の音の残りが消えるまで
+        // 自分の声を聞かない: 話している間とその後 0.15 s は捨てる
+        if (speaking_()) { quiet_until = now + 150000; in_win = false; continue; }
         if (now < quiet_until) continue;
-        if (state_ == State::Listening && onset_at < 0 && now > listen_deadline) {
+        if (state_ == State::Listening && !in_win && now > listen_deadline) {
             state_ = State::Standby;
             on_reply_("", "");   // 画面の「聞いてるよ」を消す
         }
-        double sum = 0;
-        for (int16_t s : buf) sum += static_cast<double>(s) * s;
-        const float rms = static_cast<float>(std::sqrt(sum / kChunk));
-        if (onset_at < 0) {
-            if (rms > std::max(floor_rms * 4.0f, 400.0f) && filled == ring.size()) { onset_at = now; since_onset = 0; }
-            else floor_rms = 0.98f * floor_rms + 0.02f * rms;   // 静かなときの大きさを追う
+        uint64_t sum = 0;
+        for (int16_t s : buf) sum += static_cast<uint64_t>(static_cast<int64_t>(s) * s);
+        const uint32_t ms = static_cast<uint32_t>(sum / kChunk);
+        if (!in_win) {
+            if (hist.size() >= 5 && filled >= kPre + kChunk && static_cast<uint64_t>(ms) * 100 > static_cast<uint64_t>(background()) * 1585) {
+                in_win = true;   // 立ち上がり（背景 + 12 dB）
+                since = kChunk;
+                end_thr100 = static_cast<uint64_t>(background() * 3.981 * 100.0 + 0.5);   // 背景 + 6 dB
+                end_run = 0;
+                voiced = 1;
+            } else {
+                if (hist.size() < 50) hist.push_back(ms); else hist[hist_pos] = ms;
+                hist_pos = (hist_pos + 1) % 50;
+            }
             continue;
         }
-        since_onset += kChunk;
-        if (since_onset + kPre < kWindow) continue;   // 立ち上がりの 0.5 s 前から 3 s そろうまで待つ
-        onset_at = -1;
-        std::copy(ring.end() - kWindow, ring.end(), win.begin());
+        since += kChunk;
+        const int end_hold = state_ == State::Standby ? 10 : 25;   // 20 ms の数（0.2 s・0.5 s）
+        bool close = false;
+        if (static_cast<uint64_t>(ms) * 100 <= end_thr100) {
+            if (voiced >= 10 && ++end_run >= end_hold) close = true;   // 0.2 s 以上の声のあとの静けさ（クリックは言葉ではない）
+        } else {
+            end_run = 0;
+            ++voiced;
+        }
+        if (kPre + since >= kWindow) close = true;
+        if (!close) continue;
+        in_win = false;
+        closed_at = now;
+        len = std::min(kWindow, kPre + since);
+        std::copy(ring.end() - static_cast<long>(len), ring.end(), win.begin());
         const int64_t t0 = esp_timer_get_time();
-        const int ir = be_->infer(win.data(), win.size(), scores.data(), scores.size());
+        const int ir = be_->infer(win.data(), len, scores.data(), scores.size());
         const int64_t infer_ms = (esp_timer_get_time() - t0) / 1000;
         if (ir != 0) continue;   // 窓に声が無かった
         nonkikws_result_t r{};
@@ -128,19 +166,20 @@ void Listener::run() {
             char path[512];
             snprintf(path, sizeof path, "%s/%03d_%s_%s_%.3f.wav", dump_dir, dump_seq++, kind, label.c_str(), score);
             if (FILE *f = fopen(path, "wb")) {
-                const uint32_t data = kWindow * 2, riff = 36 + data, sr = kRate, br = kRate * 2, fl = 16;
+                const uint32_t data = static_cast<uint32_t>(len) * 2, riff = 36 + data, sr = kRate, br = kRate * 2, fl = 16;
                 const uint16_t pcm = 1, ch = 1, al = 2, bits = 16;
                 fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fl, 4, 1, f);
                 fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&sr, 4, 1, f); fwrite(&br, 4, 1, f);
                 fwrite(&al, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
-                fwrite(win.data(), 2, kWindow, f);
+                fwrite(win.data(), 2, len, f);
                 fclose(f);
             }
         };
         if (state_ == State::Standby) {
             nonkikws_policy_decide_wake(scores.data(), scores.size(), be_->semantic_ids(), {kWakeMinScore, 0.0f}, kWakeMaxRank, &r);
-            fprintf(stderr, "[WAKE] 判定 %s 確率 %.3f（推論 %lld ms）\n", r.decision != NONKIKWS_REJECTED ? "起動" : "×",
-                    r.semantic_score, static_cast<long long>(infer_ms));
+            fprintf(stderr, "[WAKE] 判定 %s 確率 %.3f（窓 %u ms・推論 %lld ms・話し終わりから %lld ms）\n",
+                    r.decision != NONKIKWS_REJECTED ? "起動" : "×", r.semantic_score, static_cast<unsigned>(len * 1000 / kRate),
+                    static_cast<long long>(infer_ms), static_cast<long long>((esp_timer_get_time() - closed_at) / 1000 + end_hold * 20));
             dump("wake", r.decision == NONKIKWS_REJECTED ? "no" : "yes", r.semantic_score);
             if (r.decision == NONKIKWS_REJECTED) continue;
             state_ = State::Listening;
