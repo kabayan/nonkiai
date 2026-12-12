@@ -586,7 +586,9 @@ extern "C" void app_main(void)
     // DLS-258: 保存した歌の曲（NVS）を読む。BLE の一覧の要求（接続した直後に来うる）が空の置き場に当たらないよう、BLE より前に済ませる
     // （読んだ曲を確かめる解析器の作業領域は PSRAM に取って、すぐ返す。内部 DRAM は mutex の数十 B しか使わない）。
     if (nk_song_store_init() != ESP_OK) ESP_LOGW(kTag, "song store init failed: 歌の追加・「歌って」は使えません");
+#if !CONFIG_NK_BOARD_CARDPUTER  // Cardputer（PSRAM なし）: BLE（約 114 KB）を入れると TTS が内部 SRAM に入らない
     ESP_ERROR_CHECK(nk_ble_init());
+#endif
 
     // M5.begin は IMU とスピーカーの両方の前提なので board 側に一本化してある。
     nk_board_init();
@@ -637,7 +639,11 @@ extern "C" void app_main(void)
     // Reserve stt32's persistent buffers/stacks before sanoTTS builds its
     // filler cache and performs transient frontend allocations in PSRAM.
     log_mem_line("stt32-before");
+#if CONFIG_NK_BOARD_CARDPUTER  // 起動語の待受（約 300 KB）は PSRAM なしでは入らない
+    const esp_err_t listen_err = ESP_ERR_NOT_SUPPORTED;
+#else
     const esp_err_t listen_err = nk_voice_listen_init();
+#endif
     log_mem_line("stt32-after");
     if (listen_err != ESP_OK) ESP_LOGE(kTag, "stt32 init failed: %s", esp_err_to_name(listen_err));
     nk_boot_progress("STT32 init", 8);

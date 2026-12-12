@@ -1,0 +1,9 @@
+# M5Stack Cardputer（初期モデル。StampS3 = ESP32-S3FN8、フラッシュ 8 MB、PSRAM なし）のビルドの種類。
+# sdkconfig.defaults のあとに足す。AtomS3R の既定のビルドとは、別の SDKCONFIG と別のビルド先で分ける:
+#   cd firmware
+#   idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" build
+#   idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" -p <ポート> flash
+# 区画表は AtomS3R と同じ（8 MB）。PSRAM に置いていた作業領域は内部 SRAM に置く（main/nk_no_psram.h）。
+# ⚠️ sdkconfig.cardputer が既にあると、そこに残る値がこの上書きより優先される。ここを変えたら sdkconfig.cardputer を消して configure し直す。
+CONFIG_SPIRAM=n
+CONFIG_NK_BOARD_CARDPUTER=y

@@ -604,7 +604,11 @@ static bool hts_stream_consumer_cb(const int16_t *samples, size_t count,
 // プリロール 4 チャンク（8,192 sample）を 1 回の playRaw、以後は pull 1 回分（2,048 sample）を
 // 1 回の playRaw（リング 3 本。playRaw はキューが満杯ならブロックする）。isPlaying での先行制限はしない。
 constexpr size_t kTtsPullSamples = 2048;
+#if CONFIG_NK_BOARD_CARDPUTER
+constexpr size_t kTtsPrerollSamples = 2048;  // Cardputer（PSRAM なし）: 内部 SRAM の空きに入る大きさ
+#else
 constexpr size_t kTtsPrerollSamples = 8192;
+#endif
 constexpr int kTtsRingN = 3;
 #if CONFIG_NK_BOARD_STACKCHAN
 // DLS-284（nonkiai-stackchan-dev DLS-085）: 通常の先行は4プル、投入は1プルずつ。StackChan の長い返答は8プル先行、4プルずつ投入する。
@@ -1945,14 +1949,22 @@ esp_err_t voice_player_init(void) {
     // 声（TTS）の初期化。重みは model 区画、辞書は dict・userdict 区画から読む（ファイルシステムは使わない。DLS-234）
     nk_tts_set_boundary_cb(nk_boundary_cb);
     nk_tts_set_progress_cb(nk_boot_progress);
+#if CONFIG_NK_BOARD_CARDPUTER
+    // PSRAM なし: 再生バッファは TTS の作業領域より先に取る（後からでは断片化で取れない）。発話のたびの確保（nk_stream_consumer_cb）はこれを使う
+    s_nk_pre = static_cast<int16_t *>(heap_caps_malloc(kTtsPrerollSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    for (int i = 0; i < kTtsRingN; ++i)
+        s_nk_ring[i] = static_cast<int16_t *>(heap_caps_malloc(kTtsPullSamples * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+#endif
     esp_err_t hts_err = nk_tts_init();
     show_boot_voice_name();
     if (hts_err != ESP_OK) {
         ESP_LOGW(kTag, "nk_tts_init failed (%s)。声は使えない（WAV の予備は無い）", esp_err_to_name(hts_err));
     } else {
+#if !CONFIG_NK_BOARD_CARDPUTER  // Cardputer（PSRAM なし）は、合成した音を常駐で持つ余裕がない
         nk_fillers_preload();
         sing_count_prepare("起動時に");      // 歌い出しの直前の「3、2、1。」（sing32 DLS-017）
         sing_intro_prepare("起動時に");      // DLS-339: 「歌を歌うね。」
+#endif
 #if CONFIG_NK_BOARD_STACKCHAN
         nk_boot_progress("歌の前置き", 97);
         // DLS-318: 英語の声は、英語の曲名の前置きを合成する（本体の英語の曲 ID 0・1）

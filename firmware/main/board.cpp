@@ -34,12 +34,13 @@ static uint8_t board_kind_of(m5::board_t board)
         case m5::board_t::board_M5AtomS3R:      return NK_BOARD_ATOMS3R;
         case m5::board_t::board_M5AtomVoiceS3R: return NK_BOARD_ECHOS3R;
         case m5::board_t::board_M5StackChan:    return NK_BOARD_STACKCHAN;
+        case m5::board_t::board_M5Cardputer:    return NK_BOARD_CARDPUTER;
         default:                                return NK_BOARD_UNKNOWN;
     }
 }
 
-#if CONFIG_NK_BOARD_STACKCHAN
-// DLS-281: StackChan に ES8311 は無い（スピーカーは AW88298、マイクは ES7210。どちらも M5Unified が設定する）。I2C には触れず、読めない・書けないと返す。
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER
+// DLS-281: StackChan（と Cardputer）に ES8311 は無い（スピーカーは AW88298、マイクは ES7210。どちらも M5Unified が設定する）。I2C には触れず、読めない・書けないと返す。
 // 音量は M5.Speaker のデジタルの音量だけで掛け（REG32 の鎖は使わない。voice_player.cpp の dsp_reconcile の StackChan の枝）、聞き取りもレジスタを書かないので、呼ばれない。
 // I2C port1 のピンを一時的に切り替える処理（下の AtomS3R・EchoS3R の分）は、StackChan では内部バス（タッチ・IMU・電源）を巻き込むので、ここには持ち込まない。
 bool nk_board_codec_read_reg(uint8_t, uint8_t *) { return false; }
@@ -74,9 +75,9 @@ bool nk_board_codec_write_reg(uint8_t reg, uint8_t value, uint8_t *read_back, bo
     if (wrote != nullptr) *wrote = did_write;
     return did_write && did_read;
 }
-#endif  // CONFIG_NK_BOARD_STACKCHAN
+#endif  // CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER
 
-#if !CONFIG_NK_BOARD_STACKCHAN
+#if !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_CARDPUTER
 // ---- EchoS3R の判別を M5Unified に任せきりにしない ----
 // M5Unified は画面が見つからず IMU も居ないとき、内部 I2C (SDA45 / SCL0) の ES8311 (0x18) が ACK を返すかを
 // M5GFX のソフト I2C で見て EchoS3R (board_M5AtomVoiceS3R) と判別する。そのソフト I2C は SCL を下げた直後に SDA を
@@ -109,7 +110,7 @@ struct DisplayBoardTag {
     friend type display_board_member(DisplayBoardTag);
 };
 template struct DisplayBoardAccess<DisplayBoardTag, &lgfx::LGFX_Device::_board>;
-#endif  // !CONFIG_NK_BOARD_STACKCHAN（EchoS3R の判別）
+#endif  // !CONFIG_NK_BOARD_STACKCHAN && !CONFIG_NK_BOARD_CARDPUTER（EchoS3R の判別）
 
 void nk_board_init(void)
 {
@@ -124,6 +125,12 @@ void nk_board_init(void)
     cfg.internal_mic = true;
     cfg.internal_spk = true;
     constexpr auto expected_board = m5::board_t::board_M5StackChan;
+    const bool es8311_internal = false;
+#elif CONFIG_NK_BOARD_CARDPUTER
+    // Cardputer: スピーカー（NS4168）もマイク（SPM1423、PDM）も内蔵で、M5Unified が internal_spk / internal_mic で設定する。IMU は無い。
+    cfg.internal_mic = true;
+    cfg.internal_spk = true;
+    constexpr auto expected_board = m5::board_t::board_M5Cardputer;
     const bool es8311_internal = false;
 #else
     // EchoS3R (board_M5AtomVoiceS3R) の I2S ピンと ES8311 の設定は、M5Unified が internal_mic の
@@ -151,7 +158,7 @@ void nk_board_init(void)
 
     M5.begin(cfg);
 
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER
     // 想定の機種でなければ起動しない。StackChan のアプリを別の機種（AtomS3R など）に書くと、M5Unified がその機種の設定で動き、StackChan の想定
     // （内蔵スピーカー・内部バス）とずれたまま鳴らず・設定を壊しかねない。USB の書き込み画面は、書く前に NKBOARD1 の目印でこの組み合わせを断る（app_board_kind.c）。
     if (M5.getBoard() != expected_board) {
@@ -175,7 +182,7 @@ void nk_board_init(void)
         s_codec_sda = 45;
         s_codec_scl = 0;
     }
-#if CONFIG_NK_BOARD_STACKCHAN
+#if CONFIG_NK_BOARD_STACKCHAN || CONFIG_NK_BOARD_CARDPUTER
     s_codec_sda = -1;
     s_codec_scl = -1;
 #endif
@@ -189,7 +196,12 @@ void nk_board_init(void)
              (int)M5.getBoard(), (int)s_board_kind, (int)s_has_display, (int)s_has_imu, s_codec_sda, s_codec_scl, (int)es8311_internal);
     // IMU が無くて普通なのは EchoS3R だけ。AtomS3R 系で見つからないのは故障の疑いなので、
     // 従来 nk_imu_init() が出していたエラーをここで出す (main は IMU 無しなら nk_imu_init() を呼ばない)。
-    if (!s_has_imu && !is_echos3r) {
+#if CONFIG_NK_BOARD_CARDPUTER
+    constexpr bool imu_expected = false;  // Cardputer にも IMU は無い
+#else
+    const bool imu_expected = !is_echos3r;
+#endif
+    if (!s_has_imu && imu_expected) {
         ESP_LOGE(kTag, "M5.Imu not enabled (board=%d)", (int)M5.getBoard());
     }
 
