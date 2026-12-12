@@ -24,6 +24,8 @@ bool voice_player_say(const char *text);
 typedef enum { NK_SPEECH_IDLE, NK_SPEECH_PENDING, NK_SPEECH_DONE, NK_SPEECH_CANCELLED } nk_speech_status_t;
 bool voice_player_say_tracked(const char *text, bool exact);
 nk_speech_status_t voice_player_tracked_status(void);
+// 文を合成できなかった回数（止めたときは数えない）。受け付けた文が鳴らなかったことを、呼び手が増え方で知る
+uint32_t voice_player_synth_failures(void);
 
 // USB シリアルの `say`（DLS-159）。既存の exact 合成（play_phrase の [EXACT SYNTH]）にそのまま流し、
 // フィラーの完全一致では飛ばさず必ず合成して、合成の直後に 1 行の計測ログを出す。verbose なら ids の記号列と

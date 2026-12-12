@@ -138,7 +138,10 @@ void Listener::run() {
         for (int16_t s : buf) sum += static_cast<uint64_t>(static_cast<int64_t>(s) * s);
         const uint32_t ms = static_cast<uint32_t>(sum / kChunk);
         if (!in_win) {
-            if (hist.size() >= 5 && filled >= kPre + kChunk && static_cast<uint64_t>(ms) * 100 > static_cast<uint64_t>(background()) * 1585) {
+            // 待受は 0.5 s の新しい音がたまってから判定する。合図の後の聞き取りは、すぐ答えた短い言葉を取りこぼさないよう待たない
+            // （足りない前置きは、自分の音ではなく無音で埋める。下の窓の切り出し）
+            const bool lead_ok = state_ == State::Listening ? filled >= kChunk : filled >= kPre + kChunk;
+            if (hist.size() >= 5 && lead_ok && static_cast<uint64_t>(ms) * 100 > static_cast<uint64_t>(background()) * 1585) {
                 in_win = true;   // 立ち上がり（背景 + 12 dB）
                 since = kChunk;
                 end_thr100 = static_cast<uint64_t>(background() * 3.981 * 100.0 + 0.5);   // 背景 + 6 dB
@@ -164,7 +167,9 @@ void Listener::run() {
         in_win = false;
         closed_at = now;
         len = std::min(kWindow, kPre + since);
-        std::copy(ring.end() - static_cast<long>(len), ring.end(), win.begin());
+        const size_t have = std::min(len, filled);   // 合図の直後は、窓の頭が新しい音に足りない（無音で埋める）
+        std::fill(win.begin(), win.begin() + static_cast<long>(len - have), int16_t{0});
+        std::copy(ring.end() - static_cast<long>(have), ring.end(), win.begin() + static_cast<long>(len - have));
         const int64_t t0 = esp_timer_get_time();
         const int ir = be_->infer(win.data(), len, scores.data(), scores.size());
         const int64_t infer_ms = (esp_timer_get_time() - t0) / 1000;

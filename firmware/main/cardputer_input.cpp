@@ -45,6 +45,7 @@ nk::RomajiInput s_input;
 bool s_dirty = true;
 std::string s_status;   // 断られた理由など。次のキーで消える
 std::string s_said;     // 最後にしゃべらせた文
+uint32_t s_failures_seen = 0;   // voice_player_synth_failures() の前の値（増えたら「話せなかった」を出す）
 
 void scan(bool now[kRows][kCols])
 {
@@ -165,6 +166,11 @@ void nk_cardputer_input_poll(void)
         }
     }
     std::memcpy(s_prev, now, sizeof(s_prev));
+    if (const uint32_t f = voice_player_synth_failures(); f != s_failures_seen) {
+        s_failures_seen = f;
+        s_status = "うまく話せませんでした（文を短くしてね）";   // 受け付けた後に合成できなかった（数字などで長くなった）
+        s_dirty = true;
+    }
     if (s_dirty) {
         s_dirty = false;
         draw();

@@ -462,6 +462,7 @@ public:
     ~VoiceAudioGuard() { if (s_audio_mutex) xSemaphoreGive(s_audio_mutex); }
 };
 static std::atomic<uint32_t> s_tracked(NK_SPEECH_IDLE);
+static std::atomic<uint32_t> s_synth_failures{0};   // 文を合成できなかった回数（Cardputer の入力欄が、受け付けた文の失敗を知らせるのに読む）
 static uint32_t s_next_speech_ticket = 0; // serialized queued producers
 static void cancel_tracked() {
     auto expected = s_tracked.load();
@@ -1191,6 +1192,7 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
             }
             if (completed) flush_silence_and_wait();
             else ESP_LOGW(kTag, "[EXACT SYNTH FAILED] %s", esp_err_to_name(err));
+            if (err != ESP_OK && !s_abort_requested.load()) s_synth_failures.fetch_add(1);   // 止めたのではなく合成できなかった
         }
         completed = completed && !s_abort_requested.load();
         if (!completed) M5.Speaker.stop(kVoiceChannel);
@@ -1942,6 +1944,8 @@ void voice_task(void *arg) {
 
 } // namespace
 
+uint32_t voice_player_synth_failures(void) { return s_synth_failures.load(); }
+
 esp_err_t voice_player_init(void) {
     struct InitDone {
         ~InitDone() { s_voice_init_done.store(true); }
@@ -2098,6 +2102,10 @@ bool voice_player_speech_stop(void) {
 #endif
 
 nk_say_result_t voice_player_tell_story(uint8_t index) {
+#if CONFIG_NK_BOARD_CARDPUTER
+    (void)index;
+    return NK_SAY_NOT_READY;   // Cardputer は物語も話さない（歌と同じく内部 SRAM が足りない）
+#endif
     VoiceAudioGuard guard;
     if (index >= kListenStoryCount) return NK_SAY_EMPTY;
     if (!s_voice_queue || !nk_tts_is_ready()) return NK_SAY_NOT_READY;
@@ -2113,6 +2121,11 @@ nk_say_result_t voice_player_tell_story(uint8_t index) {
 }
 
 nk_say_result_t voice_player_sing(bool dry, int key) {
+#if CONFIG_NK_BOARD_CARDPUTER
+    // Cardputer（PSRAM なし）は歌わない: 前置き・数えの音を常駐で持つと内部 SRAM が数十 KB 減り、ふつうの発話が合成できなくなる
+    (void)dry; (void)key;
+    return NK_SAY_NOT_READY;
+#endif
     VoiceAudioGuard guard;
     if (!s_song_text || s_song_len == 0) return NK_SAY_EMPTY;
     if (key < -24 || key > 24) return NK_SAY_TOO_LONG;

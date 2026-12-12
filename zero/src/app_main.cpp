@@ -43,7 +43,7 @@ namespace {
 volatile sig_atomic_t g_stop = 0;   // SIGTERM / SIGINT（ランチャーや timeout が止めた）: ループを抜けて、音量を戻してから終わる
 
 constexpr int kSampleRate = 22050;
-constexpr size_t kMaxUnits = 80;    // 入力欄のかなの単位の上限。句点の無い文は 1 回で合成する（NK_MAX_IDS 350 = かな 85 字ほど）ので、それより短く
+constexpr size_t kMaxUnits = 50;    // 入力欄のかなの単位の上限。句点の無い文は 1 回で合成し、その ids は NK_IDS_CAP（259）に入らなければならない（かな 1 字 ≒ 4〜5 ids）
 
 uint16_t rgb(int r, int g, int b) { return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
 const uint16_t kBlack = 0, kWhite = 0xFFFF, kCyan = rgb(0, 220, 255), kYellow = rgb(255, 220, 0), kGrey = rgb(90, 90, 90),
