@@ -71,6 +71,32 @@ nk_warn_legacy_saan_cache()
 # `if(NK_BOARD_STACKCHAN)` を使って足す。NK_BOARD_STACKCHAN は project() の前から使える（上の「機種の判定」）。CONFIG_NK_BOARD_STACKCHAN は使えない。
 # 下の if(NOT DEFINED) は既存の build ディレクトリのキャッシュ値を上書きしないので、StackChan は別の build ディレクトリ（build_stackchan）で組む。
 # （下の既定値の並びとその foreach の本文は、tools/test_pf_voice.py・test_voice_defaults_migration.py・test_voice_flags_check.py が文字として切り出して使う。形を変えない。）
+# Cardputer（PSRAM なし。sdkconfig.defaults.cardputer）: FFT と励起の表を RAM に写さない（flash のまま読む）。内部 SRAM を読み付けに回す。速さは足りている（定常 xRT 約 0.6）
+# project() の前なので CONFIG_NK_BOARD_CARDPUTER はまだ無い。defaults の指定（CMake の変数、無ければ環境変数）か、既にある SDKCONFIG のファイルで決め、
+# project() の後で CONFIG_NK_BOARD_CARDPUTER と照らす（食い違えば止まる）。
+set(NK_BOARD_CARDPUTER OFF)
+set(_nk_defaults "${SDKCONFIG_DEFAULTS}")
+if(NOT _nk_defaults)
+    set(_nk_defaults "$ENV{SDKCONFIG_DEFAULTS}")
+endif()
+if(_nk_defaults MATCHES "sdkconfig\\.defaults\\.cardputer")
+    set(NK_BOARD_CARDPUTER ON)
+endif()
+if(SDKCONFIG)
+    get_filename_component(_nk_cfg "${SDKCONFIG}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+else()
+    set(_nk_cfg "${CMAKE_CURRENT_LIST_DIR}/sdkconfig")
+endif()
+if(EXISTS "${_nk_cfg}")
+    file(STRINGS "${_nk_cfg}" _nk_cardputer_line REGEX "^CONFIG_NK_BOARD_CARDPUTER=y")
+    if(_nk_cardputer_line)
+        set(NK_BOARD_CARDPUTER ON)
+    endif()
+endif()
+if(NK_BOARD_CARDPUTER)
+    set(NONKI_FFT_TAB_RAM 0 CACHE STRING "sanoTTS-jp: NONKI_FFT_TAB_RAM" FORCE)
+    set(NONKI_EXC_TAB_RAM 0 CACHE STRING "sanoTTS-jp: NONKI_EXC_TAB_RAM" FORCE)
+endif()
 foreach(_kv
         "NONKI_KANJI=1" "NONKI_ENABLE_PIE=1" "NONKI_DUALCORE=1"
         "NONKI_ARENA_BYTES=174080" "NONKI_MEM_HEAD_PF=8" "NONKI_HEAD_EXT=1"
@@ -96,8 +122,19 @@ endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(nonkiact2_sampler)
-nk_board_check_after_project()   # project() の前に決めた NK_BOARD_STACKCHAN と、IDF が決めた CONFIG_NK_BOARD_STACKCHAN が食い違えば止まる
-if(CONFIG_NK_BOARD_STACKCHAN)
+nk_board_check_after_project()
+if(CONFIG_NK_BOARD_CARDPUTER AND NOT NK_BOARD_CARDPUTER OR NK_BOARD_CARDPUTER AND NOT CONFIG_NK_BOARD_CARDPUTER)
+    message(FATAL_ERROR "Cardputer の判定が食い違う（project() の前: ${NK_BOARD_CARDPUTER}、CONFIG_NK_BOARD_CARDPUTER: ${CONFIG_NK_BOARD_CARDPUTER}）。"
+                        "sdkconfig.defaults.cardputer を SDKCONFIG_DEFAULTS で渡すか、SDKCONFIG のファイルを消して configure し直す。")
+endif()   # project() の前に決めた NK_BOARD_STACKCHAN と、IDF が決めた CONFIG_NK_BOARD_STACKCHAN が食い違えば止まる
+# Cardputer（PSRAM なし）: このリポジトリの部品の MALLOC_CAP_SPIRAM を内部 SRAM にする（main/nk_no_psram.h）。ESP-IDF 自身の部品には当てない。
+if(CONFIG_NK_BOARD_CARDPUTER)
+    foreach(_nk_comp main sanotts_embed nonkitts_core nonkikws nonkikws_wakehubert)
+        idf_component_get_property(_nk_lib ${_nk_comp} COMPONENT_LIB)
+        target_compile_options(${_nk_lib} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/main/nk_no_psram.h>")
+    endforeach()
+    message(STATUS "nonkiai board: Cardputer（CONFIG_NK_BOARD_CARDPUTER=y。PSRAM なし。アプリの目印は NKBOARD1cardputer）")
+elseif(CONFIG_NK_BOARD_STACKCHAN)
     message(STATUS "nonkiai board: StackChan（CONFIG_NK_BOARD_STACKCHAN=y。アプリの目印は NKBOARD1stackchan）")
 else()
     message(STATUS "nonkiai board: AtomS3R / EchoS3R（既定。アプリの目印は NKBOARD1atoms3r）")

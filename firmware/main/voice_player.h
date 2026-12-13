@@ -24,6 +24,8 @@ bool voice_player_say(const char *text);
 typedef enum { NK_SPEECH_IDLE, NK_SPEECH_PENDING, NK_SPEECH_DONE, NK_SPEECH_CANCELLED } nk_speech_status_t;
 bool voice_player_say_tracked(const char *text, bool exact);
 nk_speech_status_t voice_player_tracked_status(void);
+// 文を合成できなかった回数（止めたときは数えない）。受け付けた文が鳴らなかったことを、呼び手が増え方で知る
+uint32_t voice_player_synth_failures(void);
 
 // USB シリアルの `say`（DLS-159）。既存の exact 合成（play_phrase の [EXACT SYNTH]）にそのまま流し、
 // フィラーの完全一致では飛ばさず必ず合成して、合成の直後に 1 行の計測ログを出す。verbose なら ids の記号列と
@@ -31,6 +33,7 @@ nk_speech_status_t voice_player_tracked_status(void);
 typedef enum {
     NK_SAY_OK, NK_SAY_EMPTY, NK_SAY_TOO_LONG, NK_SAY_NOT_READY, NK_SAY_LISTENING,
     NK_SAY_MODEL_WRITE, NK_SAY_BUSY, NK_SAY_QUEUE_FULL,
+    NK_SAY_UNSUPPORTED,   // この機種では使えない（Cardputer の歌・物語。内部 SRAM が足りない）
 } nk_say_result_t;
 nk_say_result_t voice_player_say_diag(const char *text, bool verbose);
 const char *voice_player_say_result_text(nk_say_result_t result);

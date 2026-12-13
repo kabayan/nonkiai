@@ -14,4 +14,15 @@ menu "nonkiai board"
             Select it with sdkconfig.defaults.stackchan, not by hand: that file also sets the 16 MB flash,
             the Quad PSRAM, the 64 KiB data cache and the partition table with the font partition. The build also
             passes the named core flags (cmake/nk_core_flags.cmake) that make the 64 KiB data cache safe and the speech fast enough.
+
+    config NK_BOARD_CARDPUTER
+        bool "Build for M5Stack Cardputer (original, 8 MB flash, no PSRAM)"
+        depends on !SPIRAM && !NK_BOARD_STACKCHAN
+        default n
+        help
+            Build the app for the M5Stack Cardputer (StampS3, ESP32-S3FN8, no PSRAM).
+            The built-in speaker (NS4168) and PDM microphone (SPM1423) are driven by M5Unified.
+            Buffers that other builds put in PSRAM go to internal RAM (main/nk_no_psram.h), and the
+            TTS weights are read straight from the flash mapping instead of a PSRAM copy.
+            Select it with sdkconfig.defaults.cardputer. The app marker becomes NKBOARD1cardputer.
 endmenu

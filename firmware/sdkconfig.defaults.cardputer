@@ -1,0 +1,20 @@
+# M5Stack Cardputer（初期モデル。StampS3 = ESP32-S3FN8、フラッシュ 8 MB、PSRAM なし）のビルドの種類。
+# sdkconfig.defaults のあとに足す。AtomS3R の既定のビルドとは、別の SDKCONFIG と別のビルド先で分ける:
+#   cd firmware
+#   idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" build
+#   idf.py -B build_cardputer -D SDKCONFIG=sdkconfig.cardputer -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.cardputer" -p <ポート> flash
+# 区画表は AtomS3R と同じ（8 MB）。PSRAM に置いていた作業領域は内部 SRAM に置く（main/nk_no_psram.h）。
+# ⚠️ sdkconfig.cardputer が既にあると、そこに残る値がこの上書きより優先される。ここを変えたら sdkconfig.cardputer を消して configure し直す。
+CONFIG_SPIRAM=n
+CONFIG_NK_BOARD_CARDPUTER=y
+# 内部 SRAM を空ける（漢字の読み付け〔Open JTalk〕は、かなだけの文でも通り、文が長いほど RAM を使う）:
+#   main タスクのスタックは 16 KB 中 3 KB しか使わない。IRAM に置く関数の一部を flash に移す（IRAM と DRAM は同じ SRAM を分け合う）
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+#   flash に移しても、キャッシュが止まる間（flash の書き込み・NVS の保存）に動く IRAM の割り込みからは呼ばれないものだけ:
+#   - FreeRTOS・ringbuf は「割り込みから呼ばない関数」だけが移る（FromISR の関数は IRAM に残る。ESP-IDF の Kconfig の説明）
+#   - ヒープは、IRAM の割り込みが heap_caps_* を呼ばないときだけ安全。このビルドの IRAM の割り込みは ESP-IDF のドライバ（I2C・GDMA など）だけで、
+#     どれもヒープを呼ばない。アプリ（main・components・nonkiKWS）には IRAM の割り込みが無い。IRAM の割り込みを足すときは、ヒープを呼ばないこと
+#   esp_timer・ログは SPI_FLASH_AUTO_SUSPEND が無いと IRAM から動かせない（Kconfig が y に固定する）ので、ここでは触らない
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
