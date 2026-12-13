@@ -5,6 +5,14 @@ if(CONFIG_NK_BOARD_STACKCHAN)
     list(APPEND NK_STACKCHAN_ONLY_SRCS "subtitle.cpp" "stackchan_head.cpp")
 endif()
 
+# StopWatch のビルド（Kconfig の NK_BOARD_STOPWATCH）だけが持つ機能のソース: 画面の向き（本体の傾きに合わせて絵を回す）・マイクミュート・円形の画面の印と起動画面・ボタンの操作の受け渡し・画面のタッチでの音量と明るさの調整（stopwatch_ui.cpp）。
+# 強い G・転がりの検出と驚きの声（stopwatch_surprise.h）はヘッダだけで、サンプラ（imu_sampler.cpp）が StopWatch のビルドのときだけ読む。
+# ほかのビルドはソースごと入れない（呼び出し側も `#if CONFIG_NK_BOARD_STOPWATCH` の中だけ）。
+set(NK_STOPWATCH_ONLY_SRCS "")
+if(CONFIG_NK_BOARD_STOPWATCH)
+    list(APPEND NK_STOPWATCH_ONLY_SRCS "stopwatch_ui.cpp")
+endif()
+
 idf_component_register(
     SRCS
         "main.cpp"
@@ -34,6 +42,7 @@ idf_component_register(
         "app_stt32_layout.c"
         "app_board_kind.c"
         ${NK_STACKCHAN_ONLY_SRCS}
+        ${NK_STOPWATCH_ONLY_SRCS}
     INCLUDE_DIRS "." "../third_party/Fusion"
     REQUIRES
         bt
@@ -135,6 +144,8 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_stt32_wake_var_nc")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u nk_app_board_kind")
 if(CONFIG_NK_BOARD_STACKCHAN)
     set_source_files_properties("app_board_kind.c" PROPERTIES COMPILE_DEFINITIONS "NK_BOARD_KIND=\"stackchan\"")
+elseif(CONFIG_NK_BOARD_STOPWATCH)
+    set_source_files_properties("app_board_kind.c" PROPERTIES COMPILE_DEFINITIONS "NK_BOARD_KIND=\"stopwatch\"")
 endif()
 
 option(NONKI_LISTEN_DIAGNOSTICS "Enable developer-only listen/PCM diagnostic CTRL" OFF)

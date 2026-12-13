@@ -2,6 +2,7 @@
 #include "nk_event_core.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <M5Unified.hpp>
@@ -30,6 +31,9 @@
 #include "song_store.h"
 #include "voice_player.h"
 #include "task_stack_sizes.h"
+#if CONFIG_NK_BOARD_STOPWATCH
+#include "stopwatch_ui.h"   // マイクミュート（nk_sw_mic_muted）。StopWatch のビルドだけ
+#endif
 
 // DLS-222: 返事の領域は、声の合成に渡せる文の上限を超えない（超えると天気の文が話されない）。画面へ知らせる文（BLE の 0x89）の上限は
 // 声の合成の上限と同じであることを ble_stream.cpp が確かめる。
@@ -140,6 +144,32 @@ static bool configure_codec()
                  (unsigned)step.es7210_gain, (unsigned)step.magnification);
     }
     return ok;
+#elif CONFIG_NK_BOARD_STOPWATCH
+    // StopWatch のマイクは ES8311 の ADC で、M5Unified の Mic が開くたびに設定する（PGA +21 dB〔0x14 = 0x17〕・ADC の倍率は既定の +24 dB〔0x16 = 0x04〕・
+    // ADC の音量 +6 dB〔0x17 = 0xCB〕・HPF〔0x1C = 0x64〕。合わせて 51 dB）。AtomS3R + Echo Base の聞き取り（下の枝。PGA +30 dB・倍率 +30 dB・音量 0 dB = 60 dB）より
+    // 9 dB 小さいので、PGA を +30 dB に上げて同じ 60 dB にする。0x17 は M5Unified が「コーデックがリセットされたか」の目印に読む（0xCB でなければ
+    // 録音の経路を組み直し、マイクを開くのが約 90 ms 遅くなる）ので、書き換えない。ES8311 は内部バス（M5Unified の In_I2C、SDA47 / SCL48）にある。
+    // 呼ぶ側が IMU の読み出しを止めてある（nk_imu_suspend + nk_imu_wait_idle）。
+    constexpr uint8_t kEs8311 = 0x18;
+    constexpr uint8_t regs[][2] = {{0x14, 0x1A}, {0x16, 0x04}};
+    bool ok = true;
+    for (const auto &reg : regs) {
+        uint8_t actual = 0;
+        if (!m5::In_I2C.writeRegister8(kEs8311, reg[0], reg[1], 100000)
+            || !m5::In_I2C.readRegister(kEs8311, reg[0], &actual, 1, 100000)
+            || actual != reg[1]) {
+            ESP_LOGE(kTag, "ES8311 register 0x%02x failed (read=0x%02x)", reg[0], actual);
+            ok = false;
+            break;
+        }
+    }
+    // 書けたことを起動あたり最初の 2 回だけ記録する（毎回出すと聞き取りのたびに増える）。
+    static int s_ok_logged = 0;
+    if (ok && s_ok_logged < 2) {
+        ++s_ok_logged;
+        ESP_LOGI(kTag, "ES8311 capture registers ok (StopWatch, PGA +30 dB)");
+    }
+    return ok;
 #else
     // Both Mic/Speaker callbacks and these registers remap the shared I2C port.
     // ES8311 のあるバスは機種で違う (Echo Base は外部 38/39、EchoS3R は内部 45/0。同じピンなら何もしない)。
@@ -166,6 +196,46 @@ static bool configure_codec()
     return ok;
 #endif
 }
+
+#if CONFIG_NK_BOARD_STOPWATCH
+// StopWatch: マイクの感度（configure_codec の PGA）を合わせるための目安。待受の間、30 秒ごとに、その間の入力の実効値と最大値を dBFS で 1 行出す。
+// 数えるのは read_pcm（nonkikws の pump のタスク。スタックが小さいので、ここでは足すだけ）、出すのは待受のタスク（standby_service）。
+std::atomic<uint64_t> s_mic_sum_sq{0};
+std::atomic<uint32_t> s_mic_count{0}, s_mic_peak{0};
+int64_t s_mic_log_us = 0;
+
+static void mic_level_note(const int16_t *samples, size_t count)
+{
+    uint64_t sum = 0;
+    uint32_t peak = s_mic_peak.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < count; ++i) {
+        const int32_t v = samples[i];
+        sum += static_cast<uint64_t>(v * v);
+        const uint32_t a = static_cast<uint32_t>(v < 0 ? -v : v);
+        if (a > peak) peak = a;
+    }
+    s_mic_sum_sq.fetch_add(sum, std::memory_order_relaxed);
+    s_mic_count.fetch_add(static_cast<uint32_t>(count), std::memory_order_relaxed);
+    s_mic_peak.store(peak, std::memory_order_relaxed);
+}
+
+static void mic_level_log(int64_t now_us)
+{
+    if (now_us - s_mic_log_us < 30000000) return;
+    s_mic_log_us = now_us;
+    const uint64_t sum = s_mic_sum_sq.exchange(0);
+    const uint32_t n = s_mic_count.exchange(0), peak = s_mic_peak.exchange(0);
+    if (n == 0) return;
+    const double rms = std::sqrt(static_cast<double>(sum) / n);
+    const int rms_db10 = static_cast<int>(std::lround(200.0 * std::log10((rms < 1.0 ? 1.0 : rms) / 32768.0)));
+    const int peak_db10 = static_cast<int>(std::lround(200.0 * std::log10((peak < 1 ? 1.0 : static_cast<double>(peak)) / 32768.0)));
+    // 0 dBFS 以下の値を 0.1 dB 刻みで出す（-0.9〜-0.1 でも符号が落ちないよう、符号と絶対値を分ける）
+    const int rms_abs = rms_db10 < 0 ? -rms_db10 : rms_db10, peak_abs = peak_db10 < 0 ? -peak_db10 : peak_db10;
+    ESP_LOGI(kTag, "[MIC] %u ms: rms %s%d.%d dBFS peak %s%d.%d dBFS%s", static_cast<unsigned>(n * 1000ULL / kSampleRate),
+             rms_db10 < 0 ? "-" : "", rms_abs / 10, rms_abs % 10, peak_db10 < 0 ? "-" : "", peak_abs / 10, peak_abs % 10,
+             peak >= 32767 ? " ※割れている" : "");
+}
+#endif
 
 static esp_err_t read_pcm(void *, int16_t *samples, size_t count)
 {
@@ -198,6 +268,9 @@ static esp_err_t read_pcm(void *, int16_t *samples, size_t count)
     }
     int16_t *completed = s_pcm_buffers + s_pcm_next * count;
     std::memcpy(samples, completed, count * sizeof(int16_t));
+#if CONFIG_NK_BOARD_STOPWATCH
+    mic_level_note(samples, count);
+#endif
     if (!M5.Mic.record(completed, count, kSampleRate, false)) {
         s_pcm_error.store(true);
         return ESP_FAIL;
@@ -717,12 +790,23 @@ static void standby_service()
         }
     }
     const int64_t now = esp_timer_get_time();
+#if CONFIG_NK_BOARD_STOPWATCH
+    mic_level_log(now);
+#endif
     const char *reason = s_sb.wake_seen ? "wake"
         : s_yield.load() ? "tap"
         : voice_player_listen_yield_requested() ? "cue"
         : voice_player_speech_waiting() ? "speech"
         : !nk_imu_standby_wanted() ? "sleep-or-quiz"
         : (s_pcm_error.load() || s_result_overflow.load()) ? "pcm-error" : nullptr;
+#if CONFIG_NK_BOARD_STOPWATCH
+    // マイクミュート（KEY B）: 待受をやめてマイクを閉じる。ちょうど起動語を受理していても、聞きとりは始めない。
+    // KEY A の聞きとりの要求（s_yield の "tap"）と重なったときは、どちらでも待受を出るので、理由はそのまま。
+    if (nk_sw_mic_muted() && !s_yield.load()) {
+        s_sb.wake_seen = false;
+        reason = "mic-mute";
+    }
+#endif
     if (!reason) {
         if (now - s_sb.stats_us >= 30000000) {
             s_sb.stats_us = now;
@@ -761,6 +845,9 @@ static void standby_step()
     if (state != ListenState::Idle || esp_timer_get_time() < s_sb.not_before_us) return;
     if (!nk_imu_standby_wanted() || nk_imu_interaction_busy() || nk_imu_is_suspended()
         || voice_player_speech_waiting()) return;
+#if CONFIG_NK_BOARD_STOPWATCH
+    if (nk_sw_mic_muted()) return;   // マイクミュートの間は、待受に入らない（マイクを開かない）
+#endif
     standby_enter();
 }
 
@@ -886,6 +973,9 @@ const char *nk_voice_listen_state(void) {
 const char *nk_voice_listen_block_reason(void) {
     if (!s_ready.load()) return "not-ready";
     if (s_state.load() != ListenState::Idle) return "";
+#if CONFIG_NK_BOARD_STOPWATCH
+    if (nk_sw_mic_muted()) return "mic-mute";
+#endif
     if (!nk_imu_standby_wanted()) return "sleep-or-quiz";
     if (voice_player_speech_waiting() || voice_player_is_playing()) return "speech";
     if (nk_imu_interaction_busy()) return "interaction";

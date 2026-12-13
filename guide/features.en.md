@@ -14,6 +14,23 @@ The firmware in this repository also runs on the M5Stack StackChan (16 MB flash)
 
 To flash, connect the StackChan to the flashing page (USB): the page recognizes the device and uses the StackChan set (`firmware/prebuilt-stackchan/`). It refuses to write an app built for another device (an app for another device does not boot on it). With esptool, run `esptool.py --chip esp32s3 -p <PORT> write_flash @flash_args` in `firmware/prebuilt-stackchan/`.
 
+<a id="stopwatch"></a>
+
+## Using StopWatch
+
+The firmware in this repository also runs on the M5Stack StopWatch (SKU C152: ESP32-S3R8, 16 MB flash, 1.75 inch round display). No Voice Base is needed (it uses the built-in speaker and microphone). Listening, replies, singing and stories work the same as on the ATOMS3R; these things differ on the StopWatch.
+
+- **Screen orientation**: hand-held (buttons at the top), hanging from your neck or a bag by the strap (buttons at the bottom), or any tilt in between: the face, the orb and the marks rotate with the tilt of the device so they stay upright. Small swings (within 12°) do not rotate it, and lying flat it keeps the last orientation. It does not rotate while speaking; it catches up after the speech ends.
+- **Yellow button (KEY A)**: a short press starts a conversation (the same as calling "Nonki-chan": it listens after the cue sound). A press while it is speaking or singing stops that voice. A long press switches between the face and the orb.
+- **Microphone mute**: each short press of the blue button (KEY B) turns it on and off. While it is on, the device does not wait for the wake word and keeps the microphone closed. Speech and cue sounds still play. A conversation started with the yellow button listens just that once, so it works while muted too. While muted, a crossed-out microphone mark is shown below the face and the outer edge of the screen glows faintly red. The state survives power-off.
+- **Listening mark**: while it listens after the cue sound, green arcs appear at the left and right edges of the face (with the orb display, the orb turns green instead).
+- **Touching the screen**: a touch while it is speaking or singing stops that voice. Otherwise, one tap shows the volume and brightness controls (a volume arc to the right of the face and a brightness arc above it). Only while they are shown, swiping up or down changes the volume and swiping left or right changes the brightness (a swipe without the tap changes nothing). Up, down, left and right follow the orientation you see. The screen never turns fully off at the darkest setting. Tap once more, or leave it untouched for 4 seconds, to close the controls. The values survive power-off.
+- **No motion gestures**: reactions to tapping, nodding, rocking or laying it down (tap once to talk, putting it to sleep, the compatibility quiz and so on) are not available on the StopWatch, because carrying it on a strap would trigger them just by walking. It never falls asleep either. To talk to it, call it or press the yellow button.
+- **Surprise**: shake or bump it hard (about 2.5 g or more), or spin or roll it (faster than one turn in about 1.3 seconds), and it reacts with one of five surprised lines such as "Whoa!". It does not react while it is speaking or listening.
+- **Not available**: infrared output (the infrared part of toy mode) and the servo are not available (on the StopWatch those pins are used by internal wiring and a button). The spoken replies of toy mode still work.
+
+To flash, build it and use `idf.py` ([Setup](setup.en.md#s6)). There is no prebuilt set and no StopWatch guide on the flashing page (USB) yet. The settings page (Bluetooth) works as it is.
+
 <a id="english"></a>
 
 ## Using it in English
