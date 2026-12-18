@@ -1139,5 +1139,5 @@
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
   return {readTalkPack,readTalkBundle,validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,userdictPitchProblem,readAppPitch,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
+    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,wakePair,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,userdictPitchProblem,readAppPitch,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
 });

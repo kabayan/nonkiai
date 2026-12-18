@@ -336,7 +336,12 @@ async function check() {
   finally { busy = false; update(); }
   return checkedResult;
 }
-async function write() {
+const WIZARD_RETRY = '。USB をつなぎ直して、もう一度「書く」を押してください';
+const WIZARD_DISCONNECTED = '書き込みが終わったので切断しました';
+function writeFailure(reason, wizard) {
+  $('result').textContent = '完了できません：' + reason + (wizard ? WIZARD_RETRY : '');
+}
+async function write(wizardSuccess) {
   if (!device || busy || !checked) return;
   // 区画表を実際に書き換えるのは、照合で分かった移行のときだけ。端末と同じ区画表を付けただけなら移行ではない（確認も出さない）。
   const migrating = Boolean(checkedTableChange);
@@ -360,18 +365,24 @@ async function write() {
     if (!result.ok) {
       // 区画表を移すときの案内。区画表は最後に書くので、その前の失敗では旧い表のまま（旧い model は無効にしてあるので、声は出ない）。
       // 表そのものの書き込み中の失敗だけが、起動しない恐れがある。
-      const tableHint = !migrating ? '' : result.phase === 'table'
+      const tableHint = wizardSuccess || !migrating ? '' : result.phase === 'table'
         ? '。区画表の書き込み中に失敗しました。区画表が壊れると端末が起動しません。起動しないときは「全体を書く」で書き直してください'
         : result.pending.includes('table') ? `。区画表はまだ書いていません（旧いまま）。${result.invalidated.length ? '旧い声は無効にしたので、書き直すまで声は出ません。'
           : result.phase === '旧い model の無効化' ? '旧い声が使えなくなっているかもしれません。' : ''}つなぎ直して「照合」からやり直せます` : '';
       throw Error(`${result.phase}：${result.error.message}。未完了：${result.pending.map(k => names[k]).join('、')}${tableHint}`);
     }
-    $('result').textContent = '完了しました。端末をリセットしました。新しい中身での起動を確認してください' +
+    $('result').textContent = wizardSuccess || '完了しました。端末をリセットしました。新しい中身での起動を確認してください' +
       (migrating ? '。区画表も新しくなりました（再接続すると新しい区画表を確認できます）' : '') +
       (result.completed.includes('wake') ? '。起動語は、書いた語で呼びかけて聞き取りが始まるか確かめてください' : '');
-    $('phase').textContent = '完了'; await release(); setConnectionState('リセット後は再接続してください');
-  } catch (error) { $('result').textContent = '完了できません：'+error.message; }
-  finally { busy = false; update(); }
+    $('phase').textContent = '完了'; await release();
+    setConnectionState(wizardSuccess ? WIZARD_DISCONNECTED : 'リセット後は再接続してください');
+  } catch (error) {
+    writeFailure(error.message, wizardSuccess);
+    if (wizardSuccess) {
+      try { await release(); } catch (disconnectError) { log(disconnectError.message); }
+      setConnectionState('切断しました');
+    }
+  } finally { busy = false; update(); }
 }
 // 機種ごとの一式（DLS-326）。中継サーバは AtomS3R 系の一式を /api/full.json・/api/app.*・/api/migration.json で、StackChan の一式を
 // /api/board/stackchan/… で配り、入口の一覧を /api/boards.json に出す。つないだ端末の機種（フラッシュの大きさ。決まらなければ端末に残るアプリの目印）で選ぶ。
@@ -418,7 +429,7 @@ async function fetchFull() {
   } catch (error) { $('fullState').textContent = '取得できません：'+error.message; }
   finally { busy = false; update(); }
 }
-// 移行先の表で、選んだ声と辞書の組を通常の書き込みと同じ規則で照合する。
+// 移行先の表で、選んだ声・辞書・起動語を通常の書き込みと同じ規則で照合する。
 async function fullSelection(image, next, selection) {
   const model = selection.model;
   if (!model) return {image, hasUserdict:false};
@@ -428,11 +439,11 @@ async function fullSelection(image, next, selection) {
   const paired = userdict?.bundle && userdict.modelSha === model.sha && userdict.bundle.dictSha256 === dict?.sha &&
     !S.userdictLangProblem([{...model,kind:'model'}, {...userdict,kind:'userdict'}])?.problem;
   if (userdict?.way && !paired) throw Error('選んだ方言のユーザー辞書が一式の声と本辞書に合いません');
-  const entries = Object.entries({model,dict,userdict:paired ? userdict : null,talk:selection.talk})
+  const entries = Object.entries({model,dict,userdict:paired ? userdict : null,talk:selection.talk,wake:selection.wake})
     .filter(([, item]) => item).map(([kind,item]) => ({...item,kind}));
   const app = image.files.find(f => f.address === next.factory.address).bytes;
   const plan = await S.createPlan(next,entries,app);
-  const changed = plan.map(p => ({name:p.target === 'params' ? 'model_record' : p.target,address:p.address,bytes:p.bytes,...(p.target === 'userdict' ? {pitch:userdict.pitch} : {})}));
+  const changed = plan.map(p => ({name:p.target === 'params' ? 'model_record' : p.target === 'wake' ? 'stt32w' : p.target,address:p.address,bytes:p.bytes,...(p.target === 'userdict' ? {pitch:userdict.pitch} : {})}));
   const files = image.files.filter(f => !changed.some(p => p.address === f.address || p.name === f.name));
   return {image:{...image,files:[...files,...changed]}, hasUserdict:Boolean(paired)};
 }
@@ -440,28 +451,29 @@ async function writeFull(selection = {
   model:$('usemodel').checked && selected.model,
   dict:$('usedict').checked && selected.dict,
   userdict:$('useuserdict').checked && selected.userdict,
-}) {
+}, wizard) {
   if (!loader || !fullImage || busy) return;
   $('result').textContent = '';
+  const fail = reason => writeFailure(reason, wizard);
   // 一式の各ファイルが、一式の区画表の書く先の区画に収まるかを、確認の前に確かめる（収まらない分は後ろの区画を上書きして壊す。S.fullImageProblem。S.runFull も同じ検査で止める）。
   // アプリと声の出力頭の幅（256 で同じ）も確かめる（DLS-278。S.runFull も同じ検査で止める）。
   const fit = S.fullImageProblem(fullImage) || S.fullImageWidthProblem(fullImage);
-  if (fit) { $('result').textContent = '完了できません：' + fit; return; }
+  if (fit) { fail(fit); return; }
   // 一式のアプリが端末の機種に合うか（DLS-280。S.runFull も、消す前に同じ検査で止める）を、確認の前に確かめる。機種の目印の無い一式・別の機種の一式は、確認を出さずに断る。
   // 通ったときの board.note（どの機種と見たか。大きさを読めず目印で決めた・別の機種のアプリが残っていた、も言う）は、確認の文に入れる（この経路には照合の欄が無い）。
   busy = true; update(); let board;
   try { board = await S.fullBoardCheck(loader,fullImage.files.find(f => f.address === 0x10000)?.bytes); } finally { busy = false; update(); }
-  if (board.problem) { $('result').textContent = '完了できません：' + board.problem + '。端末をつないだまま「中継サーバの一式を取得」を押し直すと、端末の機種の一式を取ります'; return; }
+  if (board.problem) { fail(board.problem + (wizard ? '' : '。端末をつないだまま「中継サーバの一式を取得」を押し直すと、端末の機種の一式を取ります')); return; }
   const next = S.parsePartitions(fullImage.files.find(f => f.address === 0x8000).bytes);
   const currentTarget = S.layoutOf(next) === 'current';
   const changed = kind => next[kind] && (next[kind].address !== device?.partitions[kind]?.address ||
     next[kind].size !== device?.partitions[kind]?.size);
   const replaceUserdict = currentTarget && changed('userdict');
   let image = fullImage, hasUserdict = false;
-  if (replaceUserdict || selection.talk || selection.userdict?.way) {
+  if (replaceUserdict || selection.talk || selection.wake || selection.userdict?.way) {
     busy = true; update();
     try { ({image,hasUserdict} = await fullSelection(fullImage,next,selection)); }
-    catch (error) { $('result').textContent = '完了できません：' + error.message; return; }
+    catch (error) { fail(error.message); return; }
     finally { busy = false; update(); }
   }
   const clearUserdict = replaceUserdict && !hasUserdict;
@@ -477,27 +489,30 @@ async function writeFull(selection = {
       : '書いた後に、ユーザー辞書を別に書いてください。');
   const talkNote = selection.talk ? selection.talk.note + '。' : clearTalk ? '新しい talk の先頭セクタを消します。台本は別に書きます。' : '';
   const selectedFit = S.fullImageProblem(image);
-  if (selectedFit) { $('result').textContent = '完了できません：' + selectedFit; return; }
+  if (selectedFit) { fail(selectedFit); return; }
   const pitchProblem = S.userdictPitchProblem(image.files.find(f => f.name === 'userdict'), image.files.find(f => f.name === 'app')?.bytes);
-  if (pitchProblem) { $('result').textContent = '完了できません：' + pitchProblem; return; }
+  if (pitchProblem) { fail(pitchProblem); return; }
   const boardNote = board.note ? board.note + '。' : '';
-  if (!confirm(staleNote + '今のアプリ・モデル・辞書・音声認識の重みは上書きされ元に戻せません。' +
+  const notes = wizard ? [staleNote, boardNote].filter(Boolean) : [];
+  if (notes.length) $('hashResult').textContent = notes.join('\n');
+  if (!confirm(wizard ? wizard.confirm(clearUserdict) : staleNote + '今のアプリ・モデル・辞書・音声認識の重みは上書きされ元に戻せません。' +
       userdictNote + talkNote + boardNote + '書きますか？')) return;
   busy = true; checked = false; update();
+  let completed = false;
   try {
     const result = await S.runFull(loader,image,{eraseUncovered:device === null,keepTalk,clearHeaders:[...(clearUserdict ? ['userdict'] : []), ...(clearTalk ? ['talk'] : [])],onProgress:p => {
       $('phase').textContent = p.target+'を書き込み中'; $('progress').value = 100*p.bytes/p.total;
       $('progressText').textContent = `${size(p.bytes)} / ${size(p.total)}（${Math.round(100*p.bytes/p.total)}%）`;
       $('rate').textContent = `${size(Math.round(p.speed))}/秒・残り約 ${Math.ceil(p.remaining)} 秒`;
     }});
-    $('hashResult').textContent = result.completed.map(k => `${k}：書き込み・MD5 照合成功`).join('\n');
-    if (!result.ok) throw Error(`${result.phase}：${result.error.message}。未完了：${result.pending.join('、')}。USB につなぎ直して「全体を書く」をやり直してください。起動しないときは USB ダウンロードモードでつなぎます`);
+    $('hashResult').textContent = notes.concat(result.completed.map(k => `${k}：書き込み・MD5 照合成功`)).join('\n');
+    if (!result.ok) throw Error(`${result.phase}：${result.error.message}。未完了：${result.pending.join('、')}${wizard ? '' : '。USB につなぎ直して「全体を書く」をやり直してください。起動しないときは USB ダウンロードモードでつなぎます'}`);
     const writtenWay = hasUserdict && selection.userdict?.way ? `ユーザー辞書：${selection.userdict.way}を書きました。` : userdictNote;
-    $('result').textContent = '完了しました。端末をリセットしました。新しい中身での起動を確認してください。' + writtenWay + talkNote;
-    $('phase').textContent = '完了';
-  } catch (error) { $('result').textContent = '完了できません：'+error.message; }
+    $('result').textContent = wizard?.success || '完了しました。端末をリセットしました。新しい中身での起動を確認してください。' + writtenWay + talkNote;
+    $('phase').textContent = '完了'; completed = true;
+  } catch (error) { fail(error.message); }
   finally {
-    try { await release(); setConnectionState('リセット後は再接続してください'); }
+    try { await release(); setConnectionState(wizard ? (completed ? WIZARD_DISCONNECTED : '切断しました') : 'リセット後は再接続してください'); }
     finally { busy = false; update(); }
   }
 }
@@ -505,7 +520,7 @@ $('btnFullFetch').addEventListener('click',fetchFull);
 $('btnFullWrite').addEventListener('click',() => writeFull());
 $('btnConnect').addEventListener('click',connect);
 $('btnDisconnect').addEventListener('click',async () => { try { await release(); } catch (e) { log(e.message); } setConnectionState('切断しました'); });
-$('btnCheck').addEventListener('click',check); $('btnWrite').addEventListener('click',write);
+$('btnCheck').addEventListener('click',check); $('btnWrite').addEventListener('click',() => write());
 for (const kind of USE_KINDS) $('use'+kind).addEventListener('change',invalidate);
 for (const kind of FILE_KINDS) {
   $(kind+'File').addEventListener('change',() => {
@@ -644,6 +659,7 @@ function syncWay(id, run) {
   select.value = defaultWay(run)?.id ?? '';
 }
 function showDeviceWay() {
+  $('wzUserdict').hidden = (wz.lang ?? deviceLang()) === 'en';
   const header = device?.userdict;
   const rows = runs.flatMap(run => run.userdicts ?? []);
   const matched = header?.id ? rows.find(row => row.id === header.id) : rows.find(row => row.sha256 === header?.sha256);
@@ -706,7 +722,8 @@ async function wizardConnected() {
   try { wz.board = await deviceBoard(); } catch (_) { wz.board = null; }
   const now = deviceLang();
   $('wzBoard').textContent = `つないだ端末の機種：${wz.board ? BOARD_NAMES[wz.board] ?? wz.board : '決められません（フラッシュの大きさが読めず、端末のアプリにも機種の目印がありません）'}` +
-    (device ? `\n端末の今の声：${now ? LANG_NAMES[now] : '空（声がありません）'}` : '\nこの端末には nonkiact2 の区画表がありません。「5. 書く」で全体を書きます');
+    (device ? `\n端末の今の声：${now ? LANG_NAMES[now] : '空（声がありません）'}` : '') +
+    (!device?.partitions.stt32w ? '\nこの端末には、のんきちゃんがまだ入っていません。「5. 書く」でまとめて書きます' : '');
   $('wzLangState').textContent = wz.lang ? LANG_TEXT[wz.lang].chosen : '話す言語を選んでください';
   update();
 }
@@ -798,12 +815,13 @@ $('btnTalk').addEventListener('click',() => select('talk',async () => {
 },'台本（標準語・関西弁）'));
 // 端末のアプリのままでは足りない理由（足りていれば null）。足りないときだけ中継サーバのアプリを書く。書けるかは S.check が照らす
 function wizardAppReason(run, wake, userdict) {
-  const app = device.app, board = S.readAppBoard(app), langs = S.readAppLangs(app), layout = S.readAppLayout(app);
+  const app = device.app, board = S.readAppBoard(app), langs = S.readAppLangs(app);
   if (!board.kind || board.invalid) return '端末のアプリに機種の目印がありません';
   if (wz.board && board.kind !== wz.board) return `端末のアプリは別の機種（${board.kind}）向けです`;
   if (device.flags?.SAAN_DEC_HEAD !== C.DEC_HEAD_WRITABLE) return `端末のアプリの出力頭の幅が ${C.DEC_HEAD_WRITABLE} ではありません`;
   if (langs.invalid || !langs.langs.includes(runLang(run))) return LANG_TEXT[runLang(run)].unreadable;
-  if (!S.readAppWakeFormats(app).includes('WKH3') || layout.count !== 1 || layout.layoutId !== wake.layoutId) return '端末のアプリが選んだ起動語の重みに合いません';
+  try { S.wakePair(wake, null, app); }
+  catch (_) { return '端末のアプリが選んだ起動語の重みに合いません'; }
   if (userdict?.pitch && !S.readAppPitch(app)) return '高低付きのユーザー辞書には NKPITCH1 の目印が必要です';
   return null;
 }
@@ -824,22 +842,35 @@ async function wizardWrite() {
     finally { busy = false; update(); }
   };
   let talk;
-  if (!device || staleDevice()) {
-    plan((device ? 'この端末の区画表は今の世代ではありません。' : 'この端末には nonkiact2 の区画表がありません。') +
-      '全体と選んだ声を書きます。選んだ起動語に替えるには、書いた後につなぎ直してもう一度「書く」を押してください');
+  const language = LANG_NAMES[runLang(run)] + (way && way.id !== STANDARD_WAY.id ? `（${way.name}）` : '');
+  const success = `書き込みが終わりました。端末が再起動して、${language}で話しはじめます。「${wake.name}」と呼びかけて、返事をするか確かめてください。話さないときは、USB を挿し直してください。`;
+  if (!device || staleDevice() || !device.partitions.stt32w) {
+    plan('この端末には、選んだ声と起動語をまとめて書きます。準備しています…');
     await fetchFull();
     if (!fullImage) return plan($('wzPlan').textContent + '\n' + $('fullState').textContent);
     const fit = S.fullImageProblem(fullImage) || S.fullImageWidthProblem(fullImage);
     if (fit) return plan('書けません：' + fit);
     const next = S.parsePartitions(fullImage.files.find(f => f.address === 0x8000).bytes);
+    // 古い一式は writeFull の確認に進めない。
     if (S.layoutOf(next) !== 'current') return plan('取得した一式の区画表は今の世代ではありません。今の区画表の一式を取得してください');
     if (await loadRun(run, way) === false) return plan($('userdictState').textContent);
     if (!selected.model) return plan('声を選べません：' + $('modelState').textContent);
     if (runLang(run) === 'en' && !selected.dict) return plan('英語の辞書を選べません：' + $('dictState').textContent);
+    let wakeItem;
+    busy = true; update();
+    try {
+      const bytes = await (await fetchLocal(wake.url)).arrayBuffer();
+      wakeItem = await C.prepareWake(bytes, `${wake.name}（${wake.id}）`, wake);
+    } catch (error) { return plan('起動語を選べません：' + error.message); }
+    finally { busy = false; update(); }
     try { talk = await getTalk(next); }
     catch (error) { return plan('台本を取得できません：' + error.message); }
-    await writeFull({model:selected.model,dict:japanese ? null : selected.dict, talk, keepTalk:!japanese,
-      userdict:runLang(run) === 'ja' && selected.userdict?.bundle ? selected.userdict : null});
+    const fullConfirm = missingUserdict => `端末の中身を、${language}の声「${run.voice}」と起動語「${wake.name}」に入れ替えます。` +
+      '今入っているアプリと声は消えて、元に戻せません。端末の設定は残ります。' +
+      (japanese && missingUserdict ? 'この声に合うユーザー辞書が無いので、辞書に足した語は読めなくなります。' : '') +
+      '終わるまで USB を抜かないでください。書きますか？';
+    await writeFull({model:selected.model,dict:japanese ? null : selected.dict, talk, wake:wakeItem, keepTalk:!japanese,
+      userdict:japanese && selected.userdict?.bundle ? selected.userdict : null}, {success, confirm:fullConfirm});
     if ($('result').textContent) plan($('result').textContent);
     return;
   }
@@ -848,13 +879,13 @@ async function wizardWrite() {
   invalidate();
   const fail = (what, id) => plan(`${what}を選べません：${$(id).textContent}`);
   if (await loadRun(run, way) === false) return plan($('userdictState').textContent);
-  const appReason = wizardAppReason(run, wake, selected.userdict);
+  await select('wake',async () => (await fetchLocal(wake.url)).arrayBuffer(),`${wake.name}（${wake.id}）`,wake);
+  if (!selected.wake) return fail('起動語', 'wakeState');
+  const appReason = wizardAppReason(run, selected.wake, selected.userdict);
   if (appReason) { await selectRelayApp(); if (!selected.app) return fail('アプリ', 'appState'); }
   if (!selected.model) return fail('声', 'modelState');
   if (runLang(run) === 'en' && !selected.dict) return fail('英語の辞書', 'dictState');
   if (runLang(run) === 'ja') { await select('dict',async () => (await fetchLocal('/api/dict.bin')).arrayBuffer(),'dict.bin（中継サーバ）'); if (!selected.dict) return fail('辞書', 'dictState'); }
-  await select('wake',async () => (await fetchLocal(wake.url)).arrayBuffer(),`${wake.name}（${wake.id}）`,wake);
-  if (!selected.wake) return fail('起動語', 'wakeState');
   try { talk = await getTalk(device.partitions); }
   catch (error) { return plan('台本を取得できません：' + error.message); }
   if (talk) { selected.talk = talk; setUse('talk',true); $('talkState').textContent = talk.note; invalidate(); }
@@ -868,8 +899,8 @@ async function wizardWrite() {
   if (!changed.length) return plan(text + '\n書くものはありません。端末には選んだ内容が入っています');
   plan(text);
   if (!confirm(`次を端末に書きます：${changed.join('、')}。書いている間は USB を抜かないでください。書きますか？`)) return;
-  await write();
-  plan(text + '\n' + $('result').textContent);
+  await write(success);
+  plan($('result').textContent);
 }
 $('wzLangJa').addEventListener('click',() => chooseLang('ja'));
 $('wzLangEn').addEventListener('click',() => chooseLang('en'));
