@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""手元の声の重み（artifacts/tts-r256/*-v5-r256-int8.bin。出力頭の幅 256 の pf の声 female2pf・man6qx）から、書き込み画面用の bundle を作る。標準ライブラリのみ。
+"""手元の声の重み（artifacts/tts-r256/*-v5-r256-int8.bin。出力頭の幅 256 の日本語の声）から、書き込み画面用の bundle を作る。標準ライブラリのみ。
 
 bundle は model-builder の bundle と同じ形（model-int8.bin + build-flags.json）の ZIP。中継サーバ（model_flasher_server.py）は
 この関数で作った情報を、model-builder の run と並べて一覧に出す（ZIP は作らず、重みそのものを /api/runs/<id>/model-int8.bin で配る）。
@@ -26,8 +26,8 @@ tools/test_local_bundles.py が firmware/prebuilt のアプリの印（NKFLAGS1<
 メモ: 手元の重みにはモデルのコメント（model-builder の models.py の set_note）の出どころが無いので、build-flags.json に "memo" を入れない
 （model-builder の bundle も、コメントが無いモデルは "memo" を入れない。書き込み画面は「メモなし」と出す。DLS-397）。
 
-声の値: v5 は記録を焼かない（f0Shape なし = k=1 整形なし、voice.vnoise = コアの既定 0.03）。書き込み画面は記録を書くが、その値は
-記録なしと同じ音になる（tools/test_v5_record_pcm.py が PCM のビット一致で示す）。
+声の値: 重みと同じ SHA-256 の <声の名前>-voice-meta.json があれば、Model Builder の build-flags.json から取り込んだ
+voice.vnoise・voice.f0Sd を bundle と書き込み画面に渡す。従来の重みは vnoise = 0.03、f0Sd の指定なし。
 
 歌い方の値（DLS-291）: 重みの隣に `<声の名前>-sing-meta.json`（例: man6qx-v5-r256-sing-meta.json）があれば、その中身（sing32 の CLI が model-builder の run のフォルダに書く
 sing-meta.json と同じ = build-flags.json の voice.sing。vSlope・vIcpt・posHold・vibrato・level・key と、記録に入れない keyAuto・keyByEar・measure）を、そのまま
@@ -54,28 +54,27 @@ import sys
 import zipfile
 from pathlib import Path
 
-from make_voice_record import sing_values
+from make_voice_record import f0sd_value, sing_values
 
 ROOT = Path(__file__).resolve().parents[1]
 # 書き込み画面が配る手元の声の重みの置き場（幅 256。DLS-278・DLS-279）。公開版（nonkiai）にも同じ置き場で入る（tools/public_manifest.txt）。
-# 組のユーザー辞書（v5-20261129d）は、両声とも firmware/data/sanotts/v5/ の同じ 1 組を使う（docs/tts-r256-port.md §2。tools/model_flasher_server.py の LOCAL_USERDICT_DIR）。
+# 組のユーザー辞書は firmware/data/sanotts/v5/ に置く（docs/tts-r256-port.md §2。tools/model_flasher_server.py の LOCAL_USERDICT_DIR）。
 WEIGHTS_DIR = ROOT / "artifacts/tts-r256"
-# (声の名前, 重みのファイル名)。一覧にはこの順で出す。声の名前 = 重みのファイル名から -int8.bin を除いたもの（nonkiTTS-dev の run
+# (声の名前, 重みのファイル名)。一覧にはこの順（名前順。先頭が既定の声）で出す。声の名前 = 重みのファイル名から -int8.bin を除いたもの（nonkiTTS-dev の run
 # voice-v5-female2pf-r256-20261206・voice-v5-man6qx-r256-20261206 の export2/model-int8.bin。docs/tts-r256-port.md §2）。
 # 幅 512 の時代の pf の重み（firmware/data/sanotts/v5/ の female2pf-v5-int8.bin・man2pf-v5-int8.bin）と、pf 前の重みは、一覧に出さない
 # （書き込み画面が書けるのは幅 256 だけ。公開版にも入れない。tools/public_manifest.txt）。ビルドの -DNK_MODEL_BIN では、今までどおり選べる。
-VOICES = (("female2pf-v5-r256", "female2pf-v5-r256-int8.bin"), ("man6qx-v5-r256", "man6qx-v5-r256-int8.bin"))
-EN_VOICES = (
-    ("female2-en-r256", "female2-en-r256-int8.bin"),
-    ("man2-en-r256", "man2-en-r256-int8.bin"),
-)
+VOICES = tuple((f"{name}-v5-r256", f"{name}-v5-r256-int8.bin")
+               for name in ("female2pf", "female3", "female4", "female5", "man2", "man3", "man4", "man5", "man6qx"))
+EN_VOICES = tuple((f"{name}-en-r256", f"{name}-en-r256-int8.bin")
+                  for name in ("female2", "female3", "female4", "man2", "man3", "man4", "man5", "man6"))
 # 英語の声（語彙 85。DLS-306）の重みと上流 bundle のフラグを置く。
 # englishFront の SHA-256 と大きさで、書き込み画面が組の英語の dict 区画を照らす。
 EN_WEIGHTS_DIR = ROOT / "artifacts/tts-en"
 RUN_PREFIX = "local-"          # 中継サーバの run の名前（model-builder の run と重ならない）
 DEFAULT_VNOISE = 0.03          # voice_params.h の NK_VP_DEFAULT_VNOISE、コアの NONKI_EXC_VNOISE（改名前は SAAN_EXC_VNOISE）と同じ
 FIXED_TIME = (2026, 11, 13, 0, 0, 0)
-README = """sanoTTS-jp v5（案 c）の声 {voice} の bundle（手元の重みから tools/local_bundles.py が作ったもの）。
+README = """nonkiTTS v5 の声 {voice} の bundle（手元の重みから tools/local_bundles.py が作ったもの）。
 
 model-int8.bin   重み（{bytes} B。SHA-256 は build-flags.json の blobSha256）
 build-flags.json モデルのフラグ（{width},1,{phrase},{tail},1。先頭は重みの実テンソルで測った出力頭の幅）と声の値（f0Shape なし = k=1、voice.vnoise = 0.03）
@@ -323,14 +322,30 @@ def english_front(path, blob):
     return out
 
 
-def voices(directory=WEIGHTS_DIR, warnings=None):
+def voice_meta(path, sha256):
+    """上流 bundle から取り込んだ声の値を、同じ SHA-256 の重みにだけ適用する。"""
+    if not path.is_file():
+        return {}
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("blobSha256") != sha256:
+        raise ValueError(f"{path.name} の blobSha256 が重みと違います")
+    voice = meta.get("voice")
+    if not isinstance(voice, dict):
+        raise ValueError(f"{path.name} の voice が不正です")
+    vnoise = voice.get("vnoise")
+    if type(vnoise) not in (float, int) or not 0 < vnoise <= 1:
+        raise ValueError(f"{path.name} の vnoise が不正です")
+    return {"vnoise": vnoise, **({"f0Sd": f0sd_value(voice["f0Sd"])} if voice.get("f0Sd") is not None else {})}
+
+
+def voices(directory=WEIGHTS_DIR, warnings=None, *, run_id=None):
     """directory にある手元の声の重み（VOICES のファイル名）を 1 本ずつ {"id", "voice", "path", "flags", "updatedAt"} にして返す。
     無いもの・v5 でない（語彙 57 行）・読めないもの・出力頭の幅が測れない / 256 でないもの（DLS-278）は warnings に理由を足して飛ばす。"""
     warnings = [] if warnings is None else warnings
     found = []
     for voice, filename in VOICES + EN_VOICES:
         path = Path(directory) / filename
-        if not path.is_file():
+        if (run_id is not None and RUN_PREFIX + voice != run_id) or not path.is_file():
             continue
         try:
             blob = path.read_bytes()
@@ -341,7 +356,9 @@ def voices(directory=WEIGHTS_DIR, warnings=None):
             problem = dec_head_problem(measured)
             if problem:
                 raise ValueError(problem)
-            flags = build_flags(blob, vocab, voice, measured["width"], sing_meta(directory, voice, hashlib.sha256(blob).hexdigest(), warnings))
+            digest = hashlib.sha256(blob).hexdigest()
+            flags = build_flags(blob, vocab, voice, measured["width"], sing_meta(directory, voice, digest, warnings))
+            flags["voice"].update(voice_meta(path.with_name(f"{voice}-voice-meta.json"), digest))
             if vocab == _check_voice_flags().VOCAB_EN:
                 # female2 の取り込み時のファイル名を使い続ける。
                 flags_name = "build-flags.json" if voice == "female2-en-r256" else f"{voice}-build-flags.json"
@@ -354,7 +371,7 @@ def voices(directory=WEIGHTS_DIR, warnings=None):
 
 
 def find(directory, run_id):
-    return next((item for item in voices(directory) if item["id"] == run_id), None)
+    return next(iter(voices(directory, run_id=run_id)), None)
 
 
 def main(argv=None):

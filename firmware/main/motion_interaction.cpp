@@ -1,5 +1,6 @@
 #include "motion_interaction.h"
 #include "interaction_messages.h"
+#include "reply_edit.h"
 #include <cstdio>
 
 MotionInteraction::Action MotionInteraction::exit() {
@@ -11,7 +12,7 @@ MotionInteraction::Action MotionInteraction::exit() {
 }
 MotionInteraction::Action MotionInteraction::question() {
     stage_ = Stage::Question;
-    return {(english_ ? kQuizQuestionsEn : kQuizQuestions)[question_], Cue::None, false, true};
+    return {nk_reply::line(reply_set_, ReplyGroup::Quiz, question_, (reply_text(reply_set_, kQuizQuestions, kQuizQuestionsEn, kQuizQuestionsKansai))[question_]), Cue::None, false, true};
 }
 MotionInteraction::Action MotionInteraction::tick(int64_t now_us) {
     if (stage_ == Stage::Waiting && now_us >= deadline_us_) return exit();
@@ -48,23 +49,26 @@ MotionInteraction::Action MotionInteraction::event(nk_motion_event_t evt, int64_
         if (now_us >= deadline_us_) return exit();
         if (evt == NK_MOTION_TAP3) {
             stage_ = Stage::Goodbye;
-            return {english_ ? kQuizGoodbyeEn : "また遊んでね", Cue::None, false, true};
+            return {nk_reply::line(reply_set_, ReplyGroup::Quiz, 5, reply_text(reply_set_, kQuizGoodbye, kQuizGoodbyeEn, kQuizGoodbyeKansai)), Cue::None, false, true};
         }
         const bool yes = evt == NK_MOTION_NOD || evt == NK_MOTION_TAP1;
         const bool no = evt == NK_MOTION_TURN_LR || evt == NK_MOTION_TAP2;
         if (!yes && !no) {
             stage_ = Stage::Retry;
-            return {english_ ? kQuizRetryEn : kQuizRetry, Cue::None, false, true};
+            return {nk_reply::line(reply_set_, ReplyGroup::Quiz, 4, reply_text(reply_set_, kQuizRetry, kQuizRetryEn, kQuizRetryKansai)), Cue::None, false, true};
         }
         answers_ = (answers_ << 1) | (yes ? 1 : 0);
         if (++question_ < 3) return question();
         const auto index = nk_choose_message(3, previous_comment_[answers_], random);
-        if (english_)
-            std::snprintf(result_, sizeof(result_), "We're %u%% compatible. %s",
-                          kCompatibilityScores[answers_], kCompatibilityCommentsEn[answers_][index]);
-        else
-            std::snprintf(result_, sizeof(result_), "相性は%uパーセント。%s",
-                          kCompatibilityScores[answers_], kCompatibilityComments[answers_][index]);
+        const unsigned score = kCompatibilityScores[answers_];
+        const char *fallback = reply_text(reply_set_, kCompatibilityComments, kCompatibilityCommentsEn, kCompatibilityCommentsKansai)[answers_][index];
+        const char *comment = nk_reply::line(reply_set_, ReplyGroup::QuizComment, answers_ * 3 + index, fallback);
+        char number[4];
+        std::snprintf(number, sizeof(number), "%u", score);
+        if (nk_reply::render(reply_set_, ReplyGroup::QuizResult, 0, result_, sizeof(result_), {number, comment}) < 0)
+            std::snprintf(result_, sizeof(result_),
+                          reply_text(reply_set_, kQuizResultFormat, kQuizResultFormatEn, kQuizResultFormatKansai),
+                          score, comment);
         stage_ = Stage::Result;
         return {result_, Cue::None, false, true};
     }
@@ -72,7 +76,7 @@ MotionInteraction::Action MotionInteraction::event(nk_motion_event_t evt, int64_
         quiz_ = true;
         answers_ = question_ = 0;
         stage_ = Stage::Intro;
-        return {english_ ? kQuizIntroEn : kQuizIntro, Cue::None, false, true};
+        return {nk_reply::line(reply_set_, ReplyGroup::Quiz, 3, reply_text(reply_set_, kQuizIntro, kQuizIntroEn, kQuizIntroKansai)), Cue::None, false, true};
     }
     Cue cue = Cue::None;
     if (evt == NK_MOTION_TAP3) cue = Cue::Tap3;

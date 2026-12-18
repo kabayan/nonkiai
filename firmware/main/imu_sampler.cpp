@@ -113,9 +113,9 @@ static void begin_listen(uint8_t event, uint32_t seq)
     nk_ble_notify_status_motion(event, seq, static_cast<uint32_t>(esp_timer_get_time()));
     if (!nk_voice_listen_start(event, seq)) {
         s_listen_pending = false;
-        const bool accepted = voice_player_say_tracked(nk_listen_retry(nk_tts_lang_en()), true);
+        const bool accepted = voice_player_say_tracked(nk_listen_retry(nk_voice_config_reply_set()), true);
         nk_ble_notify_intent(event, seq, 255, 3, 255, 255, 0, 0);
-        nk_ble_notify_motion_speech(event, seq, nk_listen_retry(nk_tts_lang_en()), accepted);
+        nk_ble_notify_motion_speech(event, seq, nk_listen_retry(nk_voice_config_reply_set()), accepted);
         s_speech_pending.store(accepted);
     }
 }
@@ -320,6 +320,7 @@ static void sampler_task(void *arg)
     s_detector.set_interaction_mode(false);
     s_detector.set_tap_filter(suppress_button_tap, nullptr);
     bool input_paused = false;
+    bool talk_input = false;
     // センサーなしモード (IMU の無い機種): 聞き取りの進行 (返事の完了・IR・要求の受け付け・一時停止) だけを
     // 回し、IMU の読み出し・検出器・影の評価・姿勢・BLE への配信は触らない。s_reading も立てない。
     const bool sensorless = !s_imu_ready;
@@ -352,7 +353,7 @@ static void sampler_task(void *arg)
             if (!sensorless) s_detector.discard_input();
             perform_action(s_interaction.speech_finished(interaction_now, completed));
         }
-        perform_action(s_interaction.tick(interaction_now));
+        if (!nk_voice_talk_active()) perform_action(s_interaction.tick(interaction_now));
         const bool listen_sampling = s_listen_pending && nk_voice_listen_sampling();
         if (nk_imu_is_suspended() || (s_speech_pending && !listen_sampling) || voice_player_is_playing()
             || interaction_now < s_cue_until_us) {
@@ -374,7 +375,7 @@ static void sampler_task(void *arg)
         }
 
         const uint8_t request = s_listen_request.exchange(0);
-        if (request != 0 && !s_detector.sleeping() && !s_interaction.quiz()) {
+        if (request != 0 && !nk_voice_talk_active() && !s_detector.sleeping() && !s_interaction.quiz()) {
             nk_voice_listen_set_pcm_dump(request == 2);
             s_speech_event = NK_MOTION_TAP1;
             s_speech_seq = s_seq;
@@ -430,16 +431,22 @@ static void sampler_task(void *arg)
             // During microphone capture retain raw BLE samples, but suppress
             // gesture/shadow actions until the entire listen/reply finishes.
             if (!s_listen_pending) {
-                nk::GestureSvmSample shadow_sample = {
-                    s.ax, s.ay, s.az, s.gx, s.gy, s.gz,
-                };
-                nk_gesture_shadow_push(&shadow_sample, s_seq,
-                                       (uint32_t)esp_timer_get_time(), s_odr_hz);
+                const bool talking = nk_voice_talk_active();
+                if (talking != talk_input) {
+                    // 会話をまたいでタップ列や動作の途中経過を持ち越さない。
+                    s_detector.discard_input();
+                    talk_input = talking;
+                }
+                if (!talking) {
+                    nk::GestureSvmSample shadow_sample = {s.ax, s.ay, s.az, s.gx, s.gy, s.gz};
+                    nk_gesture_shadow_push(&shadow_sample, s_seq,
+                                           (uint32_t)esp_timer_get_time(), s_odr_hz);
+                }
 
                 // 400Hz オンデバイス動作判定更新 (P4 / DLS-017)
                 const bool was_sleeping = s_detector.sleeping();
                 nk_motion_event_t evt = s_detector.update(s.ax, s.ay, s.az, s.gx, s.gy, s.gz,
-                                                          1.0f / (float)s_odr_hz);
+                                                          1.0f / (float)s_odr_hz, talking);
                 if (s_detector.take_button_suppressed())
                     ESP_LOGI(kTag, "[TAP] ボタン操作の前後なので捨てた");
                 s_motion_state = static_cast<uint8_t>(s_detector.state());
@@ -469,8 +476,15 @@ static void sampler_task(void *arg)
                              s.ax, s.ay, s.az, s.gx, s.gy, s.gz);
                     nk_ble_notify_status_detector_state();
                 }
-                if (evt != NK_MOTION_NONE) {
-                    if (evt == NK_MOTION_TAP1 || evt == NK_MOTION_TAP2 || evt == NK_MOTION_TAP3) {
+                const bool tap = evt == NK_MOTION_TAP1 || evt == NK_MOTION_TAP2 || evt == NK_MOTION_TAP3;
+                const bool talk_active = nk_voice_talk_active();
+                if (talking || talk_active) {
+                    if (talking && talk_active && tap) {
+                        nk_voice_talk_stop();
+                        ESP_LOGI(kTag, "[TALK] %s -> 会話を止める", nk_motion_event_name(evt));
+                    }
+                } else if (evt != NK_MOTION_NONE) {
+                    if (tap) {
                         s_last_tap_ms = (uint32_t)(now_us / 1000);
                     }
                     if (was_sleeping && evt == NK_MOTION_TAP3) {
@@ -496,7 +510,7 @@ static void sampler_task(void *arg)
                     } else {
                         const char *normal_text = s_interaction.quiz() || evt == NK_MOTION_SPIN180
                             ? nullptr : nk_voice_config_get_text(evt);
-                        s_interaction.set_english(nk_tts_lang_en());   // DLS-311
+                        s_interaction.set_reply_set(nk_voice_config_reply_set());
                         perform_action(s_interaction.event(evt, now_us, normal_text, esp_random));
                     }
                     nk_ble_notify_status_detector_state();

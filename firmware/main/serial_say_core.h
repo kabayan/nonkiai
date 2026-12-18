@@ -9,10 +9,13 @@
 namespace nk {
 
 enum SayCmdKind { kSayEmpty, kSaySay, kSayHelp, kSayUnknown, kSayTooLong, kSayMode, kSayStatus, kSayInvalidMode,
-                  kSayDsp, kSayInvalidDsp, kSayVol, kSayInvalidVol, kSayRate, kSayInvalidRate, kSayNvs };
+                  kSayDsp, kSayInvalidDsp, kSayVol, kSayInvalidVol, kSayRate, kSayInvalidRate, kSayReplies, kSayInvalidReplies, kSayNvs,
+                  kSayTalk, kSayTalkStart, kSayTalkStop, kSayTalkTone, kSayTalkLine, kSayInvalidTalk };
 struct SayCmd {
     SayCmdKind kind = kSayEmpty;
     int mode = -1;
+    int talk_value = 0;
+    bool talk_quiet = false;
     // dsp（DLS-221）: dsp_set が偽なら今の設定を表示するだけ。真なら limiter / eq は 0 か 1、cut は 0〜10（-1 = 今の値のまま）
     bool dsp_set = false;
     int dsp_limiter = -1, dsp_eq = -1, dsp_cut = -1;
@@ -23,6 +26,7 @@ struct SayCmd {
     // rate（DLS-223）: rate_set が偽なら今の話す速さを表示するだけ。真なら rate_value（70〜150 の 5 刻み。100 = 1.0 倍）にする
     bool rate_set = false;
     int rate_value = -1;
+    int reply_setting = -1;
     bool verbose = false;       // say -v <文>: ids の記号列と分かち書きも出す
     const char *text = nullptr; // line の中を指す（NUL 終端）
 };
@@ -56,6 +60,37 @@ inline SayCmd parse_say_line(char *line) {
         if (std::strcmp(p, "toy") == 0 || std::strcmp(p, "1") == 0) cmd.mode = 1;
         else if (std::strcmp(p, "plush") == 0 || std::strcmp(p, "0") == 0) cmd.mode = 0;
         cmd.kind = cmd.mode < 0 ? kSayInvalidMode : kSayMode; return cmd;
+    }
+    if (std::strncmp(p, "talk", 4) == 0 && (p[4] == '\0' || say_space(p[4]))) {
+        p += 4;
+        while (say_space(*p)) ++p;
+        if (!*p) cmd.kind = kSayTalk;
+        else if (std::strcmp(p, "start") == 0) cmd.kind = kSayTalkStart;
+        else if (std::strcmp(p, "stop") == 0) cmd.kind = kSayTalkStop;
+        else {
+            cmd.kind = kSayInvalidTalk;
+            const bool tone = std::strncmp(p, "tone", 4) == 0 && say_space(p[4]);
+            const bool line_id = std::strncmp(p, "line", 4) == 0 && say_space(p[4]);
+            if (!tone && !line_id) return cmd;
+            p += 4;
+            while (say_space(*p)) ++p;
+            const bool negative = *p == '-';
+            if (tone && (negative || *p == '+')) ++p;
+            const char *digits = p;
+            int value = 0;
+            while (*p >= '0' && *p <= '9' && p - digits < 4) value = value * 10 + *p++ - '0';
+            if (digits == p || (*p && !say_space(*p))) return cmd;
+            while (say_space(*p)) ++p;
+            if (tone && !*p && value <= 12) {
+                cmd.kind = kSayTalkTone;
+                cmd.talk_value = negative ? -value : value;
+            } else if (line_id && (!*p || std::strcmp(p, "quiet") == 0)) {
+                cmd.kind = kSayTalkLine;
+                cmd.talk_value = value;
+                cmd.talk_quiet = *p != '\0';
+            }
+        }
+        return cmd;
     }
     if (std::strcmp(p, "nvs") == 0) { cmd.kind = kSayNvs; return cmd; }
     if (std::strncmp(p, "dsp", 3) == 0 && (p[3] == '\0' || say_space(p[3]))) {
@@ -100,6 +135,25 @@ inline SayCmd parse_say_line(char *line) {
         const bool save = spaced && std::strcmp(q, "save") == 0;
         if (digits == 0 || digits > 3 || (*q != '\0' && !save) || value > 255) { cmd.kind = kSayInvalidVol; return cmd; }
         cmd.kind = kSayVol; cmd.vol_set = true; cmd.vol_value = value; cmd.vol_save = save;
+        return cmd;
+    }
+    if (std::strncmp(p, "replies", 7) == 0 && (p[7] == '\0' || say_space(p[7]))) {
+        p += 7;
+        while (say_space(*p)) ++p;
+        cmd.kind = kSayReplies;
+        if (*p == '\0') return cmd;
+        const char *end = p;
+        while (*end && !say_space(*end)) ++end;
+        const size_t length = end - p;
+        while (say_space(*end)) ++end;
+        constexpr const char *settings[] = {"auto", "standard", "kansai"};
+        for (int i = 0; i < 3; ++i) {
+            if (!*end && length == std::strlen(settings[i]) && std::strncmp(p, settings[i], length) == 0) {
+                cmd.reply_setting = i;
+                return cmd;
+            }
+        }
+        cmd.kind = kSayInvalidReplies;
         return cmd;
     }
     if (std::strncmp(p, "rate", 4) == 0 && (p[4] == '\0' || say_space(p[4]))) {

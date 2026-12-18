@@ -12,6 +12,11 @@ This repository is a snapshot synced from the development repository. It does no
 
 ## Changelog
 
+- 2026-12-19 The public USB flasher offers [9 Japanese and 8 English voices](#voices), the Kansai dictionary, and conversation scripts. The device selects a script to match the reply set.
+- 2026-12-18 Japanese speech now reads grouped numbers such as 3,000円 by place value, and reads minus signs, arithmetic operators, and #. Replies and conversations include a filler such as “um” about one time in three, and device conversations run at 0.8× normal speed.
+- 2026-12-17 In plush mode you can start a [conversation between devices](#talk) and end it with a tap. The [settings page](guide/setup.en.md#s15) can select the reply set and edit replies, stock phrases, and stories. StackChan also resumes listening correctly after the wake word.
+- 2026-12-17 The [partition table](guide/setup.en.md#s10) expands the user dictionary to 512 KiB and adds a script partition. Choose Standard Japanese or Kansai when flashing a Japanese voice. Voice records can now carry the pitch conversion value.
+- 2026-12-12 The USB flashing wizard now shows voices in a list.
 - 2026-12-11 [Tells a story when you say "ohanashi"](#story): in plush mode, say "ohanashi" (story) and it tells a short story (for now, three short placeholder folk tales until the real stories are ready; Japanese and English). You can try them from the settings page without speaking. The bundled recognition model (Nonki-chan) now has 21 outputs, including "ohanashi"
 - 2026-12-11 [Change speaking speed and pitch inside a sentence](guide/features.en.md#voicecmd): write a marker such as `###FH` at the start of a sentence (or after 「。」) and that utterance is spoken faster and higher (or slower and lower)
 - 2026-12-11 [StackChan microphone sensitivity](guide/features.en.md#stackchan): the StackChan listening microphone sensitivity can be set in 7 steps from the settings page (default +14 dB)
@@ -60,7 +65,7 @@ Say the words in Japanese even with the [English voice](guide/features.en.md#eng
 | 上 (ue) | Raises the volume one step and announces it | — |
 | 下 (shita) | Lowers the volume one step and announces it | — |
 | 停止 (teishi) | — | Says “Stopping.” without sending IR |
-| 開始 (kaishi) | — | Says “Let’s start!” without sending IR |
+| 開始 (kaishi) | [Starts a conversation between devices](#talk) | Says “Let’s start!” without sending IR |
 | 歌って (utatte) | [Sings a song](#sing) | — |
 | ありがとう (arigatou) | Replies with a line such as “You’re welcome!” | — |
 | おはなし (ohanashi) | [Tells a short story](#story) | — |
@@ -91,6 +96,14 @@ In plush mode, call "Nonki-chan", wait for the cue sound, then say "ohanashi" (s
 - **[Flashing](guide/setup.en.md#s7)**: "ohanashi" is recognized by the 21-output recognition model (the bundled Nonki-chan). When updating from an earlier version, write the wake word together with the app.
 - Recognition of "ohanashi" is weaker than the other words (especially on StackChan). If it is not recognized, speak a little closer and more clearly, or on StackChan raise the microphone sensitivity ([Using StackChan](guide/features.en.md#stackchan)).
 
+<a id="talk"></a>
+
+### Conversation between devices
+
+Place two Japanese-voice devices with scripts installed near each other and put both in plush mode. Say “のんきちゃん” to both devices, then say “開始” after the cue. They take turns speaking from their scripts. A device at volume 0 stays out of the conversation. To end it early, touch the screen, head, or button, or tap the body while the device is listening.
+
+The device selects the Standard Japanese or Kansai script to match the reply set. You can [replace scripts](guide/features.en.md#talk-script) without rebuilding the app.
+
 <a id="voices"></a>
 
 ## Voices
@@ -98,33 +111,80 @@ In plush mode, call "Nonki-chan", wait for the cue sound, then say "ohanashi" (s
 | Voice | Language | Gender | Default | Weights |
 |---|---|---|---|---|
 | `female2pf` | Japanese | Female | Yes | [`artifacts/tts-r256/female2pf-v5-r256-int8.bin`](artifacts/tts-r256/female2pf-v5-r256-int8.bin) |
+| `female3` | Japanese | Female | — | [`artifacts/tts-r256/female3-v5-r256-int8.bin`](artifacts/tts-r256/female3-v5-r256-int8.bin) |
+| `female4` | Japanese | Female | — | [`artifacts/tts-r256/female4-v5-r256-int8.bin`](artifacts/tts-r256/female4-v5-r256-int8.bin) |
+| `female5` | Japanese | Female | — | [`artifacts/tts-r256/female5-v5-r256-int8.bin`](artifacts/tts-r256/female5-v5-r256-int8.bin) |
+| `man2` | Japanese | Male | — | [`artifacts/tts-r256/man2-v5-r256-int8.bin`](artifacts/tts-r256/man2-v5-r256-int8.bin) |
+| `man3` | Japanese | Male | — | [`artifacts/tts-r256/man3-v5-r256-int8.bin`](artifacts/tts-r256/man3-v5-r256-int8.bin) |
+| `man4` | Japanese | Male | — | [`artifacts/tts-r256/man4-v5-r256-int8.bin`](artifacts/tts-r256/man4-v5-r256-int8.bin) |
+| `man5` | Japanese | Male | — | [`artifacts/tts-r256/man5-v5-r256-int8.bin`](artifacts/tts-r256/man5-v5-r256-int8.bin) |
 | `man6qx` | Japanese | Male | — | [`artifacts/tts-r256/man6qx-v5-r256-int8.bin`](artifacts/tts-r256/man6qx-v5-r256-int8.bin) |
 | `female2-en` | English | Female | — | [`artifacts/tts-en/female2-en-r256-int8.bin`](artifacts/tts-en/female2-en-r256-int8.bin) |
+| `female3-en` | English | Female | — | [`artifacts/tts-en/female3-en-r256-int8.bin`](artifacts/tts-en/female3-en-r256-int8.bin) |
+| `female4-en` | English | Female | — | [`artifacts/tts-en/female4-en-r256-int8.bin`](artifacts/tts-en/female4-en-r256-int8.bin) |
 | `man2-en` | English | Male | — | [`artifacts/tts-en/man2-en-r256-int8.bin`](artifacts/tts-en/man2-en-r256-int8.bin) |
+| `man3-en` | English | Male | — | [`artifacts/tts-en/man3-en-r256-int8.bin`](artifacts/tts-en/man3-en-r256-int8.bin) |
+| `man4-en` | English | Male | — | [`artifacts/tts-en/man4-en-r256-int8.bin`](artifacts/tts-en/man4-en-r256-int8.bin) |
+| `man5-en` | English | Male | — | [`artifacts/tts-en/man5-en-r256-int8.bin`](artifacts/tts-en/man5-en-r256-int8.bin) |
+| `man6-en` | English | Male | — | [`artifacts/tts-en/man6-en-r256-int8.bin`](artifacts/tts-en/man6-en-r256-int8.bin) |
 
-You can change voices on the [flashing page](guide/setup.en.md#s12).
+On the [flashing page](guide/setup.en.md#s12), choose Standard Japanese or Kansai for a Japanese voice. In Standard Japanese, man4 uses its own user dictionary. The nine voices share the Kansai user dictionary.
 
 ## Audio samples
 
 ### Japanese
 
-| Voice | Text | Audio |
+| Voice | Sentence | Audio |
 |---|---|---|
 | `female2pf` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female2pf-1.mp3) |
 | `female2pf` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female2pf-2.mp3) |
 | `female2pf` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/female2pf-3.mp3) |
+| `female3` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female3-1.mp3) |
+| `female3` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female3-2.mp3) |
+| `female3` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/female3-3.mp3) |
+| `female4` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female4-1.mp3) |
+| `female4` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female4-2.mp3) |
+| `female4` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/female4-3.mp3) |
+| `female5` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female5-1.mp3) |
+| `female5` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/female5-2.mp3) |
+| `female5` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/female5-3.mp3) |
+| `man2` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man2-1.mp3) |
+| `man2` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man2-2.mp3) |
+| `man2` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man2-3.mp3) |
+| `man3` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man3-1.mp3) |
+| `man3` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man3-2.mp3) |
+| `man3` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man3-3.mp3) |
+| `man4` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man4-1.mp3) |
+| `man4` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man4-2.mp3) |
+| `man4` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man4-3.mp3) |
+| `man5` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man5-1.mp3) |
+| `man5` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man5-2.mp3) |
+| `man5` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man5-3.mp3) |
 | `man6qx` | こんにちは、のんきちゃんだよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-1.mp3) |
 | `man6qx` | 今日の東京は晴れ、最高気温は十八度だよ。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-2.mp3) |
 | `man6qx` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [Listen](https://kabayan.github.io/nonkiai/samples/man6qx-3.mp3) |
+| `female2pf` (Kansai) | せやな、ほんまやで。 | [Listen](https://kabayan.github.io/nonkiai/samples/female2pf-kansai.mp3) |
 
 ### English
 
-| Voice | Text | Audio |
+| Voice | Sentence | Audio |
 |---|---|---|
 | `female2-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/female2-en-1.mp3) |
 | `female2-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/female2-en-2.mp3) |
+| `female3-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/female3-en-1.mp3) |
+| `female3-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/female3-en-2.mp3) |
+| `female4-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/female4-en-1.mp3) |
+| `female4-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/female4-en-2.mp3) |
 | `man2-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man2-en-1.mp3) |
 | `man2-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man2-en-2.mp3) |
+| `man3-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man3-en-1.mp3) |
+| `man3-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man3-en-2.mp3) |
+| `man4-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man4-en-1.mp3) |
+| `man4-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man4-en-2.mp3) |
+| `man5-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man5-en-1.mp3) |
+| `man5-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man5-en-2.mp3) |
+| `man6-en` | Hi, I'm Nonki-chan. | [Listen](https://kabayan.github.io/nonkiai/samples/man6-en-1.mp3) |
+| `man6-en` | Once upon a time, three little pigs built their houses. | [Listen](https://kabayan.github.io/nonkiai/samples/man6-en-2.mp3) |
 
 <a id="s4"></a>
 
@@ -137,7 +197,7 @@ Demo video: coming soon.
 ```mermaid
 flowchart LR
     MIC["Microphone"] --> KWS["On-device wake word and intent recognition · nonkiKWS"]
-    KWS --> APP["App · modes, replies, songs and stories"]
+    KWS --> APP["App · modes, replies, songs, stories and device conversations"]
     APP --> TTS["Speech synthesis · nonkiTTS v5 (derived from sanoTTS-jp) and kanji dictionary"] --> SPK["Speaker"]
     IMU["IMU · tap"] --> APP
     APP --> OUT["Infrared / servo / StackChan subtitles and head movement"]
@@ -153,17 +213,18 @@ flowchart LR
 | Item | Details |
 |---|---|
 | Hardware | M5Stack ATOMS3R (ESP32-S3) with Atomic Voice Base, or M5Stack StackChan (16 MB flash); USB-C cable |
-| Firmware | ESP-IDF 5.4.4 (`firmware/dependencies.lock`), M5Unified, esp-dsp |
+| Firmware | ESP-IDF 5.4.4 in `firmware/dependencies.lock`, ESP-IDF 5.5 for the prebuilt images, M5Unified, esp-dsp |
 | Speech recognition | nonkiKWS (formerly stt32; source copy in `firmware/third_party/stt32` and weights in `firmware/data/stt32` included) |
 | Speech synthesis | A copy of nonkiTTS (derived from sanoTTS-jp; `firmware/third_party/sanoTTS-jp`) and a kanji dictionary (derived from NAIST-JDIC) |
 | Web pages | HTML / JavaScript (Web Bluetooth, Web Serial, esptool-js) |
 | Relay server | Python 3 (`tools/model_flasher_server.py`) |
 | Public site | GitHub Pages (`docs/`: the pages, and `api/`, the relay server's responses written out as static files) |
 | Browser | Chrome / Edge |
+| Default model and dictionary data | Speech recognition 1,653,888 B, female2pf weights 1,255,088 B, shared Japanese dictionary 3,013,752 B. Total about 5.92 MB |
+| Other voice and dictionary sizes | Japanese voice weights about 1.26 MB each, English voice weights 1,203,648 B each, English dictionary and pronunciation rules 2,563,854 B combined. User dictionaries and scripts use separate partitions |
 
 The weather is fetched from [Open-Meteo](https://open-meteo.com/) by the browser that opens the page. No API key is needed.
 
-All models together take about 6 MB (recognition about 1.6 MB, speech synthesis about 1.6 MB, reading dictionary about 3.0 MB; all INT8). They live in the microcontroller's flash memory.
 
 See [Setup](guide/setup.en.md) for the browser pages and [Additional features](guide/features.en.md) for StackChan, servo and speed and pitch controls.
 
@@ -176,9 +237,10 @@ The root `LICENSE` (MIT) covers only the original code in this repository. Bundl
 | What | License |
 |---|---|
 | Original code | MIT (`LICENSE`) |
-| v5 pf voices female2pf-v5-r256 / man6qx-v5-r256 (`artifacts/tts-r256/*-int8.bin`, width 256) | MIT (`artifacts/tts-r256/LICENSE`). Attribution and use restrictions are in `artifacts/tts-r256/NOTICE.md` |
-| English voice female2-en-r256 (`artifacts/tts-en/female2-en-r256-int8.bin`, width 256) | MIT (`artifacts/tts-en/LICENSE`). Training material and use restrictions are in `artifacts/tts-en/NOTICE.md` |
-| English voice man2-en-r256 (`artifacts/tts-en/man2-en-r256-int8.bin`, width 256) | MIT (`artifacts/tts-en/LICENSE`). Training material and use restrictions are in `artifacts/tts-en/NOTICE.md` |
+| 9 Japanese voices (width 256) | MIT. [Attribution and terms](artifacts/tts-r256/NOTICE.md) |
+| 8 English voices (width 256) | MIT. [Attribution and terms](artifacts/tts-en/NOTICE.md) |
+| Kansai user dictionary | CC BY-SA 3.0. [Attribution](firmware/data/sanotts/v5/NOTICE-kansai.md) |
+| Conversation scripts | MIT. [Attribution](firmware/data/talk/NOTICE.md) |
 | English dictionary and letter-to-sound model (`firmware/data/sanotts/en/en_dict.bin`, `en_g2p.bin`) | A dictionary built from the CMU Pronouncing Dictionary (BSD-style) and the g2p_en weights (Apache-2.0) converted to int8. See `firmware/data/sanotts/en/NOTICE.md` |
 | User dictionary v5-20261129d (`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`) | Word lists built with CEFR-J Wordlist 1.5 (attribution required), kanalizer (MIT) and the CMU Pronouncing Dictionary (BSD-style). See `firmware/data/sanotts/v5/NOTICE.md` |
 | Copy of the nonkiKWS (formerly stt32) speech recognition source and its weights (`firmware/third_party/stt32`, `firmware/data/stt32`) | Apache-2.0 (Copyright 2026 adlib ltd.). Third-party notices are in `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE` and `firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
@@ -196,3 +258,7 @@ The v5 pf voices female2pf-v5-r256 / man6qx-v5-r256 were retrained from the orig
 The English voice female2-en-r256 was trained on English speech in the same voice as the Japanese voice female2. The sentences come from Common Voice (CC0). The teacher audio was made by turning female2's Japanese reference audio into an English reference with Chatterbox (MIT), cleaning it with resemble-enhance (MIT), and reading the sentences from that reference with Qwen3-TTS (Apache-2.0). No recordings of real people were used. Details are in `artifacts/tts-en/NOTICE.md`.
 
 The English voice man2-en-r256 uses Common Voice sentences (CC0). Its English reference was generated from the Japanese man2 reference with multilingual Chatterbox (MIT) and cleaned with resemble-enhance (MIT). Qwen3-TTS (Apache-2.0) read the training sentences using that reference. The Japanese man2 voice was trained on Irodori-TTS readings of CC0, public-domain and Unlicense texts. See `artifacts/tts-en/NOTICE.md` for provenance.
+
+The seven additional Japanese voices use teacher audio synthesized by Irodori-TTS. Whether their original references used recordings is unknown. The teacher model versions for man3, man5, and female4 and the breakdown of selected lines by corpus are also unknown. The man4 Standard Japanese dictionary comes from the same bundle as its weights. [Japanese voice notice](artifacts/tts-r256/NOTICE.md#6-追加の声の学習素材)
+
+The six additional English voices use the same CC0 Common Voice sentence set. Their English references were generated with Qwen3-TTS for man6-en and multilingual Chatterbox for the other five voices. Qwen3-TTS generated the teacher audio. The individual teacher model revision for man4-en is unknown. The notices for both languages cover the provenance of the original Japanese references and the terms inherited from Irodori-TTS. [English voice notice](artifacts/tts-en/NOTICE.md)

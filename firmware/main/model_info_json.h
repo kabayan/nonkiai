@@ -15,6 +15,7 @@ struct NkModelInfo {
     const char *sha, *probe_sha;
     nk_model_flags_t flags;
     nk_tts_params_t params;
+    int f0sd_source;
 };
 
 inline int nk_model_info_json(char *out, size_t capacity, const NkModelInfo &v) {
@@ -27,14 +28,14 @@ inline int nk_model_info_json(char *out, size_t capacity, const NkModelInfo &v) 
     }
     return std::snprintf(out, capacity,
         "{\"protocol\":%u,\"a\":%u,\"c\":%lu,\"m\":%u,\"b\":%u,\"v\":%u,"
-        "\"f\":[%d,%d,%d,%d,%d],\"p\":[%u,%u,%s,%s,%s,%s,%s,%s],"
+        "\"f\":[%d,%d,%d,%d,%d],\"p\":[%u,%u,%s,%s,%s,%s,%s,%s,%d],"
         "\"w\":[%u,%lu,\"%s\",%lu,%u],"
         "\"d\":[%u,%lu,%u],\"q\":[%lu,%u,%lu,\"%s\"]}",
         NK_MODEL_WIRE_VERSION, (unsigned)v.available, (unsigned long)v.capacity, v.max_data,
         (unsigned)v.boot_ready, (unsigned)v.voice_ready,
         v.flags.dec_head, v.flags.g_excite, v.flags.phrase_rule_sbv2, v.flags.tail_pause, v.flags.int8_act,
         (unsigned)v.params.from_record, (unsigned)v.params.k_from_nvs,
-        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5],
+        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], v.f0sd_source,
         (unsigned)v.state, (unsigned long)v.session, v.sha, (unsigned long)v.hash_bytes, (unsigned)v.target,
         (unsigned)v.dict_available, (unsigned long)v.dict_capacity, (unsigned)v.dict_dirty,
         (unsigned long)v.probe_request, (unsigned)v.probe_target, (unsigned long)v.probe_bytes, v.probe_sha);

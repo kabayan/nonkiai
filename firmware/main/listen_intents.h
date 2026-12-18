@@ -75,7 +75,7 @@ inline constexpr uint32_t kListenPlushMask =
     | nk_listen_intent_bit(NONKIKWS_INTENT_TENKI)
     | nk_listen_intent_bit(NONKIKWS_INTENT_UE) | nk_listen_intent_bit(NONKIKWS_INTENT_SHITA)
     | nk_listen_intent_bit(NONKIKWS_INTENT_SING) | nk_listen_intent_bit(NONKIKWS_INTENT_THANK_YOU)
-    | nk_listen_intent_bit(NONKIKWS_INTENT_STORY);
+    | nk_listen_intent_bit(NONKIKWS_INTENT_STORY) | nk_listen_intent_bit(NONKIKWS_INTENT_KAISHI);
 inline constexpr float kListenPlushMinScore = 0.1f;
 
 inline constexpr uint32_t nk_listen_mode_mask(uint8_t mode)
@@ -88,7 +88,7 @@ static_assert(NK_LISTEN_FORWARD == 0 && NK_LISTEN_BACKWARD == 1
 static_assert(sizeof(kListenIntentMap) / sizeof(kListenIntentMap[0]) == NONKIKWS_INTENT_COUNT - 1);
 static_assert(sizeof(kListenIntentNames) / sizeof(kListenIntentNames[0]) == NK_LISTEN_COUNT);
 static_assert(nk_listen_intent_from_semantic(NONKIKWS_INTENT_NONKICHAN) == NK_LISTEN_NONE);
-static_assert((kListenToyMask & kListenPlushMask) == 0
+static_assert((kListenToyMask & kListenPlushMask) == nk_listen_intent_bit(NONKIKWS_INTENT_KAISHI)
               && (kListenToyMask | kListenPlushMask) ==
                  (((uint32_t{1} << NONKIKWS_INTENT_COUNT) - 1) & ~nk_listen_intent_bit(NONKIKWS_INTENT_NONKICHAN)),
-              "mode sets partition the commands");
+              "mode sets cover the commands and share only KAISHI");

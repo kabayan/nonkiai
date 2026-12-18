@@ -30,6 +30,7 @@ idf_component_register(
         "voice_player.cpp"
         "voice_listen.cpp"
         "voice_config.cpp"
+        "reply_edit.cpp"
         "song_store.cpp"
         "app_stt32_layout.c"
         "app_board_kind.c"
@@ -52,6 +53,8 @@ idf_component_register(
         mbedtls
         nonkikws
         nonkikws_wakehubert
+        nonkikws_talk
+        dtmf_link
     # DLS-258: 起動語の「歌って」で歌う、本体に入れる 3 曲（ID 0〜2 の順。NUL 終端のテキストとして埋め込み、song_store.cpp が
     # _binary_<ファイル名の英数字以外を _ に替えたもの>_start で読む。出どころは firmware/data/songs/README.md）。
     EMBED_TXTFILES

@@ -3,7 +3,7 @@
 nonkiact2 の音声合成を HTS から sanoTTS-jp に置き換えるためのつなぎ（`nk_tts.h`）。
 
 - sanoTTS-jp の C ファイルは `SANOTTS_DIR`（`firmware/CMakeLists.txt`）から読む。既定はリポジトリ内の写し `firmware/third_party/sanoTTS-jp`。
-- コアを写したコミットは `ab4d4be2521b68e5a05aa2531e85a498f9ad3c5c`（2026-12-09、nonkiTTS-dev の DLS-542）。写し直しは `tools/sync_sanotts.py`（`firmware/third_party/sanoTTS-jp/README.md`）。
+- コアを写したコミットは `2040e04080e854588cc494b6be4d8ecebb090129`（2026-12-16、nonkiTTS-dev の DLS-642 / DLS-646 / DLS-657 の拍の高低、DLS-665 の見出しの予約）。写し直しは `tools/sync_sanotts.py`（`firmware/third_party/sanoTTS-jp/README.md`）。
 - `nk_sing.c` と `include/nk_sing.h` の正本は nonkiTTS-dev の `tools/sing/nksing` にある。nonkiTTS-dev の 3729954（2026-12-09。9d80e8e で値の無い声の既定を 3 曲で測った値に替え、3729954 で先頭の注釈の sing32 のコミット ID を noreply への書き換え後の ID に直したもの）から写した。
 - StackChan のビルドだけのコアのフラグ（DLS-283。`firmware/CMakeLists.txt` の「StackChan だけのコアのフラグ」と `firmware/cmake/nk_core_flags.cmake`）: このつなぎは、`NONKI_SPEC_ASYNC`（スペクトル側の作業領域 12.3 KB を発話ごとに内部 SRAM に借り、中断・エラーで抜けるときは `nonki_stream_quiesce` で実行者の仕事を待つ。`nonki_dualcore.c` がコア 1 の低優先度のタスクを作る）・`NONKI_HOUT_QX_SCRATCH`（hout の量子化入力 2 KB を発話ごとに内部 SRAM に借りる）・`NONKI_GRU_RECURRENT_SRAM`（予測器の GRU の再帰重み 27 KB を予測の間だけ借りる確保関数を `nk_tts_init` で渡す）の 3 つに、コアと同じ値で旗を受ける。旗が無いビルド（AtomS3R・EchoS3R の既定）では、借りるコードは 1 行も入らず動作は変わらない。借りられなければ PSRAM・arena のまま走る（PCM は同じ・遅くなるだけ）。StackChan のビルドは、1 回で合成した発話の PCM の指紋と内蔵 SRAM の空きを `[TTS PCM]` で出す（`nonki_pcm_*`）。中断・エラーで抜けた発話は、渡したままの仕事を待ったかを `[TTS QUIESCE] waited=0/1 path=say/sing ret=...` で出す。
 - 必要なパーティション: `model`（type 0x40、重み blob）、`dict`（0x41、漢字辞書）、`userdict`（0x42、ユーザー辞書）。`firmware/partitions.csv` を見る。

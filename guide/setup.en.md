@@ -17,7 +17,7 @@ With Chrome / Edge on a PC you can set up and flash the ATOMS3R from the public 
 | Settings page | https://kabayan.github.io/nonkiai/ | Bluetooth (Web Bluetooth) |
 | Flashing page | https://kabayan.github.io/nonkiai/model-flasher.html | USB (Web Serial) or Bluetooth (the switch at the top of the page) |
 
-- The flashing page can write what is included in this repository: the width-256 v5 pf voices (female2pf and man6qx), the English voices female2 (EN) and man2 (EN) with their matching English dictionary, the common dictionary, the user dictionary, the prebuilt app, the wake-word weights (just one: 「のんきちゃん」) and the whole image; when a StackChan is connected, the StackChan app and whole image. They are the same bytes the local relay server (see "Flashing from the browser" below) returns, placed as static files. Where a button or a sentence says 「中継サーバ」 (relay server), on the public site it means these bundled files served together with the page.
+- The public USB flasher offers nine Japanese voices, eight English voices, Standard Japanese and Kansai user dictionaries, English dictionaries, conversation scripts, the prebuilt app, the “のんきちゃん” wake word, and a full image. It uses the files for the connected board. “Relay server” refers to the bundled files served with the public page.
 - The public site holds the commit that was last synced (the app is the prebuilt one in `firmware/prebuilt/`, whose source commit is in `build-info.json`). `docs/` is rebuilt at every sync, so it is not edited by hand.
 - The steps (USB, Bluetooth, writing the whole image) and the fact that the current contents cannot be restored are the same as in "Flashing the device" and "Flashing from the browser" below.
 
@@ -28,7 +28,7 @@ With Chrome / Edge on a PC you can set up and flash the ATOMS3R from the public 
 You need:
 
 - M5Stack ATOMS3R and Atomic Voice Base (or an M5Stack StackChan), and a USB-C cable
-- ESP-IDF 5.4.4 (the version is pinned in `firmware/dependencies.lock`)
+- ESP-IDF 5.4.4 (the version is pinned in `firmware/dependencies.lock`). The distributed prebuilt images were built with ESP-IDF 5.5.
 
 Run in a shell where ESP-IDF's `export.sh` has been sourced:
 
@@ -55,7 +55,14 @@ The sources and weights are in the repository. The only things fetched from the 
 
 ### Flash without building (easiest)
 
-Even without ESP-IDF, you can flash the prebuilt set (`firmware/prebuilt/`) as it is. It holds the same things `idf.py flash` writes (bootloader at 0x0, partition table at 0x8000, app at 0x10000, the female2pf voice model at 0x1D7000 (the v5 pf voice, width 256; it has no voice value record), the dictionary at 0x321000 and the speech recognition weights at 0x601000). The user dictionary (0x795000) is not included (`idf.py flash` does not write it either; see "User dictionary" below). `firmware/prebuilt/build-info.json` records which source commit it was built from. The prebuilt set for StackChan is `firmware/prebuilt-stackchan/` (the same contents plus the subtitle font at 0x800000; to flash it with esptool, run the same command in that directory).
+Use `firmware/prebuilt/` for ATOMS3R and `firmware/prebuilt-stackchan/` for StackChan. Both sets write the bootloader (0x0), partition table (0x8000), app (0x10000), and the files below. Each set’s `build-info.json` records the source commit and included files. The USB flashing page can write the user dictionary and conversation scripts separately.
+
+| File | ATOMS3R | StackChan |
+|---|---|---|
+| Default female2pf voice | 0x1D2000 | 0x1D7000 |
+| Shared dictionary | 0x30C000 | 0x321000 |
+| Speech recognition weights | 0x5EC000 | 0x601000 |
+| Subtitle font | — | 0x800000 |
 
 Either method overwrites what is on the ATOMS3R now, and it cannot be restored.
 
@@ -91,10 +98,12 @@ The files to flash are at these places in the repository.
 
 | File | Contents | Used by |
 |---|---|---|
-| `artifacts/tts-r256/female2pf-v5-r256-int8.bin` | Voice model female2pf (the v5 pf female voice, width 256; the default; no voice value record) | `idf.py flash`, flash without building, browser (listed in the voice list) |
+| `artifacts/tts-r256/female2pf-v5-r256-int8.bin` | Voice model female2pf (the v5 pf female voice, width 256; the default) | `idf.py flash`, flash without building, browser (listed in the voice list) |
 | `artifacts/tts-r256/man6qx-v5-r256-int8.bin` | Voice model man6qx (the v5 pf male voice, width 256) | `idf.py flash` (set with `-DNK_MODEL_BIN`), browser (listed in the voice list) |
-| `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` | Region image of the user dictionary (v5-20261129d, paired with the pf voices, with English words; 438,272 B) | Written separately (at 0x795000; neither `idf.py flash` nor the prebuilt set writes it), or from the browser over USB (「手元のユーザー辞書の領域イメージ」, the local region image picker) |
-| `firmware/data/sanotts/v5/userdict_region.bin` | Region image of the old 5-word user dictionary (64 KB; no English words) | Browser over USB (a spare: choose it with 「手元のユーザー辞書の領域イメージ」; the relay server serves it only in the partition-table migration set). It fits both the current and the previous partition table |
+| `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` | Shared Standard Japanese user dictionary region image | Write separately over USB |
+| `firmware/data/sanotts/v5/userdict_man4_standard.bin` | Standard Japanese user dictionary for man4 | Write with the voice over USB |
+| `firmware/data/sanotts/v5/userdict_kansai.bin` | Kansai user dictionary for all nine Japanese voices | Write with the voice over USB |
+| `firmware/data/talk/` | Standard Japanese and Kansai conversation scripts | Use “Write talk pack” over USB |
 | `firmware/data/sanotts/k1_dict_4mb.bin` | Kanji dictionary | `idf.py flash`, browser |
 | `firmware/data/stt32/sing/weights_partition.bin` | Speech recognition weights (21 outputs; the "sing", "thank you" and "story" commands work; WKH3 format) | `idf.py flash`, browser (the "のんきちゃん" entry of the wake-word list). The weights the prebuilt set (`firmware/prebuilt/`) writes are also this file, the one its `flash_args` points to |
 | `firmware/build/nonkiact2_sampler.bin` | App (created by a build) | `idf.py flash`, browser |
@@ -109,7 +118,9 @@ The files to flash are at these places in the repository.
 idf.py -p <PORT> flash
 ```
 
-`<PORT>` is the ATOMS3R's serial port (`/dev/ttyACM0` etc. on Linux). The first time, this writes the app, the voice model (the default is the v5 pf female voice, female2pf; v5 has no voice value record), the dictionary and the speech recognition weights together. Later, when only the app has changed, `idf.py -p <PORT> app-flash` is enough. An update that changes the partition table, the voice or the format of the speech recognition weights (for example, moving to the pf voice, or moving to the WKH3 wake-word weights, which also moves the partition table) is the exception: `app-flash` is not enough and you need a full write (`idf.py -p <PORT> flash`). The speech recognition weights must pair with the app's quantization layout; otherwise the app refuses them at start-up and listening never begins (the current app can swap WKH3 weights of 17-21 outputs that fit the current `stt32w` partition without rebuilding the app; moving from an earlier fixed-output app or one that reads only up to WKH2 requires updating both app and weights, and when only the app is written, the browser's USB page also checks the pair with the weights left on the device, and stops without writing if they do not pair). If only the app is written to a device with an old partition table, the voice and the app's flags disagree, the boot log shows an error line ("声とアプリのフラグが食い違っている"), and the voice changes silently (the browser page refuses to write the app that way). A device whose partition table is not the current generation (the old one, the previous one, the DLS-234 one or the DLS-247 one) is moved to the current table by writing the whole image again (`idf.py flash`, or 「全体を書く」 on the browser's USB page). On the old, the previous and the DLS-234 generations the user dictionary that was already written does not survive that (its address changes), so write it again afterwards. From the DLS-247 generation to the current one, the user dictionary partition stays at the same position and size (0x795000, 0x6B000 = 438,272 B), so the user dictionary already written is kept and need not be written again (when the browser page writes to a device that had other firmware, it empties the regions not in the set, so that case is different; see 「全体を書く」 below).
+`<PORT>` is the device’s serial port. When only the app changed and it matches the partition table, voice, and wake-word weights, update it with `idf.py -p <PORT> app-flash`. When upgrading from an older wake-word format, update the app and weights together.
+
+The current table expands the user dictionary to 512 KiB and adds a script partition. For an older device, follow the USB flasher’s “Partition table migration” guidance or choose “Write everything.” Migration applies when only the app and model partitions change. To move from the previous table to the current one, use “Write everything,” then write the user dictionary and scripts.
 
 When you move an older build directory to the width-256 pf v5 voice, spell out the voice model and the flags with `-D` (the model path, the decoder width `NONKI_DEC_HEAD` and the three flags; the firmware default for `NONKI_DEC_HEAD` is 256 and the bundled voices are width 256 too; configure stops if the widths do not match); that is the sure way. An existing build directory keeps the model (`NK_MODEL_BIN`) of its previous configure in the cache, and that value wins over the default. The older width-512 voices and the pre-pf voices are not in this repository, so without `-D` a build directory whose cache still holds one of them stops at configure with "model image is missing: ..." (pass a voice with `-D`, or recreate the build directory).
 
@@ -129,52 +140,28 @@ idf.py -DNK_MODEL_BIN="$PWD/../artifacts/tts-r256/man6qx-v5-r256-int8.bin" \
 idf.py -p <PORT> flash
 ```
 
-The previous v2-excite voices (female2 / man2) are no longer shipped (their weights, bundles and voice value records were removed). The current copy (`firmware/third_party/sanoTTS-jp`, nonkiTTS-dev f624d1a) does not implement the SBV2 phrase-boundary rule (PHRASE_RULE_SBV2) that the v2-excite voices used, so configure stops on `-DNONKI_PHRASE_RULE_SBV2=1` (DLS-231). The build checks the voice and the flags against each other and stops with the fix if they disagree.
+The previous v2-excite voices (female2 / man2) are no longer shipped (their weights, bundles and voice value records were removed). The current copy (`firmware/third_party/sanoTTS-jp`, nonkiTTS-dev c14ec11) does not implement the SBV2 phrase-boundary rule (PHRASE_RULE_SBV2) that the v2-excite voices used, so configure stops on `-DNONKI_PHRASE_RULE_SBV2=1` (DLS-231). The build checks the voice and the flags against each other and stops with the fix if they disagree.
 
 <a id="s11"></a>
 
 #### User dictionary (optional)
 
-Neither `idf.py flash` nor the prebuilt set writes the user dictionary (v5-20261129d, paired with the pf voices: a common word table plus English words; AI, どこから, 寒がり, 在り and 在る are in it too). To use it, write it separately (the partition is 438,272 B at 0x795000). It is 437,441 B with its SUD1 header, so it fits neither the 128 KB partition (0x7E0000) of the DLS-234 partition table nor the 64 KB partition (0x620000) of the previous one. The path of the file depends on where you run the command.
+Choose Japanese, a dialect, and a voice in the USB flasher to select the matching user dictionary. Standard Japanese has a dedicated dictionary for man4 and a shared dictionary for the other voices. All nine voices share the Kansai dictionary. The flasher blocks the Kansai dictionary on apps that lack mora pitch support. Update the app first.
 
-If you built and wrote with `idf.py flash`, run it in the `firmware` directory (in a shell where ESP-IDF's `export.sh` has been sourced).
-
-```sh
-cd firmware
-python -m esptool --chip esp32s3 -p <PORT> write_flash 0x795000 data/sanotts/v5/userdict_v5_20261129d_region.bin
-```
-
-If you wrote the prebuilt set (`firmware/prebuilt/`), run it in the `firmware/prebuilt` directory (an environment with `pip install esptool`).
-
-```sh
-cd firmware/prebuilt
-esptool.py --chip esp32s3 -p <PORT> write_flash 0x795000 ../data/sanotts/v5/userdict_v5_20261129d_region.bin
-```
+The user dictionary is at 0x780000 on ATOMS3R and 0xA80000 on StackChan. The script partition starts at 0x1A6000 on ATOMS3R and 0x880000 on StackChan. Use the USB flasher to write them separately from the “Write everything” or `idf.py flash` image.
 
 <a id="s12"></a>
 
 ### Flashing from the browser
 
-You can flash the ATOMS3R from Chrome / Edge on a PC, over USB (Web Serial) or Bluetooth (Web Bluetooth); choose the route with the switch at the top of the page. No other server or online service is needed (only esptool-js, which the USB page loads, comes from the network). Over USB you can write the app, voice model, dictionary, user dictionary and wake word, and for an ATOMS3R that has never been flashed with this firmware (factory firmware or other firmware) or one with an earlier partition table you use 「全体を書く」 (write the whole image). Over Bluetooth you can write only the voice model and the dictionary (not the app, the partition table, the user dictionary or the wake word). The steps below are for USB; Bluetooth is described at the end, under "Flashing over Bluetooth".
+Open the public flasher in Chrome or Edge. For local use, run `python3 tools/model_flasher_server.py` at the repository root and open http://localhost:8095/.
 
-The USB page opens with a guide: "1. connect the device over USB → 2. choose the language → 3. choose the voice → 4. choose the wake word → 5. write". When you connect, it shows the device family (ATOMS3R family / StackChan) and the device's current voice language. Choose the language, voice and wake word and press write: the page checks what differs from the device and writes only that (it decides whether the app, dictionary, voice, user dictionary, wake word or the whole image is needed). The individual sections in the steps below are folded under 「詳しい設定」 (advanced settings).
+1. Plug in the device and pick the port under “Connect over USB.” The page shows the board and current voice.
+2. Pick the language. For Japanese, choose Standard Japanese or Kansai before selecting a voice from the list. For English, the flasher selects the dictionaries paired with the voice.
+3. Choose the wake word and select “Write.” The flasher checks compatibility across the app, dictionaries, voice, wake word, and scripts, and writes the files it needs.
+4. To write individual files, open the advanced options. See [Writing scripts](features.en.md#talk-script) for script replacement. To use a local voice, select a model bundle (.zip). Run `python3 tools/local_bundles.py <output-dir>` to build bundles from the included weights.
 
-1. In the repository root, run the following and open http://localhost:8095/. Web Serial only works on HTTPS or localhost, so the page is served locally (if you do not want to clone, use "Using the public site" above).
-
-   ```sh
-   python3 tools/model_flasher_server.py
-   ```
-
-2. Click 「端末に USB で接続」 and pick the ATOMS3R's port. If other firmware is on it, the page shows 「端末に nonkiact2 のパーティション表がありません」 (the device has no nonkiact2 partition table), but stays connected. Go on to "Write the whole image" below.
-3. Choose what to write.
-   - Voice model (v5): click 「声の一覧を取得」 (get the voice list). The v5 pf voices in the repository (the width-256 female2pf and man6qx in `artifacts/tts-r256/`, shown as `female2pf-v5-r256` / `man6qx-v5-r256`) come first in the list. Choose one and click 「選んだ重みを取得」 (fetch the chosen weights). Before writing, the page checks that the flags match the weights' vocabulary (v5 weights have 58 vocabulary rows) and the flags of the app on the device (`256,1,0,0,1`). It also writes the voice value record (for v5, k=1 with no shaping and vnoise 0.03, which sounds the same as having no record), and the name shown on the device is `female2pf-v5-r256` / `man6qx-v5-r256`.
-   - Voice model bundle ZIP: choose it with 「手元のモデル bundle（.zip）を選択」 (choose a local model bundle). A bare `.bin` cannot be chosen. If you need a v5 bundle as a ZIP (to choose with 「手元のモデル bundle」 or to hand to another PC), build it from the weights with `python3 tools/local_bundles.py <output directory>` (no ZIP is kept in the repository; the same weights always give the same bytes). The previous v2-excite bundles are no longer shipped.
-   - Common dictionary (the main dictionary, 「共通辞書（本辞書）」): `firmware/data/sanotts/k1_dict_4mb.bin`
-   - User dictionary (per voice): when you choose a v5 voice from the repository, its paired user dictionary (v5-20261129d, with English words; for the current partition table) is chosen too, in the 「ユーザー辞書（声ごと）」 box. It is written only when the check confirms that the common dictionary on the device is the one it was built with. To use one that is not paired with the voice, choose `firmware/data/sanotts/v5/userdict_v5_20261129d_region.bin` with 「手元のユーザー辞書の領域イメージ」 (the local region image picker; a spare route). It is not written if the device already has the same one.
-   - App: `firmware/build/nonkiact2_sampler.bin` (if you built it)
-4. Click 「照合」 (compare) to see what differs, then 「書き込む」 (write).
-
-If writing is cut off, reconnect and start again from 「照合」. If the app no longer starts, you can rewrite it with "Write the whole image" below or with `idf.py -p <PORT> flash`.
+If the connection drops, reconnect and run the comparison again. If the app fails to boot, recover with “Write everything” or `idf.py -p <PORT> flash`.
 
 <a id="s13"></a>
 
@@ -182,6 +169,7 @@ If writing is cut off, reconnect and start again from 「照合」. If the app n
 
 Choose 「Bluetooth（Web Bluetooth）」 with the switch at the top of the page (or open `http://localhost:8095/#ble`), click 「端末を探して接続」 (find and connect to the device), choose a voice from the voice list (the same list as over USB, with the v5 voices first) or a dictionary, then click 「端末の中身と照合」 (compare) and 「このモデルを書き込む」 (write this model). No USB cable is needed, but note the following.
 
+- Use USB for English voices, English dictionaries, and scripts.
 - You can write the voice model (with its voice value record) or the dictionary, one at a time. You cannot write the app, the partition table or the user dictionary (the device's write port has only the voice model and dictionary regions). Write the user dictionary that goes with the v5 voice over USB.
 - A device with an old partition table has no room for the v5 voice. Bluetooth cannot write the partition table, so the page refuses and says why. Use 「全体を書く」 on the USB page to move to the current table.
 - There is one report of a device that stayed silent after a Bluetooth write, and the cause is not known yet. After writing, unplug and replug USB and power-cycle the device.
@@ -192,10 +180,10 @@ Choose 「Bluetooth（Web Bluetooth）」 with the switch at the top of the page
 
 The page writes the files listed in `firmware/build/flasher_args.json` to the same addresses as `idf.py flash`. If you have not built (there is no `firmware/build/`), it uses the prebuilt `firmware/prebuilt/flasher_args.json`.
 
-1. After connecting, click 「中継サーバの一式を取得」 under 「全体を書く（idf.py flash と同じ）」. The bootloader, partition table, app, voice model (v5 has no voice value record), dictionary and speech recognition weights appear in the list.
-2. Click 「全体を書く」 and confirm with OK. It is about 8 MB in all, so it takes a few minutes. After writing, the page compares each region with the device, then resets the device.
+1. After connecting, click 「中継サーバの一式を取得」 under 「全体を書く（idf.py flash と同じ）」. The bootloader, partition table, app, voice model, dictionary and speech recognition weights appear in the list.
+2. Click 「全体を書く」 and confirm with OK. It is about 7.58 MB on ATOMS3R in all, so it takes a few minutes. After writing, the page compares each region with the device, then resets the device.
 
-The current contents are not saved, so you cannot go back to the original firmware. On an ATOMS3R that had other firmware, the settings regions not in the set (nvs, phy_init, userdict) are also erased. On an ATOMS3R that has had nonkiai (formerly nonkiact2) before, the settings (nvs) are kept. The user dictionary (userdict) is kept on a device with the current partition table or the DLS-247 one (same position and size), and is not kept on one with the old, the previous or the DLS-234 table (its address changes, so write it again afterwards).
+“Write everything” does not back up the previous firmware. It clears settings partitions on devices running other firmware and preserves NVS settings when updating older nonkiai installations. The new table moves the user dictionary. Write the user dictionary and scripts after updating.
 
 <a id="s15"></a>
 

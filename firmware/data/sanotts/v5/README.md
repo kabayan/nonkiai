@@ -30,10 +30,10 @@ nonkiTTS 公開版 v5-20261130-01（release.json）の声と組のユーザー�
 | `man2pf-v5-int8.bin` | `voice-v5-man2pf-20261129/export2/model-int8.bin` | 1,671,600 |
 | `female2pf-v5-int8.bin` | `voice-v5-female2pf-20261129/export2/model-int8.bin` | 1,671,600 |
 | `userdict_v5_20261129d.bin` | `voice-v5-*pf-20261129/userdict/user.bin`（2 声共通、SUD1 のヘッダ無し。nonkiTTS-dev の `userdict/v5-20261129d/user.bin` と同じ） | 437,377 |
-| `userdict_v5_20261129d_region.bin` | 上から `python3 tools/build_userdict_region.py` で作った userdict 区画（0x6B000）のイメージ（SUD1 のヘッダ 64 B + blob + 0xFF の埋め 831 B。`tools/test_build_userdict_region.py` が作り直して比べる） | 438,272 |
+| `userdict_v5_20261129d_region.bin` | 上から `python3 tools/build_userdict_region.py` の `--size 0x6B000` で再現できる DLS-312 の userdict イメージ（SUD1 のヘッダ 64 B + blob + 0xFF の埋め 831 B。`tools/test_build_userdict_region.py` が作り直して比べる） | 438,272 |
 | `userdict_v5_20261129d.json` | nonkiTTS-dev の `userdict/v5-20261129d/manifest.json` から、書き込み画面の中継サーバ（`tools/model_flasher_server.py`）が読む形に写した記録（blob の SHA-256・大きさ・組の本辞書 `b7bb311b…` の SHA-256） | - |
 
-- 書き込み: `idf.py flash` は model（pf の重み）・dict・stt32w・アプリ・区画表を書き、userdict は書かない。ユーザー辞書は別に書く: `python3 -m esptool --chip esp32s3 -p <PORT> write_flash 0x795000 userdict_v5_20261129d_region.bin`。区画が動くので、書き込み済みの端末は全体を書き直す（`idf.py flash`、または書き込み画面の「全体を書く」。nvs の設定は残り、ユーザー辞書は残らない）。
+- 書き込み: `idf.py flash` は model（pf の重み）・dict・stt32w・アプリ・区画表を書き、userdict は書かない。DLS-351 の区画（512 KiB）にこのイメージを使う場合、AtomS3R 系は 0x780000、StackChan は 0xA80000 に書く。公開中の DLS-312 は 0x795000。書き込み画面の「全体を書く」で DLS-351 へ移すときは、設定を残し、選んだ声と組の辞書も同じ操作で書く。
 - 声とユーザー辞書は組: 学習時の ids は v5-20261129d で作った。pf の声に v4 を組むと、新しい行（読みの修正）が当たる文で端末の ids が学習と食い違う。
 - 予測器の作業領域は PSRAM（`nk_tts.c` が起動時に `nonki_mora_f0_scratch_bytes(350, 1)` = 280,560 B を取って渡す）。合成の arena（174,080 B）は大きくしない。渡すと 350 ids の見積もりは 288,224 B → 147,488 B で arena に収まる。取れないと予測器は arena から取り、153 ids を超える文は `nonki_stream_init` が NONKI_ERR_ARENA で止まる（起動時に E ログ）。`tools/test_pf_voice.py` がホストの C で確かめる。
 - 起動の画面と `[BOOT] voice:` の行の識別は、記録の無い声の blob の SHA-256 の先頭 8 桁で、`#0238bd92`（female2pf）/ `#b2291495`（man2pf）。

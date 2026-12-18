@@ -1296,7 +1296,7 @@ static void exc_qrise(struct nonki_exc *x, int32_t p) {
     if (x->qr.voiced) *vv = 1;
 }
 
-/* 歌の入口（DLS-542。nonki_sing_ctl の f0 / voiced / f0_dump）。F0 ヘッドが出したフレーム p の ln F0 と有声の判定を書き出し（置き換える前の値）、
+/* 歌の入口（DLS-580。nonki_sing_ctl の f0 / voiced / f0_dump）。F0 ヘッドが出したフレーム p の ln F0 と有声の判定を書き出し（置き換える前の値）、
  * 外から与えた高さ・有声で置き換える。o1 は F0 ヘッドの有声の logit。疑問文の上がり（exc_qrise）の前に呼ぶ */
 static void exc_sing_f0(struct nonki_exc *x, const nonki_sing_ctl *g, int32_t p, float o1) {
     if (g->f0_dump && p < g->dump_n) {
@@ -1686,7 +1686,7 @@ static nonki_status stream_init_body(nonki_stream *st, const nonki_weights *w,
         st->d_hat[i] = (int32_t)v;
         T += st->d_hat[i];
     }
-    if (sing) {   /* 歌の入口（DLS-542）: 長さの予測の直後。plan_cb が d_hat を書き換え、d があれば置き換える。どちらも 1 未満は 1 に直して T を取り直す */
+    if (sing) {   /* 歌の入口（DLS-580）: 長さの予測の直後。plan_cb が d_hat を書き換え、d があれば置き換える。どちらも 1 未満は 1 に直して T を取り直す */
         if (sing->plan_cb) {
             sing->plan_cb(sing->plan_ctx, ids, n_ids, st->d_hat);
             T = 0;
@@ -2038,7 +2038,7 @@ static nonki_status tok_pipe_advance(nonki_stream *st) {
     return s;
 }
 
-/* 歌の入口（DLS-542。nonki_sing_ctl の pos_hold / pos_lo）: 音素内の位置 within が pos_hold を越えたフレームが引く位置埋め込みの番号。
+/* 歌の入口（DLS-580。nonki_sing_ctl の pos_hold / pos_lo）: 音素内の位置 within が pos_hold を越えたフレームが引く位置埋め込みの番号。
  * pos_hold で止める。0 < pos_lo < pos_hold なら止めっぱなしにせず pos_lo〜pos_hold を往復する。表の外（NONKI_POS_MAX 以上）は引かない */
 static int sing_pos(const nonki_sing_ctl *g, int32_t within) {
     int pi = g->pos_hold;

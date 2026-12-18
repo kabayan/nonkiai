@@ -126,6 +126,13 @@ typedef struct {
      * background + 12 dB). Reference values from the PC evaluation: 500 ms / 6 dB. */
     uint16_t end_hold_ms;
     float end_margin_db;
+    /* Also listen for numbers sent by another terminal (dtmf_link, DLS-1153 / DLS-1148). Only for mode == NONKIKWS_LISTEN_WAKE
+     * and only when nonkikws_config_t.on_number is set: anything else is ESP_ERR_INVALID_ARG. false (default): the receiver
+     * is not touched at all. Numbers are heard for the whole session, including the 300 ms start guard (the guard is not fed
+     * to the recognition, only to the number receiver) and the command window that follows the wake word
+     * (NONKIKWS_AFTER_WAKE_UTTERANCE); NONKIKWS_AFTER_WAKE_STOP ends the session, and the listening for numbers with it.
+     * It also makes nonkikws_quiet_ms() meaningful. Added at the end: a zeroed struct is as before. */
+    bool number_rx;
 } nonkikws_listen_options_t;
 
 typedef struct {
@@ -154,6 +161,33 @@ typedef struct {
 } nonkikws_result_t;
 
 typedef void (*nonkikws_result_callback_t)(void *context, const nonkikws_result_t *result);
+
+/* A number received from another terminal (DLS-1153), reported separately from the intent results. */
+typedef struct {
+    uint32_t session_id;          /* the session (nonkikws_listen_start) that heard it */
+    char number[10];              /* the 9 payload characters of "0123456789*" + NUL; the check character is verified, not included */
+    /* The first sample of the message and the end of its '#' tone, as esp_timer time (the same clock as speech_end_us /
+     * result_us), estimated from the number of samples read since the last chunk read_pcm returned successfully (so a read_pcm
+     * that is slow to fail does not delay them): accurate to the read chunking (20 ms) and the microphone's own buffering, not
+     * to the sample. */
+    int64_t start_us, end_us;
+    /* Strength of the number: the mean over its 11 tones of the dBFS of the stronger of the tone's two sines (the peak of
+     * that sine against 32768), so one number's two sines at -12 dBFS peak of the sum are about -18 dBFS each. */
+    float level_dbfs;
+    /* The strongest single sine of the number: the maximum over its 11 tones and their 2 sines of the same dBFS. The strength
+     * this is the figure to compare with a level threshold (DLS-1155 revisits the coordination with the intent recognition when one
+     * sine reaches -15 dBFS). */
+    float level_max_dbfs;
+    /* The background: the 10th percentile of the 20 ms mean squares in the 0.5 s before the number, dBFS. */
+    float background_dbfs;
+} nonkikws_number_t;
+
+/* Called from the task that reads the microphone (not the infer task that calls on_result), once per number, as soon as the
+ * receiver confirms it (0.2 s after the '#'). Short and non-blocking: the microphone is not read meanwhile. It holds no
+ * nonkikws lock, but the lifecycle calls (nonkikws_listen_start / stop / deinit) fail with ESP_ERR_INVALID_STATE from it, as
+ * from on_result. After nonkikws_listen_stop() returned ESP_OK it is not called again for that session (the stop waits for the
+ * microphone task to park); a number being received when the session stops is dropped and does not leak into the next session. */
+typedef void (*nonkikws_number_callback_t)(void *context, const nonkikws_number_t *number);
 
 /* Brackets every backend inference: busy = true just before it starts, false
  * right after it returns (before on_result for that window). Always called as
@@ -222,6 +256,15 @@ typedef struct {
      * favours the wake word). Valid 0..NONKIKWS_MAX_CLASSES; more: nonkikws_init returns ESP_ERR_INVALID_ARG. A
      * window rejected for its rank is not reported (like any non-accepted WAKE window). */
     uint32_t wake_max_rank;
+    /* Numbers from other terminals (DLS-1153): NULL (default) = no receiver is created, nothing more is allocated and the
+     * microphone task keeps its 4096-byte stack. Set: nonkikws_init creates one receiver (dtmf_link, band DTMF_BAND_MID,
+     * dtmf_rx_size() = about 15.8 KB, plus a 1.3 KB tracker of the background), the microphone task gets 6144 bytes, and
+     * sessions started with number_rx = true feed it. Receives callback_context. */
+    nonkikws_number_callback_t on_number;
+    /* heap_caps flags of the receiver and its tracker (two allocations, 15.8 KB and 1.3 KB, so even internal RAM keeps
+     * every request of the service at 16 KB or less). 0 = work_caps (PSRAM by default). Pass
+     * MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT for internal RAM (about 17 KB of it). Ignored when on_number is NULL. */
+    uint32_t number_caps;
 } nonkikws_config_t;
 
 esp_err_t nonkikws_init(const nonkikws_config_t *config);
@@ -231,6 +274,19 @@ esp_err_t nonkikws_listen_start(const nonkikws_listen_options_t *options, uint32
 esp_err_t nonkikws_listen_stop(uint32_t timeout_ms);
 
 nonkikws_state_t nonkikws_get_state(void);
+
+/* How long, in ms, nothing but background has been heard (DLS-1154): the time since the last 20 ms in which a voice (the mean
+ * square more than 12 dB above the 10th percentile of the last 3 s) or a number (being received, or just received) was heard.
+ * For the sender of a number to ask "is the room free?".
+ * Callable from any task at any time; takes no lock and does not wait. Counted in the samples read from the microphone, not by
+ * a clock, so it does not grow when the microphone stops delivering. The microphone task refreshes it every 20 ms.
+ * It is 0 (= cannot tell, treat as busy) when the service is not listening, when the session was not started with number_rx,
+ * in the first 1 s of a session (the background is being measured), after a read_pcm failure (until 1 s of samples were
+ * read again) and while the service is stopping. From the first 1 s on it counts from the end of that second until the first
+ * voice or number is heard. The whole 3 s background window includes voices, so a noise that goes on for seconds becomes
+ * the background and the room is "free" again. A confirmed number counts as heard up to the chunk that confirmed it, so inside
+ * on_number this is 0. An unreliable value (0) never says "free". */
+uint32_t nonkikws_quiet_ms(void);
 
 esp_err_t nonkikws_deinit(void);
 

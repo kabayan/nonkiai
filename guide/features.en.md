@@ -20,10 +20,32 @@ To flash, connect the StackChan to the flashing page (USB): the page recognizes 
 
 A device carries one language, Japanese or English. The app is shared; the language is decided by the voice model and dictionary you flash.
 
-- **Flashing**: in the guide on the flashing page (USB), choose English as the language, choose female2 (EN) or man2 (EN), and write. The English voice is written together with its matching English dictionary (a dictionary and reading rules). The Bluetooth page cannot write the English voice or the English dictionary (use the USB page).
+- **Flashing**: in the guide on the flashing page (USB), choose English as the language, choose one of the eight English voices, and write. The English voice is written together with its matching English dictionary (a dictionary and reading rules). The Bluetooth page cannot write the English voice or the English dictionary (use the USB page).
 - **Speaking**: it speaks replies, set phrases (fillers, trivia, reactions), the weather and time, the startup greeting and stories in English, and sings English songs.
 - **The words you say to it stay Japanese** (the wake word "Nonki-chan" and words such as "mae" (forward) and "ohanashi").
 - **Web pages**: every page switches to English with the switch at the top right (the browser remembers it). If you have not chosen, connecting to a device with the English voice switches the page to English on the spot.
+
+<a id="dialect"></a>
+
+## Standard Japanese and Kansai
+
+On the [USB flashing page](setup.en.md#s12), pick Japanese, then Standard Japanese or Kansai, then the voice. A device flashed with the Kansai dictionary uses Kansai replies, stock phrases, and startup greetings by default. Trivia stays in Standard Japanese. In both dialects the device refers to itself as “わたし” (watashi).
+
+In [Settings](setup.en.md#s15), choose Auto (follow the flashed dialect), Standard Japanese, or Kansai under “Reply set.” The choice takes effect after reboot. This selects the set of phrases. Use the flashing page to change the pronunciation dictionary.
+
+<a id="talk-script"></a>
+
+## Writing conversation scripts
+
+To use [conversation between devices](../README.en.md#talk), open the USB flasher’s advanced options, select “Write talk pack,” and choose “Load the bundled scripts (Standard Japanese and Kansai).” You can also select a local .bin talk pack. Compare and write to update just the scripts without rebuilding the app. The bundled pack contains Standard Japanese and Kansai scripts. The device picks the script that matches the reply set when the conversation starts. Device conversations require a Japanese voice. The distributed scripts are MIT-licensed. [Script notice](../firmware/data/talk/NOTICE.md)
+
+<a id="custom-speech"></a>
+
+## Editing replies, stock phrases, and stories
+
+Under the reply lines section in [Settings](setup.en.md#s15), select a phrase type and save individual replies or stock phrases for the current set. You can reset all phrases in that set to their defaults. Use the same reply lines section to edit and save each story’s title and text. Use the story preview section to hear the saved story.
+
+Japanese speech reads “3,000円” as sanzen en and “-5” as mainasu go. Arithmetic expressions are read aloud with words for operators such as minus, divided by, times, and equals.
 
 <a id="servo"></a>
 

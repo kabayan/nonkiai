@@ -196,6 +196,52 @@ int nonki_mora_f0_vocab(const nonki_weights *w, nonki_pf_vocab *v) {
     return n;
 }
 
+/* DLS-642（want:28）: 次の prepare の 1 回だけが使う、記号ごとの拍の高低の符号（使ったら外す。発話をまたいで残さない） */
+static const uint8_t *g_mora_pitch = NULL;
+static int g_mora_pitch_n = 0;
+void nonki_mora_f0_set_pitch(const uint8_t *code, int n_ids) { g_mora_pitch = code; g_mora_pitch_n = code ? n_ids : 0; }
+
+/* 拍 m の 3 点の平均（double。raw/20261215_script_kansai-auto2-fix.py の np.mean と同じ順で足す） */
+static double mora_mean(const nonki_mora_f0 *f) { return ((double)f->v[0] + (double)f->v[1] + (double)f->v[2]) / 3.0; }
+
+/* 平均の小さい方から k 番目（0 始まり）。作業領域を取らないよう数えて選ぶ（拍の数は数百まで、M^2 回の比較） */
+static double mora_kth(const nonki_mora_f0 *mf, int M, int k) {
+    for (int i = 0; i < M; ++i) {
+        const double x = mora_mean(&mf[i]);
+        int lt = 0, le = 0;
+        for (int j = 0; j < M; ++j) { const double y = mora_mean(&mf[j]); lt += y < x; le += y <= x; }
+        if (lt <= k && k < le) return x;
+    }
+    return mora_mean(&mf[0]);                     /* 来ない */
+}
+
+/* np.percentile(x, q)（既定の linear）: 位置 q/100·(M−1) の前後を線形補間 */
+static double mora_percentile(const nonki_mora_f0 *mf, int M, double q) {
+    const double pos = q / 100.0 * (double)(M - 1);
+    const int lo = (int)pos;
+    const double a = mora_kth(mf, M, lo);
+    if (lo + 1 >= M) return a;
+    const double b = mora_kth(mf, M, lo + 1);
+    return a + (b - a) * (pos - (double)lo);
+}
+
+void nonki_mora_pitch_apply(nonki_mora_f0 *mf, const nonki_mora *mo, int M, const uint8_t *code, int n_ids) {
+    int any = 0;
+    for (int m = 0; m < M; ++m) if (mo[m].b < n_ids && code[mo[m].b] >= 1 && code[mo[m].b] <= 3) { any = 1; break; }
+    if (!any) return;                             /* 当てる拍が無ければ値を読むことも無い（= 今と bit 一致） */
+    const float H = (float)mora_percentile(mf, M, 85.0), L = (float)mora_percentile(mf, M, 15.0);
+    const float mid = (float)(((double)H + (double)L) / 2.0);
+    for (int m = 0; m < M; ++m) {
+        if (mo[m].b >= n_ids) continue;
+        switch (code[mo[m].b]) {
+        case NONKI_PITCH_L:    mf[m].v[0] = L; mf[m].v[1] = L;   mf[m].v[2] = L; break;
+        case NONKI_PITCH_H:    mf[m].v[0] = H; mf[m].v[1] = H;   mf[m].v[2] = H; break;
+        case NONKI_PITCH_FALL: mf[m].v[0] = H; mf[m].v[1] = mid; mf[m].v[2] = L; break;
+        default: break;                           /* 0 = 予測のまま。無声の印はどの符号でも予測のまま */
+        }
+    }
+}
+
 static size_t prepare_bytes_full(int n, int quant) {
     const size_t out = NONKI_ALIGN16(sizeof(float) * (size_t)NONKI_PRED_OUT * (size_t)n);
     if (quant & 2) return out + nonki_pred_gru_bytes(n, quant & 1);
@@ -222,6 +268,11 @@ nonki_status nonki_mora_f0_prepare(const nonki_weights *w, nonki_arena *a, const
 nonki_status nonki_mora_f0_prepare_ovr(const nonki_weights *w, nonki_arena *a, const int32_t *ids, int n,
                                      nonki_mora *mo, nonki_mora_f0 *mf, int cap, int *n_mora,
                                      const nonki_mora_f0 *ovr, int ovr_n) {
+    /* DLS-642: 拍の高低の符号は入口で受け取って外す（どの経路で戻っても次の発話に残さない）。長さは一時領域を取る前に確かめる */
+    const uint8_t *pc = g_mora_pitch;
+    const int pcn = g_mora_pitch_n;
+    g_mora_pitch = NULL; g_mora_pitch_n = 0;
+    if (pc && pcn != n) return NONKI_ERR_SHAPE;   /* 別の発話の列を黙って使わない */
     /* 英語の重み（語彙 85）は英語の音節（DLS-520）、それ以外は日本語のモーラ */
     const int M = nonki_weights_vocab(w) == NONKI_VOCAB_EN ? nonki_build_syllables_en(ids, n, mo, cap, NULL)
                                                            : nonki_build_moras(ids, n, mo, cap, NULL);
@@ -250,6 +301,7 @@ nonki_status nonki_mora_f0_prepare_ovr(const nonki_weights *w, nonki_arena *a, c
         for (int j = 0; j < 3; ++j) mf[m].v[j] = out[(size_t)j * (size_t)n + (size_t)p];
         mf[m].unv = (uint8_t)nonki_mora_unvoiced(out[(size_t)3 * (size_t)n + (size_t)p]);
     }
+    if (pc) nonki_mora_pitch_apply(mf, mo, M, pc, n);   /* DLS-642: 拍の高低の符号。予測の直後・測定用の書き換えと歌の入口より前 */
 #ifdef NONKI_MORA_OVR
     {   /* 測定用（DLS-471#a1）: 予測器の値を書き出す（環境変数 NONKI_MORA_DUMP）/ 外から渡した値に置き換える（NONKI_MORA_OVERRIDE）。
          * 1 行 = 1 モーラ `v0 v1 v2 unv`。行の数がモーラの数と合わなければ SHAPE */
@@ -265,7 +317,7 @@ nonki_status nonki_mora_f0_prepare_ovr(const nonki_weights *w, nonki_arena *a, c
                   fclose(f); }
     }
 #endif
-    if (ovr) {   /* 歌の入口（DLS-542。nonki_sing_ctl の mora）: モーラごとの高さの入力を外から与える。集計・ずらしより前 */
+    if (ovr) {   /* 歌の入口（DLS-580。nonki_sing_ctl の mora）: モーラごとの高さの入力を外から与える。集計・ずらしより前 */
         for (int m = 0; m < M && m < ovr_n; ++m) mf[m] = ovr[m];
     }
     {   /* 突き合わせ用の集計（ずらしを足す前の値。端末のログとホストの値を比べる。DLS-474） */

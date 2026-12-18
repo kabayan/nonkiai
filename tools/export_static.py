@@ -32,7 +32,7 @@ import model_flasher_server as relay
 PORT = 8095   # ハンドラの Host の検査に合わせる値（ソケットは使わない）
 SEEDS = ("/api/config.json", "/api/runs.json", "/api/full.json", "/api/app.json", "/api/app.bin", "/api/dict.bin",
          "/api/userdict.bin", "/api/wake.json", "/api/migration.json", "/api/version.json",
-         "/api/boards.json")      # 機種ごとの一式の入口（DLS-326。StackChan の一式 /api/board/stackchan/… はここからたどる）
+         "/api/boards.json", "/api/talk.json")      # 機種ごとの一式の入口（DLS-326。StackChan の一式 /api/board/stackchan/… はここからたどる）
 API_PATH = re.compile(r"/api/[A-Za-z0-9_-]+(\.[A-Za-z0-9]+)?(/[A-Za-z0-9_.-]+)*\Z")
 
 

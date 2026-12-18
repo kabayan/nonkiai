@@ -272,7 +272,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
 
 nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
                                          int16_t gx, int16_t gy, int16_t gz,
-                                         float sample_period_s)
+                                         float sample_period_s, bool tap_only)
 {
     set_sample_period(sample_period_s);
     ++sample_idx_;
@@ -386,7 +386,9 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
 
     // A continuous five-second lying posture enters sleep without requiring
     // a rocking gesture. Quiz mode remains isolated from product sleep state.
-    if (!is_rocked_ && !quiz_mode_) {
+    if (tap_only) {
+        lying_sample_count_ = 0;
+    } else if (!is_rocked_ && !quiz_mode_) {
         if (angle_from_upright >= 60.0f) {
             ++lying_sample_count_;
             if (lying_sample_count_ >= seconds_to_samples(5.0f, sample_period_s_)) {
@@ -518,7 +520,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
     const float raw_wake_dot = (a_x * upright_base_[0] + a_y * upright_base_[1] + a_z * upright_base_[2]) /
                                (a_mag * norm3(upright_base_[0], upright_base_[1], upright_base_[2]) + 1.0e-6f);
     const float raw_wake_angle = acosf(clampf(raw_wake_dot, -1.0f, 1.0f)) * kRadToDeg;
-    if (is_rocked_ && raw_wake_angle <= 30.0f && g_mag < 25.0f &&
+    if (!tap_only && is_rocked_ && raw_wake_angle <= 30.0f && g_mag < 25.0f &&
         fabsf(a_mag - 1.0f) < 0.15f) {
         is_rocked_ = false;
         lying_sample_count_ = 0;
@@ -576,7 +578,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
             nk_motion_event_t evt = NK_MOTION_NONE;
             if (tap_count_ == 1) {
                 evt = NK_MOTION_TAP1;
-                if (!is_rocked_) {
+                if (!tap_only && !is_rocked_) {
                     // DLS-108: the tap impulse itself is already 420 ms old;
                     // use this settled sample as the new 0-degree pose. The
                     // normal tap1 event/speech remains, with no calibration cue.
@@ -590,7 +592,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
                 settle_countdown_ = seconds_to_samples(0.50f, sample_period_s_);
             } else if (tap_count_ >= 3) {
                 evt = NK_MOTION_TAP3;
-                if (is_rocked_) {
+                if (tap_only || is_rocked_) {
                     state_ = State::SETTLE;
                     settle_countdown_ = seconds_to_samples(0.50f, sample_period_s_);
                 } else if (!quiz_mode_ && !managed_calibration_) begin_calibration();
@@ -604,6 +606,7 @@ nk_motion_event_t MotionDetector::update(int16_t ax, int16_t ay, int16_t az,
     // -------------------------------------------------------------
     // Gesture handling
     // -------------------------------------------------------------
+    if (tap_only) return NK_MOTION_NONE;
     if (state_ == State::IDLE) {
         if (g_mag > 40.0f) {
             state_ = State::GESTURE_ACTIVE;

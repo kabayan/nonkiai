@@ -375,6 +375,15 @@
     { key: "calib_failed",   name: "基準点設定失敗 (calib_failed)",   text: "しっぱい" },
     { key: "wakeup",         name: "正立復帰・起床 (wakeup)",         text: "おきたよ" },
   ];
+  // Same order as the firmware's kConfigDefaultsJa / En / Kansai.
+  const REPLY_DEFAULTS = [
+    ["私はのんきちゃん。遊んでね", "トリビア", "３秒じっとしてね", "ウンウン、私もそう思うよ。", "むにゃむにゃ、おやすみなさい", "はんてん", "あれれ、なにかあったかな？", "大変だったね。大丈夫だよ。", "", "リセットしたよ", "うまくできなかったよ。もう一度ためしてね", "おはよう。ああよくねた", "まえにすすんで！", "うしろにさがって！", "みぎにまわって！", "ひだりにまわって！"],
+    ["I'm Nonki. Let's play!", "トリビア", "Please hold still for three seconds.", "Uh huh, I think so too.", "Yawn, good night.", "はんてん", "Oh? Did something happen?", "That was hard. It's okay.", "", "All reset!", "That didn't work. Please try again.", "Good morning. I slept so well.", "Go forward!", "Go back!", "Turn right!", "Turn left!"],
+    ["わたしはのんきちゃん。遊んでや", "トリビア", "３秒じっとしててな", "ウンウン、わたしもそう思うで。", "むにゃむにゃ、おやすみ", "はんてん", "あれれ、なんかあったんかな？", "大変やったなあ。大丈夫やで。", "", "リセットしたで", "うまいことできへんかった。もういっぺんためしてな", "おはよーさん。ようねたわ", "まえにすすんで！", "うしろにさがって！", "みぎにまわって！", "ひだりにまわって！"],
+  ];
+  const TOY_KEYS = ['toy_forward', 'toy_back', 'toy_right', 'toy_left'];
+  const CTRL_REPLIES = 0x39, STATUS_REPLIES = 0xA9, CTRL_NAME_SAVE = 0x18;
+  let replySet = null, restoreReplies = false;
   let voiceConfigs = JSON.parse(JSON.stringify(DEFAULT_VOICE_CONFIGS));
 
   const MOTION_NAMES = {
@@ -581,8 +590,8 @@
     $('selOdr').value = String(info.odr_hz);
     log(`INFO: ${JSON.stringify(info)}`, 'ok');
 
-    await chStatus.startNotifications();
     chStatus.addEventListener('characteristicvaluechanged', onStatus);
+    await chStatus.startNotifications();
     await chStream.startNotifications();
     chStream.addEventListener('characteristicvaluechanged', onStream);
     log('notify 購読 (STREAM / STATUS)', 'ok');
@@ -597,6 +606,8 @@
   }
 
   function onDisconnected() {
+    replySet = null;
+    restoreReplies = false;
     // 切断位置をデバイス側のシリアルログ (`disconnected reason=N`) と突き合わせる
     // ため、stopRun より先に控える。どちらが切断を起こしたかの判断材料になる。
     const at = runStartMs ? `収録開始 +${Math.round(performance.now() - runStartMs)}ms`
@@ -630,10 +641,10 @@
   // 'GATT operation already in progress' で弾かれるので、こちらで順番に流す。
   let ctrlChain = Promise.resolve();
 
-  function writeCtrl(bytes) {
+  function writeCtrl(bytes, acknowledged = false) {
     ctrlChain = ctrlChain.then(() => {
       if (!chCtrl) throw new Error('CTRL 未取得');
-      return chCtrl.writeValueWithoutResponse(bytes);
+      return acknowledged ? chCtrl.writeValueWithResponse(bytes) : chCtrl.writeValueWithoutResponse(bytes);
     });
     // チェーン自体は失敗を飲み込んで次に進める (1 回の失敗で以降が全部死なないように)。
     const result = ctrlChain;
@@ -656,6 +667,9 @@
       const seq = dv.getUint32(2, true);
       const tUs = dv.getUint32(6, true);
       handleMotionEvent(eventId, seq, tUs);
+    } else if (op === STATUS_REPLIES && dv.byteLength === 4 && dv.getUint8(1) <= 2
+               && dv.getUint8(2) <= 2 && dv.getUint8(3) <= 2) {
+      replySet = dv.getUint8(2);
     } else if (op === STATUS_VOICE_CFG_ITEM) {
       handleVoiceCfgItem(dv);
     } else if (op === STATUS_VOICE_VOL) {
@@ -1130,6 +1144,7 @@
       alert('デバイスに接続してください');
       return;
     }
+    restoreReplies = false;
     $('voiceStatus').textContent = 'デバイスに設定要求送信中...';
     await writeCtrl(new Uint8Array([CTRL_VOICE_CFG_LOAD]));
   };
@@ -1139,8 +1154,19 @@
       alert('デバイスに接続してください');
       return;
     }
+    const reset = restoreReplies && replySet !== null;
+    const restoreIntro = reset && $('vtxt_tap1')?.value === REPLY_DEFAULTS[replySet][0];
+    if (reset) {
+      try {
+        await writeCtrl(new Uint8Array([CTRL_REPLIES, 0]), true);
+      } catch (error) {
+        $('voiceStatus').textContent = `保存できませんでした: ${error.message}`;
+        return;
+      }
+    }
     const enc = new TextEncoder();
     for (const item of voiceConfigs) {
+      if (restoreIntro && item.key === 'tap1') continue;
       const el = $(`vtxt_${item.key}`);
       const text = el ? el.value : item.text;
       item.text = text;
@@ -1154,14 +1180,24 @@
       payload[payload.length - 1] = 0;
       await writeCtrl(payload);
     }
-    await writeCtrl(new Uint8Array([CTRL_VOICE_CFG_SAVE]));
+    await writeCtrl(new Uint8Array([restoreIntro ? CTRL_NAME_SAVE : CTRL_VOICE_CFG_SAVE]));
+    restoreReplies = false;
+    if (restoreIntro) await writeCtrl(new Uint8Array([CTRL_VOICE_CFG_LOAD]));
     $('voiceStatus').textContent = 'デバイス(NVS)に保存完了';
     log('[VOICE] 設定をデバイスの不揮発メモリ(NVS)に保存しました', 'ok');
   };
 
   window.resetVoiceConfigsToDefaults = () => {
     if (!confirm('発声設定をデフォルトに戻しますか？（反映には「デバイスへ保存」を押してください）')) return;
-    voiceConfigs = JSON.parse(JSON.stringify(DEFAULT_VOICE_CONFIGS));
+    restoreReplies = replySet !== null;
+    if (restoreReplies) {
+      const defaults = REPLY_DEFAULTS[replySet];
+      const names = new Map(voiceConfigs.map(({key, name}) => [key, name]));
+      voiceConfigs = [...DEFAULT_VOICE_CONFIGS, ...TOY_KEYS.map(key => ({key, name: names.get(key) || key}))]
+        .map((item, i) => ({...item, text: defaults[i]}));
+    } else {
+      voiceConfigs = JSON.parse(JSON.stringify(DEFAULT_VOICE_CONFIGS));
+    }
     renderVoiceConfigTable();
     $('voiceStatus').textContent = 'デフォルト値にリセット（未保存）';
   };

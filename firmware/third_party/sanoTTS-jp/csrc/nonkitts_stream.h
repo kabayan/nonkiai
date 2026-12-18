@@ -41,7 +41,7 @@
 #define NONKI_HALO_AC   20   /* (c1 k=5 + c2 k=5) × 5 段 */
 #define NONKI_HALO_DEC  16   /* inp k=3 + dw k=7 × 5 段 */
 
-/* --- 歌わせるための入口（DLS-542。sing32 の patch_core.py が写しに当てていたグローバル変数 nonki_sing_* の置き換え）-----------
+/* --- 歌わせるための入口（DLS-580。sing32 の patch_core.py が写しに当てていたグローバル変数 nonki_sing_* の置き換え）-----------
  * 1 つの構造体 nonki_sing_ctl を呼び出し側が持ち、ストリームにはそのポインタだけを渡す（コピーしない）。
  * **何も渡さなければ（NULL）コアは今までと同じ動作で、PCM は 1 bit も変わらない**（グローバル変数は 1 つも無い）。
  * 渡し方は 2 つ:
@@ -161,7 +161,7 @@ nonki_status nonki_stream_init_bf(nonki_stream *st, const nonki_weights *w,
                                 nonki_arena *a, const int32_t *ids, int32_t n_ids,
                                 float s_v, const float *bf);
 
-/* 歌の入口つきの初期化（DLS-542）。`sing == NULL` なら nonki_stream_init_bf と同じ。`sing` は発話が終わるまで保持する（上の nonki_sing_ctl の注記）。
+/* 歌の入口つきの初期化（DLS-580）。`sing == NULL` なら nonki_stream_init_bf と同じ。`sing` は発話が終わるまで保持する（上の nonki_sing_ctl の注記）。
  * 戻り値: init_bf と同じ / 欄の値が不正なら NONKI_ERR_RANGE（f0_n・mora_n・dump_n が負、f0_dump だけ在って v_dump が無い）/
  *         励起の無いビルド（NONKI_G_EXCITE=0）で f0・voiced・f0_dump を渡したら NONKI_ERR_MISSING（F0 ヘッドが無い）。 */
 nonki_status nonki_stream_init_sing(nonki_stream *st, const nonki_weights *w,

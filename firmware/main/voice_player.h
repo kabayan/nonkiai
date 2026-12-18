@@ -68,7 +68,7 @@ bool voice_player_model_write_acquire(void);
 void voice_player_model_write_release(void);
 // Atomically return ownership and enqueue the exact tracked reply.
 // DLS-222: text は NK_VOICE_PLAYER_TEXT_MAX_BYTES バイトまで（天気の文が最長）。長ければ false。
-bool voice_player_listen_reply(const char *text);
+bool voice_player_listen_reply(const char *text, bool allow_filler);
 
 // Audio cues use the same short lock around their Speaker calls. A listen
 // owner is allowed only through the dedicated listen cue API.
@@ -127,3 +127,12 @@ void voice_player_say_wav_only(const char *text);
 #ifdef __cplusplus
 }
 #endif
+
+bool voice_player_talk_acquire(void);
+void voice_player_talk_restore_volume(bool speaker_open);
+bool voice_player_talk_line(const int16_t *tone, size_t count, const char *text,
+                            uint32_t announced_ms, bool quiet,
+                            bool (*open_speaker)() = nullptr, bool (*open_mic)() = nullptr, bool filled = false);
+void voice_player_talk_abort(void);
+bool voice_player_talk_line_pending(void);
+void voice_player_talk_log_chain(void);

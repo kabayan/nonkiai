@@ -1,40 +1,40 @@
 {
-  "sourceCommit": "5ecf2fce26d19fe513827406a211ab984c89a4b8",
+  "sourceCommit": "464c8b47b14e03e666f588bb82470084f0aa7aef",
   "sourceDirty": false,
   "files": [
     {
       "name": "bootloader.bin",
       "address": "0x0",
       "bytes": 22368,
-      "sha256": "2f52589e27706321d0fa8f3e1a8c441f03e9e0db98d8f0426860f570d0297b92"
+      "sha256": "2b4ee3e0a7d4d358de92b90fa6cfbb894f3eced4b8bda79b93feb81ea9406956"
     },
     {
       "name": "nonkiact2_sampler.bin",
       "address": "0x10000",
-      "bytes": 1550896,
-      "sha256": "7ef5abe5b7f65603e0e926efd31908824398d2c7ce7138804739e301d2b141ab"
+      "bytes": 1633920,
+      "sha256": "af1b9ac2b2024bd8cfea7ba704ab2484a4ef756bf6500ba009f138a396787dec"
     },
     {
       "name": "partition-table.bin",
       "address": "0x8000",
       "bytes": 3072,
-      "sha256": "86fd0ada68adf6c8b03afca98a29a97d3cea67d44081a25b40d3cc6a6e6b344f"
+      "sha256": "5ac41a9119b79fbe9140802df8e3d7dcca755bda90d79513cd03eed0f509e18e"
     },
     {
       "name": "../../artifacts/tts-r256/female2pf-v5-r256-int8.bin",
-      "address": "0x1d7000",
+      "address": "0x1d2000",
       "bytes": 1255088,
       "sha256": "9bae4f8507c13ba9a6f398d55a44ef30515021accf89f3db5f4ef2d997ba3111"
     },
     {
       "name": "../data/sanotts/k1_dict_4mb.bin",
-      "address": "0x321000",
+      "address": "0x30c000",
       "bytes": 3013752,
       "sha256": "b7bb311bd99d5a67e24ccd4c40e927f8bf4e13dc79ed786c7b67c865f6dc73ac"
     },
     {
       "name": "../data/stt32/sing/weights_partition.bin",
-      "address": "0x601000",
+      "address": "0x5ec000",
       "bytes": 1653888,
       "sha256": "1c272d9b32864c519f4d9dea23d408ef3cda3d925c273f9e877295ba694d4cf2"
     }

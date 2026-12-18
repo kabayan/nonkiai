@@ -56,7 +56,7 @@ public:
                              int16_t gx, int16_t gy, int16_t gz);
     nk_motion_event_t update(int16_t ax, int16_t ay, int16_t az,
                              int16_t gx, int16_t gy, int16_t gz,
-                             float sample_period_s);
+                             float sample_period_s, bool tap_only = false);
 
     // Called while counting with the latest impulse's age. A matching impulse
     // latches suppression for the entire train, before any calibration side effect.

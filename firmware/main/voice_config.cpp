@@ -1,4 +1,6 @@
 #include "voice_config.h"
+#include "voice_reply_defaults.h"
+#include "reply_edit.h"
 // DLS-284: CONFIG_NK_BOARD_STACKCHAN（StackChan のビルドだけの字幕・首の入り切りの設定）。ホスト試験は sdkconfig.h を持たない（未定義 = 既定のビルドの枝）ので、あるときだけ読む
 #if __has_include("sdkconfig.h")
 #include "sdkconfig.h"
@@ -8,6 +10,7 @@
 #include "interaction_messages.h"
 #include "listen_mode.h"
 #include "mic_gain.h"
+#include "talk_tone.h"
 #include "ble_stream.h"
 #include "servo_option.h"
 #include "nk_event_core.h"
@@ -15,6 +18,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #if CONFIG_NK_BOARD_STACKCHAN
 #include <utility>
 #endif
@@ -23,6 +28,8 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "cJSON.h"
+
+extern "C" bool nk_tts_lang_en(void);
 
 namespace {
 
@@ -48,6 +55,8 @@ constexpr char kNvsKeySubSpeech[] = "sub_speech";   // DLS-095（nonkiai-stackch
 constexpr char kNvsKeySubSong[] = "sub_song";       // DLS-095 / DLS-284: 字幕（歌の歌詞）。同上
 constexpr char kNvsKeyMicGain[] = "mic_gain";       // DLS-331: 聞き取りのマイクの感度の段（StackChan）。キーが無い・範囲外は既定の段
 #endif
+constexpr char kNvsKeyTalkTone[] = "talk_tone";
+static std::atomic<int8_t> s_talk_tone{0};
 constexpr char kNvsKeyListenMode[] = "listen_mode"; // 旧 "ir_auto" は読まない（stt32 DLS-1082）
 // DLS-221: 声のリミッタ・5 kHz の EQ の入切と、EQ で削る量（dB）。キーが無い古い NVS は既定（どちらも切）
 constexpr char kNvsKeyDspLimiter[] = "dsp_lim";
@@ -57,131 +66,9 @@ constexpr char kNvsKeyDspEqCut[] = "dsp_eqcut";
 constexpr char kNvsKeyRate[] = "rate_x100";
 // DLS-310: 前回の起動の声の言語（0 = 日本語・1 = 英語）。キーが無い古い NVS は日本語（英語の声の前の版は日本語だけ）
 constexpr char kNvsKeyLang[] = "lang";
+constexpr char kNvsKeyReplies[] = "replies";
 constexpr char kDefaultName[] = "のんきちゃん";
 constexpr char kLegacyDefaultTap1[] = "タップいち";
-constexpr const char *kGreetings[] = {
-    "私は%s。遊んでね",
-    "%sだよ。こんにちは",
-    "%sだよ。よろしくね",
-    "%sだよ。会えてうれしい",
-    "%sだよ。一緒に遊ぼう",
-    "%sだよ。今日もよろしく",
-    "%sだよ。仲良くしてね",
-    "%sだよ。呼んでくれた？",
-    "%sだよ。元気だった？",
-    "%sだよ。そばにいるよ",
-};
-constexpr size_t kGreetingCount = sizeof(kGreetings) / sizeof(kGreetings[0]);
-static_assert(kGreetingCount == 10);
-// DLS-230: 起動の発話。文の形は固定で、%s の名前だけが保存した名前に替わる。
-constexpr char kBootSpeechFormat[] = "わたしは、%sです。どうぞよろしくね！";
-// %s（2 B）が最長の名前（NK_VOICE_NAME_MAX_BYTES）に替わっても、終端込みで NK_VOICE_BOOT_SPEECH_MAX_LEN に収まる（81 B + 終端）
-static_assert(sizeof(kBootSpeechFormat) - 1 - 2 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BOOT_SPEECH_MAX_LEN);
-// DLS-238: 画面ボタン（BtnA）の試験の発話（短押し・長押しで同じ文）。文の形は固定で、%s の名前だけが保存した名前に替わる。
-constexpr char kButtonSpeechFormat[] = "こんにちは、%sだよ";
-// %s（2 B）が最長の名前（NK_VOICE_NAME_MAX_BYTES）に替わっても、終端込みで NK_VOICE_BUTTON_SPEECH_MAX_LEN に収まる（54 B + 終端）
-static_assert(sizeof(kButtonSpeechFormat) - 1 - 2 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BUTTON_SPEECH_MAX_LEN);
-constexpr const char *kSleepMessages[] = {
-    "むにゃむにゃ、おやすみなさい",
-    "ふわあ、ねむくなっちゃった",
-    "そろそろねるね。おやすみ",
-    "きょうもたのしかったね",
-    "いいゆめがみられますように",
-    "すやすや、ゆめのなかへ",
-    "おふとんで、ぬくぬくしよう",
-    "またあした、一緒に遊ぼう",
-    "ちょっとひとやすみするね",
-    "おやすみ。そばにいてね",
-};
-constexpr const char *kWakeMessages[] = {
-    "おはよう。ああよくねた",
-    "ふわあ、おめめがさめたよ",
-    "おはよう。いいゆめみたよ",
-    "すっきりしたよ。おはよう",
-    "おはよう。また遊ぼうね",
-    "むにゃ、おきるじかんかな",
-    "おはよう。きょうもよろしく",
-    "いっぱいねて、げんきだよ",
-    "おきたよ。まっててくれた？",
-    "おはよう。そばにいてくれたね",
-};
-constexpr const char *kSleepTalkMessages[] = {
-    "むにゃむにゃ、もうたべられないよ",
-    "すやすや、いいゆめみてるよ",
-    "むにゃ、あともうちょっとだけ",
-    "ふわふわのおくもを、とんでるよ",
-    "むにゃむにゃ、そこにいるの？",
-    "おほしさま、きらきらしてるね",
-    "すぴー、すぴー、ねむたいな",
-    "ゆめのなかでも、一緒だよ",
-    "むにゃ、だいじょうぶだよ",
-    "あしたもいっぱい、遊ぼうね",
-};
-constexpr size_t kSleepMessageCount = sizeof(kSleepMessages) / sizeof(kSleepMessages[0]);
-constexpr size_t kWakeMessageCount = sizeof(kWakeMessages) / sizeof(kWakeMessages[0]);
-constexpr size_t kSleepTalkMessageCount = sizeof(kSleepTalkMessages) / sizeof(kSleepTalkMessages[0]);
-static_assert(kSleepMessageCount == 10 && kWakeMessageCount == 10 && kSleepTalkMessageCount == 10);
-
-// DLS-310: 英語の声の端末の既定（DLS-301 の 1-B: 組は 1 つ。起動時に声の言語が前回と違えば、書き換えられる文と名前をその言語の既定に戻す）。
-// 並びと数は日本語の表と同じ。語は端末の英語の辞書（cmudict）にある語だけ（DLS-305#a2）。名前の Nonki だけは辞書に無く G2P で読む
-// （キャラクターの名前なので替えない。1 語 約 225 ms）。tools/test_english_phrases.py が語と長さを確かめる。
-constexpr char kDefaultNameEn[] = "Nonki";
-constexpr const char *kGreetingsEn[] = {
-    "I'm %s. Let's play!",   // [0] は tap1 の既定の自己紹介の形（日本語の「私は%s。遊んでね」と同じ役）
-    "It's %s. Hello!",
-    "It's %s. Nice to meet you!",
-    "It's %s. I'm happy to see you!",
-    "It's %s. Let's play together!",
-    "It's %s. Let's have fun today!",
-    "It's %s. Let's be friends!",
-    "It's %s. Did you call me?",
-    "It's %s. How are you?",
-    "It's %s. I'm right here!",
-};
-static_assert(sizeof(kGreetingsEn) / sizeof(kGreetingsEn[0]) == kGreetingCount);
-constexpr char kBootSpeechFormatEn[] = "Hi, I'm %s. Nice to meet you!";
-static_assert(sizeof(kBootSpeechFormatEn) - 1 - 2 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BOOT_SPEECH_MAX_LEN);
-constexpr char kButtonSpeechFormatEn[] = "Hello, it's %s!";
-static_assert(sizeof(kButtonSpeechFormatEn) - 1 - 2 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BUTTON_SPEECH_MAX_LEN);
-constexpr const char *kSleepMessagesEn[] = {
-    "Yawn, good night.",
-    "I'm getting sleepy.",
-    "Time for bed. Good night.",
-    "Today was so much fun.",
-    "Sweet dreams.",
-    "Off to dreamland.",
-    "Let's get cozy under the blanket.",
-    "Let's play again tomorrow.",
-    "I'll take a little rest.",
-    "Good night. Stay with me.",
-};
-constexpr const char *kWakeMessagesEn[] = {
-    "Good morning. I slept so well.",
-    "Yawn, I'm awake now.",
-    "Good morning. I had a nice dream.",
-    "I feel so fresh. Good morning.",
-    "Good morning. Let's play again.",
-    "Is it time to get up?",
-    "Good morning. Let's have a good day.",
-    "I slept a lot. I'm full of energy.",
-    "I'm up. Were you waiting for me?",
-    "Good morning. You stayed with me.",
-};
-constexpr const char *kSleepTalkMessagesEn[] = {
-    "Hmm, I can't eat any more.",
-    "I'm having a sweet dream.",
-    "Just five more minutes.",
-    "I'm flying on a fluffy cloud.",
-    "Hmm, are you there?",
-    "The stars are so sparkly.",
-    "So sleepy, so sleepy.",
-    "Even in my dreams, we're together.",
-    "Hmm, it's okay.",
-    "Let's play a lot tomorrow.",
-};
-static_assert(sizeof(kSleepMessagesEn) / sizeof(kSleepMessagesEn[0]) == kSleepMessageCount
-              && sizeof(kWakeMessagesEn) / sizeof(kWakeMessagesEn[0]) == kWakeMessageCount
-              && sizeof(kSleepTalkMessagesEn) / sizeof(kSleepTalkMessagesEn[0]) == kSleepTalkMessageCount);
 // 書き換えられる動きの文の既定（s_configs と同じ並び）。tap1 は名前から組み立て直す（set_self_introduction）。
 // トリビア・はんてんは命令の印なので、言語に依らず同じ（DLS-301 の 2-A。英語の端末で印のときに話す文は別の行で足す）
 constexpr const char *kConfigDefaultsJa[] = {
@@ -196,8 +83,25 @@ constexpr const char *kConfigDefaultsEn[] = {
 };
 static_assert(sizeof(kConfigDefaultsJa) == sizeof(kConfigDefaultsEn));
 
-// DLS-310: 声の言語。起動時は日本語で、TTS の初期化の後に nk_voice_config_sync_lang が重みの語彙から決める
-static std::atomic<bool> s_lang_en{false};
+static std::atomic<ReplySet> s_reply_set{ReplySet::Standard};
+static std::atomic<bool> s_reply_ready{false};
+static std::atomic<uint8_t> s_reply_setting{0};
+// Serialize the NVS key across BLE, serial and full configuration saves.
+class ReplySettingLock {
+public:
+    ReplySettingLock() { xSemaphoreTake(mutex(), portMAX_DELAY); }
+    ~ReplySettingLock() { xSemaphoreGive(mutex()); }
+    ReplySettingLock(const ReplySettingLock &) = delete;
+    ReplySettingLock &operator=(const ReplySettingLock &) = delete;
+
+private:
+    static SemaphoreHandle_t mutex() {
+        static StaticSemaphore_t storage;
+        static const SemaphoreHandle_t handle = xSemaphoreCreateMutexStatic(&storage);
+        return handle;
+    }
+};
+static std::atomic<bool> s_dictionary_kansai{false};
 struct LangTexts {
     const char *name;
     const char *const *greetings, *const *sleep, *const *wake, *const *sleep_talk, *const *nod, *const *tilt, *const *turn, *const *config;
@@ -207,7 +111,30 @@ constexpr LangTexts kTextsJa = {kDefaultName, kGreetings, kSleepMessages, kWakeM
                                 kNodMessages, kTiltMessages, kTurnMessages, kConfigDefaultsJa, kBootSpeechFormat, kButtonSpeechFormat};
 constexpr LangTexts kTextsEn = {kDefaultNameEn, kGreetingsEn, kSleepMessagesEn, kWakeMessagesEn, kSleepTalkMessagesEn,
                                 kNodMessagesEn, kTiltMessagesEn, kTurnMessagesEn, kConfigDefaultsEn, kBootSpeechFormatEn, kButtonSpeechFormatEn};
-static const LangTexts &texts() { return s_lang_en.load() ? kTextsEn : kTextsJa; }
+constexpr LangTexts kTextsKansai = {
+    kDefaultName, kGreetingsKansai, kSleepMessagesKansai, kWakeMessagesKansai, kSleepTalkMessagesKansai,
+    kNodMessagesKansai, kTiltMessagesKansai, kTurnMessagesKansai, kConfigDefaultsKansai,
+    kBootSpeechFormatKansai, kButtonSpeechFormatKansai,
+};
+static const LangTexts &texts(ReplySet set = s_reply_set.load())
+{
+    return *reply_text(set, &kTextsJa, &kTextsEn, &kTextsKansai);
+}
+static_assert(sizeof(kGreetingsKansai) == sizeof(kGreetings));
+static_assert(sizeof(kSleepMessagesKansai) == sizeof(kSleepMessages));
+static_assert(sizeof(kWakeMessagesKansai) == sizeof(kWakeMessages));
+static_assert(sizeof(kSleepTalkMessagesKansai) == sizeof(kSleepTalkMessages));
+static_assert(sizeof(kConfigDefaultsKansai) == sizeof(kConfigDefaultsJa));
+static_assert(sizeof(kBootSpeechFormatKansai) - 3 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BOOT_SPEECH_MAX_LEN);
+static_assert(sizeof(kButtonSpeechFormatKansai) - 3 + NK_VOICE_NAME_MAX_BYTES < NK_VOICE_BUTTON_SPEECH_MAX_LEN);
+static_assert([] {
+    for (const char *line : kConfigDefaultsKansai) {
+        size_t len = 0;
+        while (line[len]) ++len;
+        if (len >= NK_VOICE_TEXT_MAX_LEN) return false;
+    }
+    return true;
+}());
 
 static size_t random_message_index(size_t count)
 {
@@ -333,11 +260,11 @@ nk_action_voice_config_t s_configs[] = {
 constexpr size_t kConfigCount = sizeof(s_configs) / sizeof(s_configs[0]);
 static_assert(sizeof(kConfigDefaultsJa) / sizeof(kConfigDefaultsJa[0]) == kConfigCount, "既定の文は s_configs と同じ数");
 
-static bool set_self_introduction(void)
+static bool set_self_introduction(const LangTexts &t = texts())
 {
     char greeting[NK_VOICE_TEXT_MAX_LEN] = {0};
     const int written = std::snprintf(greeting, sizeof(greeting),
-                                      texts().greetings[0], s_name);
+                                      t.greetings[0], s_name);
     if (written < 0 || static_cast<size_t>(written) >= sizeof(greeting)) {
         return false;
     }
@@ -350,7 +277,10 @@ static bool build_greeting(const char *name, char *buffer, size_t size)
 {
     if (!name || !buffer || size == 0) return false;
     const size_t index = random_message_index(kGreetingCount);
-    const int written = std::snprintf(buffer, size, texts().greetings[index], name);
+    // [0] also defines the tap1 default in the motion settings.
+    int written = index == 0 ? -1
+        : nk_reply::render(s_reply_set.load(), ReplyGroup::Greeting, index - 1, buffer, size, {name});
+    if (written < 0) written = std::snprintf(buffer, size, texts().greetings[index], name);
     return written > 0 && static_cast<size_t>(written) < size;
 }
 
@@ -368,16 +298,29 @@ static bool build_named_speech(const char *format, const char *name, char *buffe
     return false;
 }
 
+static bool build_named_reply(ReplyGroup group, const char *format, const char *name, char *buffer, size_t size)
+{
+    if (name && buffer && size) {
+        const int written = nk_reply::render(s_reply_set.load(), group, 0, buffer, size, {name});
+        if (written >= 0) {
+            if (written > 0 && static_cast<size_t>(written) < size) return true;
+            buffer[0] = '\0';
+            return false;
+        }
+    }
+    return build_named_speech(format, name, buffer, size);
+}
+
 // DLS-230: 起動の発話「わたしは、<名前>です。どうぞよろしくね！」
 static bool build_boot_speech(const char *name, char *buffer, size_t size)
 {
-    return build_named_speech(texts().boot, name, buffer, size);
+    return build_named_reply(ReplyGroup::Boot, texts().boot, name, buffer, size);
 }
 
 // DLS-238: 画面ボタンの試験の発話「こんにちは、<名前>だよ」
 static bool build_button_speech(const char *name, char *buffer, size_t size)
 {
-    return build_named_speech(texts().button, name, buffer, size);
+    return build_named_reply(ReplyGroup::Button, texts().button, name, buffer, size);
 }
 
 } // namespace
@@ -424,27 +367,37 @@ const char *nk_voice_config_get_text(nk_motion_event_t event) {
             if (event == NK_MOTION_NOD
                 && (std::strcmp(configured, "うなずき") == 0
                     || std::strcmp(configured, texts().nod[0]) == 0)) {
-                return texts().nod[nk_choose_message(10, previous[0], esp_random)];
+                const auto index = nk_choose_message(10, previous[0], esp_random);
+                const char *fallback = texts().nod[index];
+                return index == 0 ? fallback : nk_reply::line(s_reply_set.load(), ReplyGroup::Nod, index - 1, fallback);
             }
             if (event == NK_MOTION_TILT_LR
                 && (std::strcmp(configured, "かしげ") == 0
                     || std::strcmp(configured, texts().tilt[0]) == 0)) {
-                return texts().tilt[nk_choose_message(10, previous[1], esp_random)];
+                const auto index = nk_choose_message(10, previous[1], esp_random);
+                const char *fallback = texts().tilt[index];
+                return index == 0 ? fallback : nk_reply::line(s_reply_set.load(), ReplyGroup::Tilt, index - 1, fallback);
             }
             if (event == NK_MOTION_TURN_LR
                 && (std::strcmp(configured, "みまわし") == 0
                     || std::strcmp(configured, texts().turn[0]) == 0)) {
-                return texts().turn[nk_choose_message(10, previous[2], esp_random)];
+                const auto index = nk_choose_message(10, previous[2], esp_random);
+                const char *fallback = texts().turn[index];
+                return index == 0 ? fallback : nk_reply::line(s_reply_set.load(), ReplyGroup::Turn, index - 1, fallback);
             }
             if (event == NK_MOTION_ROCK
                 && (std::strcmp(configured, "ねかしつけ") == 0
                     || std::strcmp(configured, texts().sleep[0]) == 0)) {
-                return texts().sleep[random_message_index(kSleepMessageCount)];
+                const auto index = random_message_index(kSleepMessageCount);
+                const char *fallback = texts().sleep[index];
+                return index == 0 ? fallback : nk_reply::line(s_reply_set.load(), ReplyGroup::Sleep, index - 1, fallback);
             }
             if (event == NK_MOTION_WAKEUP
                 && (std::strcmp(configured, "おきたよ") == 0
                     || std::strcmp(configured, texts().wake[0]) == 0)) {
-                return texts().wake[random_message_index(kWakeMessageCount)];
+                const auto index = random_message_index(kWakeMessageCount);
+                const char *fallback = texts().wake[index];
+                return index == 0 ? fallback : nk_reply::line(s_reply_set.load(), ReplyGroup::Wake, index - 1, fallback);
             }
             if (event == NK_MOTION_TAP2
                 && (std::strcmp(s_configs[i].text, "トリビア") == 0
@@ -452,7 +405,7 @@ const char *nk_voice_config_get_text(nk_motion_event_t event) {
                 size_t index;
                 while (!nk_trivia_index(esp_random(), &index)) {}
                 // DLS-313: 英語の声の端末は英語の表（同じ番号は同じ事実）
-                const char *const trivia = (s_lang_en.load() ? kTriviaTextsEn : kTriviaTexts)[index];
+                const char *const trivia = (nk_tts_lang_en() ? kTriviaTextsEn : kTriviaTexts)[index];
                 ESP_LOGI(kTag, "[TRIVIA] id=%u text='%s'", (unsigned)(index + 1), trivia);
                 return trivia;
             }
@@ -492,7 +445,8 @@ const char *nk_voice_config_get_text(nk_motion_event_t event) {
 }
 
 const char *nk_voice_config_get_sleep_talk(void) {
-    return texts().sleep_talk[random_message_index(kSleepTalkMessageCount)];
+    const auto index = random_message_index(kSleepTalkMessageCount);
+    return nk_reply::line(s_reply_set.load(), ReplyGroup::SleepTalk, index, texts().sleep_talk[index]);
 }
 
 esp_err_t nk_voice_config_set_text(nk_motion_event_t event, const char *text) {
@@ -519,7 +473,7 @@ esp_err_t nk_voice_config_set_text_by_key(const char *key, const char *text) {
     return ESP_ERR_NOT_FOUND;
 }
 
-// DLS-310: 書き換えられる文と名前を、今の言語の既定に戻す（reset_defaults と、言語が前回と違う起動の nk_voice_config_sync_lang）
+// 書き換えられる文と名前を、今のセットの既定に戻す。
 static void reset_texts_and_name(void) {
     const LangTexts &t = texts();
     for (size_t i = 0; i < kConfigCount; ++i) {
@@ -530,12 +484,18 @@ static void reset_texts_and_name(void) {
     s_name[sizeof(s_name) - 1] = '\0';
 }
 
-void nk_voice_config_reset_defaults(void) {
+static void reset_config_defaults(void) {
     reset_texts_and_name();
     s_swap_nod_tilt = true;
     s_listen_mode.store(NK_LISTEN_MODE_PLUSH);
     s_dsp.store(kDspDefaultPacked);
     s_rate_x100.store(NK_VOICE_RATE_DEFAULT_X100);
+}
+
+void nk_voice_config_reset_defaults(void) {
+    reset_config_defaults();
+    const ReplySettingLock lock;
+    s_reply_setting.store(0);
 }
 
 esp_err_t nk_voice_config_save(void) {
@@ -631,8 +591,11 @@ esp_err_t nk_voice_config_save(void) {
         if (first_error == ESP_OK) first_error = err;
         ESP_LOGW(kTag, "nvs_set_u8 failed for %s: %s", kNvsKeyIrPin, esp_err_to_name(err));
     }
-    if (first_error == ESP_OK) {
-        first_error = nvs_commit(handle);
+    {
+        const ReplySettingLock lock;
+        if (first_error == ESP_OK)
+            first_error = nvs_set_u8(handle, kNvsKeyReplies, s_reply_setting.load());
+        if (first_error == ESP_OK) first_error = nvs_commit(handle);
     }
     nvs_close(handle);
     ESP_LOGI(kTag, "voice config saved to NVS (status=%s)", esp_err_to_name(first_error));
@@ -658,11 +621,32 @@ esp_err_t nk_voice_config_save_volume(void) {
     return err;
 }
 
-esp_err_t nk_voice_config_load(void) {
-    nk_voice_config_reset_defaults();
+static void load_talk_tone(nvs_handle_t handle) {
+    int8_t db = 0;
+    if (nvs_get_i8(handle, kNvsKeyTalkTone, &db) != ESP_OK
+        || db < nk_voice_config_talk_tone_min() || db > nk_voice_config_talk_tone_max()) db = 0;
+    s_talk_tone.store(db);
+}
 
-    nvs_handle_t handle;
+static void reset_talk_tone_on_load() {
+    s_talk_tone.store(0);
+    nk_ble_notify_talk_tone();
+}
+
+static void load_reply_setting(nvs_handle_t handle, bool available)
+{
+    const ReplySettingLock lock;
+    uint8_t setting = 0;
+    if (!available || nvs_get_u8(handle, kNvsKeyReplies, &setting) != ESP_OK || setting > 2) setting = 0;
+    s_reply_setting.store(setting);
+}
+
+static esp_err_t load_config(bool boot) {
+    reset_config_defaults();
+
+    nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
+    load_reply_setting(handle, err == ESP_OK);
     if (err != ESP_OK) {
         ESP_LOGI(kTag, "nvs_open read returned %s; using defaults", esp_err_to_name(err));
         // A first boot has no namespace yet. Defaults are a valid loaded state
@@ -674,9 +658,13 @@ esp_err_t nk_voice_config_load(void) {
         nk_ble_notify_subtitle();      // DLS-095 / DLS-284: 0xA1 の次
         nk_ble_notify_mic_gain();      // DLS-331: 0xA4 の次
 #endif
+        reset_talk_tone_on_load();
         return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
     }
 
+    uint8_t loaded_set = 0;
+    if (nvs_get_u8(handle, kNvsKeyLang, &loaded_set) != ESP_OK || loaded_set > 2) loaded_set = 0;
+    const LangTexts &loaded_texts = boot ? texts(static_cast<ReplySet>(loaded_set)) : texts();
     bool tap1_present = false;
     for (size_t i = 0; i < kConfigCount; ++i) {
         char buf[NK_VOICE_TEXT_MAX_LEN] = {0};
@@ -686,9 +674,12 @@ esp_err_t nk_voice_config_load(void) {
             if (i == 0) tap1_present = true;
             std::strncpy(s_configs[i].text, buf, sizeof(s_configs[i].text) - 1);
             s_configs[i].text[sizeof(s_configs[i].text) - 1] = '\0';
+        } else {
+            std::strcpy(s_configs[i].text, loaded_texts.config[i]);
         }
     }
 
+    std::strcpy(s_name, loaded_texts.name);
     bool name_present = false;
     char name_buf[NK_VOICE_NAME_MAX_LEN] = {0};
     size_t name_size = sizeof(name_buf);
@@ -753,6 +744,7 @@ esp_err_t nk_voice_config_load(void) {
         s_mic_gain.store(level);
     }
 #endif
+    load_talk_tone(handle);
     // DLS-223: キーが無い（古い NVS）・範囲外・刻み外の値は 100（1.0 倍 = 今までと同じ音）に戻す
     {
         uint8_t rate = NK_VOICE_RATE_DEFAULT_X100;
@@ -780,26 +772,21 @@ esp_err_t nk_voice_config_load(void) {
     if (std::strcmp(s_configs[1].text, "タップに") == 0) {
         std::strcpy(s_configs[1].text, "トリビア");
     }
-    for (auto &config : s_configs) {
-        if (config.event == NK_MOTION_TAP3 && std::strcmp(config.text, "タップさん") == 0) std::strcpy(config.text, "３秒じっとしてね");
-        if (config.event == NK_MOTION_NOD && std::strcmp(config.text, "うなずき") == 0) std::strcpy(config.text, "ウンウン、私もそう思うよ。");
-        if (config.event == NK_MOTION_TILT_LR && std::strcmp(config.text, "かしげ") == 0) std::strcpy(config.text, "あれれ、なにかあったかな？");
-        if (config.event == NK_MOTION_TURN_LR && std::strcmp(config.text, "みまわし") == 0) std::strcpy(config.text, "大変だったね。大丈夫だよ。");
-        if (config.event == NK_MOTION_CALIB_COMPLETE && std::strcmp(config.text, "せいこう") == 0) std::strcpy(config.text, "リセットしたよ");
-        if (config.event == NK_MOTION_CALIB_FAILED && std::strcmp(config.text, "しっぱい") == 0) std::strcpy(config.text, "うまくできなかったよ。もう一度ためしてね");
-        if (config.event == NK_MOTION_ROCK && std::strcmp(config.text, "ねかしつけ") == 0) {
-            std::strcpy(config.text, kSleepMessages[0]);
-        } else if (config.event == NK_MOTION_WAKEUP && std::strcmp(config.text, "おきたよ") == 0) {
-            std::strcpy(config.text, kWakeMessages[0]);
-        }
+    constexpr const char *legacy[] = {
+        nullptr, nullptr, "タップさん", "うなずき", "ねかしつけ", nullptr, "かしげ", "みまわし",
+        nullptr, "せいこう", "しっぱい", "おきたよ",
+    };
+    for (size_t i = 0; i < sizeof(legacy) / sizeof(legacy[0]); ++i) {
+        if (legacy[i] && std::strcmp(s_configs[i].text, legacy[i]) == 0)
+            std::strcpy(s_configs[i].text, loaded_texts.config[i]);
     }
 
     // Firmware before the name setting stored tap1's initial action label.
     // Migrate only that exact legacy value; a different text is an explicit
     // customisation and must remain untouched. The migration is in RAM and is
     // persisted by the next normal SAVE or NAME_SAVE operation.
-    if (!name_present && (!tap1_present || std::strcmp(s_configs[0].text, kLegacyDefaultTap1) == 0)) {
-        if (!set_self_introduction()) {
+    if (!tap1_present || (!name_present && std::strcmp(s_configs[0].text, kLegacyDefaultTap1) == 0)) {
+        if (!set_self_introduction(loaded_texts)) {
             ESP_LOGE(kTag, "failed to build default self introduction");
         }
     }
@@ -815,25 +802,75 @@ esp_err_t nk_voice_config_load(void) {
     nk_ble_notify_subtitle();      // DLS-095 / DLS-284: 0xA1 の次
     nk_ble_notify_mic_gain();      // DLS-331: 0xA4 の次
 #endif
+    nk_ble_notify_talk_tone();
     ESP_LOGI(kTag, "voice config loaded from NVS");
     return ESP_OK;
 }
 
-// DLS-310: 声の言語を決め、前回の起動と違えば書き換えられる文と名前をその言語の既定に戻して保存する（DLS-301 の 1-B。音量などの設定は残す）。
-// 言語のキーは、文の保存が済んでから書く（保存に失敗したら次の起動でやり直す）。
-void nk_voice_config_sync_lang(bool en) {
-    s_lang_en.store(en);
-    const uint8_t now = en ? 1 : 0;
+ReplySet nk_voice_config_reply_set(void) { return s_reply_set.load(); }
+
+bool nk_voice_config_replies_ready(void) { return s_reply_ready.load(); }
+
+uint8_t nk_voice_config_get_reply_setting(void) { return s_reply_setting.load(); }
+
+uint8_t nk_voice_config_get_next_reply_set(uint8_t setting) {
+    return static_cast<uint8_t>(select_reply_set(nk_voice_config_reply_set() == ReplySet::English,
+        static_cast<ReplySetting>(setting), s_dictionary_kansai.load()));
+}
+
+esp_err_t nk_voice_config_save_reply_setting(uint8_t setting) {
+    if (setting > 2) return ESP_ERR_INVALID_ARG;
+    const ReplySettingLock lock;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(handle, kNvsKeyReplies, setting);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+        if (err != ESP_OK) {
+            // Keep the previous choice if a commit failed after nvs_set_u8.
+            if (nvs_set_u8(handle, kNvsKeyReplies, s_reply_setting.load()) == ESP_OK) nvs_commit(handle);
+        }
+    }
+    nvs_close(handle);
+    if (err == ESP_OK) s_reply_setting.store(setting);
+    return err;
+}
+
+// Write the set marker only after the texts, so a partially saved migration can be replayed.
+void nk_voice_config_sync_replies(bool en, bool dictionary_kansai) {
+    s_dictionary_kansai.store(dictionary_kansai);
+    const auto setting = static_cast<ReplySetting>(s_reply_setting.load());
+    const ReplySet set = select_reply_set(en, setting, dictionary_kansai);
+    s_reply_set.store(set);
+    s_reply_ready.store(true);
+    ESP_LOGI(kTag, "[REPLIES] %s（%s）", reply_text(set, "標準語", "英語", "関西弁"),
+             en ? "英語の声" : setting != ReplySetting::Auto ? "設定で固定"
+                : dictionary_kansai ? "自動: 辞書の方言 kansai" : "自動: 有効な kansai 指定なし");
+    const uint8_t now = static_cast<uint8_t>(set);
     uint8_t before = 0;
     nvs_handle_t handle;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) == ESP_OK) {
-        if (nvs_get_u8(handle, kNvsKeyLang, &before) != ESP_OK || before > 1) before = 0;
+        if (nvs_get_u8(handle, kNvsKeyLang, &before) != ESP_OK || before > 2) before = 0;
         nvs_close(handle);
     }
     if (before == now) return;
-    ESP_LOGI(kTag, "[LANG] 声の言語が前回と違う（%s → %s）。書き換えられる文と名前をこの言語の既定に戻す",
-             before ? "en" : "ja", now ? "en" : "ja");
-    reset_texts_and_name();
+    const auto previous = static_cast<ReplySet>(before);
+    if (previous == ReplySet::English || set == ReplySet::English) {
+        reset_texts_and_name();
+    } else {
+        const LangTexts &old = texts(previous);
+        const LangTexts &next = texts(set);
+        char intro[NK_VOICE_TEXT_MAX_LEN];
+        if (build_named_speech(old.greetings[0], s_name, intro, sizeof(intro))
+            && std::strcmp(s_configs[0].text, intro) == 0) {
+            set_self_introduction();
+        }
+        for (size_t i = 1; i < kConfigCount; ++i) {
+            if (std::strcmp(s_configs[i].text, old.config[i]) == 0)
+                std::strcpy(s_configs[i].text, next.config[i]);
+        }
+    }
     esp_err_t err = nk_voice_config_save();
     if (err == ESP_OK) {
         err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
@@ -846,9 +883,11 @@ void nk_voice_config_sync_lang(bool en) {
     if (err != ESP_OK) ESP_LOGW(kTag, "[LANG] 言語の既定を保存できなかった（次の起動でやり直す）: %s", esp_err_to_name(err));
 }
 
+esp_err_t nk_voice_config_load(void) { return load_config(false); }
+
 esp_err_t nk_voice_config_init(void) {
     // 起動時にロードを試行。NVS に無ければデフォルト値を維持
-    nk_voice_config_load();
+    load_config(true);
     return ESP_OK;
 }
 
@@ -1136,4 +1175,32 @@ void nk_voice_config_set_display_style(uint8_t style) {
         nvs_close(h);
     }
     if (err != ESP_OK) ESP_LOGW(kTag, "disp_style write failed: %s", esp_err_to_name(err));
+}
+
+int8_t nk_voice_config_get_talk_tone(void) { return s_talk_tone.load(); }
+
+int nk_voice_config_talk_tone_min(void) {
+#if CONFIG_NK_BOARD_STACKCHAN
+    return nk::talk::tone_min_db(true);
+#else
+    return nk::talk::tone_min_db(false);
+#endif
+}
+
+int nk_voice_config_talk_tone_max(void) { return nk::talk::kToneMaxDb; }
+
+bool nk_voice_config_change_talk_tone(int db) {
+    if (db < nk_voice_config_talk_tone_min() || db > nk_voice_config_talk_tone_max()) return false;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_i8(handle, kNvsKeyTalkTone, db);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    // 保存に成功してから、次の台詞に使う値を公開する。
+    if (err == ESP_OK) s_talk_tone.store(db);
+    else ESP_LOGW(kTag, "番号の音量を保存できませんでした: %s", esp_err_to_name(err));
+    nk_ble_notify_talk_tone();
+    return err == ESP_OK;
 }

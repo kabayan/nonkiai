@@ -1,4 +1,5 @@
 #pragma once
+#include "reply_lines_kansai.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -113,6 +114,9 @@ inline constexpr const char *kQuizQuestionsEn[] = {
 static_assert(sizeof(kQuizQuestionsEn) == sizeof(kQuizQuestions));
 inline constexpr char kQuizIntroEn[] = "Let's see how well we get along. Tap once for yes, and twice for no.";
 inline constexpr char kQuizRetryEn[] = "I didn't get that. Please answer again.";
+inline constexpr char kQuizGoodbye[] = "また遊んでね";
+inline constexpr char kQuizResultFormat[] = "相性は%uパーセント。%s";
+inline constexpr char kQuizResultFormatEn[] = "We're %u%% compatible. %s";
 inline constexpr char kQuizGoodbyeEn[] = "Let's play again.";
 
 // Uniform rejection sampling, excluding only the previous item in this category.
@@ -126,3 +130,9 @@ inline size_t nk_choose_message(size_t count, int &previous, uint32_t (*random)(
     previous = static_cast<int>(index);
     return index;
 }
+
+static_assert(sizeof(kNodMessagesKansai) == sizeof(kNodMessages));
+static_assert(sizeof(kTiltMessagesKansai) == sizeof(kTiltMessages));
+static_assert(sizeof(kTurnMessagesKansai) == sizeof(kTurnMessages));
+static_assert(sizeof(kCompatibilityCommentsKansai) == sizeof(kCompatibilityComments));
+static_assert(sizeof(kQuizQuestionsKansai) == sizeof(kQuizQuestions));

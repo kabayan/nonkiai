@@ -114,9 +114,16 @@ enum {
     // 長さ違い・範囲外は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN で拒否して何も変えない。AtomS3R・EchoS3R の既定のビルドは受けない（拒否する。0xA7 も出さないので、画面は欄を出さない）。
     NK_CTRL_MIC_GAIN         = 0x36,
     // DLS-336: 物語（intent 20）の返事を、聞き取らずに試しに話す。[0x37][index:u8 0..kListenStoryCount-1], exactly 2B。
-    // 本体の声の言語（nk_tts_lang_en）で listen_messages.h の index 番目の物語を、「おはなし」と同じ流れ（前置き → 間 → 題名 → 本文。DLS-338）で話す。
+    // 起動で決まった返事のセットで listen_messages.h の index 番目の物語を、「おはなし」と同じ流れ（前置き → 間 → 題名 → 本文。DLS-338）で話す。
     // 長さ違い・範囲外は BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN、モデルの書き込み中・発話中・聞き取り中などで受け付けないときは BLE_ATT_ERR_UNLIKELY で拒否する。聞き取りの「直前の話」は変えない。全機種で受ける。
     NK_CTRL_STORY_SAY        = 0x37,
+    NK_CTRL_TALK_TONE        = 0x38, // DLS-349: [0x38][db:i8]
+    NK_CTRL_REPLIES          = 0x39, // [0x39][設定:u8 0=自動, 1=標準語, 2=関西弁], exactly 2B
+    NK_CTRL_REPLY_READ       = 0x3A, // [op][group][index]
+    NK_CTRL_REPLY_WRITE      = 0x3B, // [op][group][index][u8 bytes][u8 offset][UTF-8 chunk]. bytes=0 resets the line.
+    NK_CTRL_REPLY_RESET      = 0x3C, // [op]. Reset all edits in the active set.
+    NK_CTRL_STORY_BODY_READ  = 0x3D, // [op][group][index]
+    NK_CTRL_STORY_BODY_WRITE = 0x3E, // [op][group][index][u16 LE bytes][u16 LE offset][UTF-8 chunk]. bytes=0 resets the line.
 };
 
 // STATUS characteristic (notify) のオペコード
@@ -202,6 +209,13 @@ enum {
     // DLS-331: 聞き取りのマイクの感度の今の段。[0xA7][level:u8 0..6], 2B。送るのは StackChan のビルドだけ: 変更後（保存に失敗したときは元の値）と STATUS 購読開始時、
     // CFG_LOAD / NAME_LOAD の後（字幕の 0xA4 の次）に通知する。
     NK_STATUS_MIC_GAIN       = 0xA7,
+    NK_STATUS_TALK_TONE      = 0xA8, // DLS-349: [0xA8][db:i8][min:i8][max:i8]
+    NK_STATUS_REPLIES        = 0xA9, // [0xA9][設定][今のセット][次の起動のセット]。セットは 0=標準語, 1=英語, 2=関西弁
+    NK_STATUS_REPLY_LINE     = 0xAA, // [op][group][index][flags][u8 bytes][u8 offset][UTF-8 chunk]. flags: edited=1, next boot=2.
+    // Reasons: 0 OK, 1 address, 2 sequence, 3 invalid text, 4 too long, 5 full,
+    // 6 storage, 7 restart required, 8 busy.
+    NK_STATUS_REPLY_RESULT   = 0xAB, // [op][CTRL op][group][index][reason]. 0=OK. READ or STORY_BODY_READ / FF / FF / 0 announces support.
+    NK_STATUS_STORY_BODY_LINE = 0xAC, // [op][group][index][flags][u16 LE bytes][u16 LE offset][UTF-8 chunk].
 };
 
 // DLS-315: STATUS [0xA6] の lang。言語を足すときは末尾に足し、既存の番号は変えない。

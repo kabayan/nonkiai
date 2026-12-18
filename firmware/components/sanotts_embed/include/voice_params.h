@@ -8,7 +8,7 @@
 //   16 model_sha256[32]    （この記録が属するモデルの SHA-256。起動時にモデルを読み直して照合する）
 //   48 k f64   56 center_hz f64   64 lo_hz f64   72 hi_hz f64   80 tau_ms f64
 //   88 vnoise f32          92 crc32 u32（0..91 の CRC-32/IEEE）
-// セクタの並び: 0..95 NKVP（上）/ 96..135 NKVN（任意。表示名）/ 136..159 NKVS（任意。歌い方の値。DLS-291）/ 残りは 0xFF。NKVN と NKVS はどちらかだけでも置ける。
+// セクタの並び: 0..95 NKVP（上）/ 96..135 NKVN（任意。表示名）/ 136..159 NKVS（任意。歌い方の値。DLS-291）/ 160..175 NKVF（任意。F0 sd）/ 残りは 0xFF。任意の区画は独立。
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -178,6 +178,49 @@ static inline bool nk_vs_decode(const uint8_t in[NK_VS_RECORD_BYTES], nk_sing_va
     if (!nk_vs_valid(&t)) return false;
     *v = t;
     return true;
+}
+
+// NKVF（16 B、LE）: magic / 版 u8 / 予約 3 B / sd f32 / CRC-32/IEEE（0..11）。
+#define NK_VF_OFFSET 160u
+#define NK_VF_RECORD_BYTES 16u
+#define NK_VF_VERSION 1u
+enum { NK_VF_NONE = 0, NK_VF_RECORD = 1, NK_VF_TABLE = 2 };
+
+static inline bool nk_vf_valid(float sd) {
+    return sd > 0.0f && sd <= 2.0f;
+}
+
+static inline bool nk_vf_encode(uint8_t out[NK_VF_RECORD_BYTES], float sd) {
+    if (!nk_vf_valid(sd)) return false;
+    uint8_t r[NK_VF_RECORD_BYTES] = {0};
+    memcpy(r, "NKVF", 4);
+    r[4] = NK_VF_VERSION;
+    nk_vs_putf(r + 8, sd);
+    nk_vp_put32(r + 12, nk_vp_crc32(r, 12));
+    memcpy(out, r, sizeof r);
+    return true;
+}
+
+static inline bool nk_vf_decode(const uint8_t in[NK_VF_RECORD_BYTES], float *sd) {
+    if (memcmp(in, "NKVF", 4) != 0 || in[4] != NK_VF_VERSION || in[5] != 0 || in[6] != 0 || in[7] != 0 ||
+        nk_vp_get32(in + 12) != nk_vp_crc32(in, 12)) return false;
+    const float value = nk_vs_getf(in + 8);
+    if (!nk_vf_valid(value)) return false;
+    *sd = value;
+    return true;
+}
+
+static inline float nk_vf_select(bool mora_ok, float record, float table, int *source) {
+    if (mora_ok && nk_vf_valid(record)) {
+        *source = NK_VF_RECORD;
+        return record;
+    }
+    if (mora_ok && nk_vf_valid(table)) {
+        *source = NK_VF_TABLE;
+        return table;
+    }
+    *source = NK_VF_NONE;
+    return 0.0f;
 }
 
 #ifdef __cplusplus

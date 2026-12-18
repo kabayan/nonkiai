@@ -61,7 +61,7 @@ int nonki_mora_f0_quant(const nonki_weights *w);
  * 失敗: NONKI_ERR_RANGE（語彙外の id）/ NONKI_ERR_SHAPE（cap 不足）/ NONKI_ERR_ARENA / NONKI_ERR_MISSING。 */
 nonki_status nonki_mora_f0_prepare(const nonki_weights *w, nonki_arena *a, const int32_t *ids, int n,
                                  nonki_mora *mo, nonki_mora_f0 *mf, int cap, int *n_mora);
-/* prepare と同じで、予測した値のうち先頭の min(モーラ数, ovr_n) 個を ovr[] で置き換える（歌の入口。DLS-542）。
+/* prepare と同じで、予測した値のうち先頭の min(モーラ数, ovr_n) 個を ovr[] で置き換える（歌の入口。DLS-580）。
  * 置き換えは予測の直後で、集計（nonki_mora_f0_last_stat）と声の高さのずらしより前。ovr == NULL（または ovr_n <= 0）なら prepare そのもの。
  * `nonki_mora_f0_prepare` はこれを ovr = NULL で呼ぶ薄いラッパ。 */
 nonki_status nonki_mora_f0_prepare_ovr(const nonki_weights *w, nonki_arena *a, const int32_t *ids, int n,
@@ -100,6 +100,17 @@ int nonki_mora_f0_gru(const nonki_weights *w);
  * prepare が使ったら外れる（発話をまたいで残らない）。渡さなければ全部 0（情報なし）で走る。n_ids が prepare の ids の数と
  * 違えば prepare が NONKI_ERR_SHAPE で止まる。採る形でない blob では使われない。pf は prepare が終わるまで生かしておくこと。 */
 void nonki_mora_f0_set_feats(const uint8_t *pf, int n_ids);
+/* DLS-642（want:28）: 次の prepare の 1 回だけが使う、記号ごとの拍の高低の符号 code[n_ids]（ユーザー辞書の行の 5 列目を
+ * 端末の入口が広げたもの）。拍の値は b（母音・撥音・促音）の位置の符号で決める:
+ *   0 予測のまま / 1 L = (L, L, L) / 2 H = (H, H, H) / 3 下がり = (H, (H+L)/2, L)。それ以外の値は 0 と同じ。
+ *   H / L は、その文で予測した拍の 3 点の平均の 85 / 15 百分位（np.percentile の linear と同じ式。double で求めて float にする）。
+ *   無声の印は予測のまま。置き換えは予測の直後で、歌の入口（ovr）・集計・声の高さのずらしより前。
+ * 1〜3 の拍が 1 つも無ければ何もしない（= 渡さないときと bit 一致）。prepare が使ったら外れる。n_ids が prepare の ids の数と
+ * 違えば prepare が NONKI_ERR_SHAPE で止まる。作業領域は取らない（arena の見積もりは変わらない）。 */
+enum { NONKI_PITCH_KEEP = 0, NONKI_PITCH_L = 1, NONKI_PITCH_H = 2, NONKI_PITCH_FALL = 3 };
+void nonki_mora_f0_set_pitch(const uint8_t *code, int n_ids);
+/* 上の当て方そのもの（prepare が呼ぶ。試験から直接呼べるよう公開） */
+void nonki_mora_pitch_apply(nonki_mora_f0 *mf, const nonki_mora *mo, int M, const uint8_t *code, int n_ids);
 /* 直前の prepare が出した値の集計（突き合わせ用。声の高さのずらしを足す前）: モーラの数・無声の数・3 点の値の和・絶対値の和。 */
 typedef struct { int n_mora, n_unv; double sum, sum_abs; } nonki_mora_f0_stat;
 const nonki_mora_f0_stat *nonki_mora_f0_last_stat(void);

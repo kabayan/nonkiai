@@ -60,6 +60,8 @@ void nk_ble_notify_voice_volume(uint8_t volume);
 void nk_ble_notify_voice_dsp(void);
 // DLS-223: 声の話す速さの今の値（nk_voice_config_get_rate_x100。70〜150）を STATUS で notify
 void nk_ble_notify_voice_rate(void);
+void nk_ble_notify_replies(void);
+void nk_ble_notify_reply_editor(void);
 void nk_ble_notify_ir_result(uint8_t direction, uint32_t request, int32_t err, uint32_t generation);
 
 // 専用設定画面の名前通知。名前本体は ATT payload に収まるよう分割する。
@@ -77,3 +79,5 @@ void nk_ble_notify_song_list(void);
 #ifdef __cplusplus
 }
 #endif
+
+void nk_ble_notify_talk_tone(void);

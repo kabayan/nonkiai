@@ -18,3 +18,13 @@ firmware/components/nonkikws/LICENSE
 firmware/components/nonkikws/NOTICE
 firmware/components/nonkikws_wakehubert/LICENSE
 firmware/components/nonkikws_wakehubert/NOTICE
+firmware/components/nonkikws/nonkikws_quiet.c
+firmware/components/nonkikws/nonkikws_quiet.h
+firmware/components/dtmf_link/CMakeLists.txt
+firmware/components/dtmf_link/dtmf_link.cpp
+firmware/components/dtmf_link/include/dtmf_link.h
+firmware/components/nonkikws_talk/CMakeLists.txt
+firmware/components/nonkikws_talk/nonkikws_talk.c
+firmware/components/nonkikws_talk/talk_core.c
+firmware/components/nonkikws_talk/include/nonkikws_talk.h
+firmware/components/nonkikws_talk/include/talk_core.h

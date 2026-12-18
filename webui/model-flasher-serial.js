@@ -8,8 +8,8 @@
   const SECTOR = 4096;
   const TABLE_ADDRESS = 0x8000, TABLE_BYTES = 0xc00;
   const fmt = n => Number(n).toLocaleString('ja-JP');
-  const KINDS = ['app', 'model', 'dict', 'userdict', 'wake', 'table'];    // 書く順（区画表は必ず最後）
-  const LABELS = {app:'アプリ', model:'モデル', dict:'辞書', userdict:'ユーザー辞書', wake:'起動語（stt32w）', table:'区画表'};
+  const KINDS = ['app', 'model', 'dict', 'userdict', 'wake', 'talk', 'table'];    // 書く順（区画表は必ず最後）
+  const LABELS = {app:'アプリ', model:'モデル', dict:'辞書', userdict:'ユーザー辞書', wake:'起動語（stt32w）', talk:'台本', table:'区画表'};
   const PARTITION = {app:'factory', wake:'stt32w'};                        // 書く対象 → 区画の名前（書かれていないものは対象と同じ名前）
   // 区画表の世代（firmware/partitions.csv の冒頭に同じ説明がある）。名前の表示と案内にだけ使い、書き込みの安全は実際の表の行で決める。
   //   legacy  旧い世代（v2-excite まで）: model 枠に v5 の重み（1,576,544 B）が入らない。dict 以降は v5 と同じ位置（0x340000 から）
@@ -20,10 +20,11 @@
   //           すべて動く。LittleFS は無いまま。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に 1,600 B 入らない
   //   dls268  DLS-268 の世代: DLS-247 の世代から factory を 0x1000 縮めて stt32w に回した。factory 0x177000・model 0x187000（0x19A000）・dict 0x321000・
   //           stt32w（0x601000、0x194000 = 1,654,784 B。WKH3 の重み 1,652,288 B が 2,496 B の余りで入る）。userdict（0x795000、0x6B000）は動かない
-  //   current 今の世代（DLS-312）: DLS-268 の世代から model を縮めて factory に回した。factory 0x1C7000・model 0x1D7000（0x14A000。幅 256 の重みだけが入り、幅 512 は入らない）。
-  //           model の終わり 0x321000 と dict・stt32w・userdict は動かない
+  //   dls312  DLS-312 の世代: DLS-268 の世代から model を縮めて factory に回した。factory 0x1C7000・model 0x1D7000（0x14A000。幅 256 の重みだけが入り、幅 512 は入らない）。
+  //           model の終わり 0x321000 と dict・stt32w・userdict は動かない。
+  //   current DLS-351 の世代: 両機種に talk を追加し、userdict を 512 KiB へ移す。
   // legacy と v5 は factory と model の位置と大きさだけで見分ける（dict 以降は 2 世代で同じ）。dls234・dls247・dls268・current は dict と userdict も照らす
-  // （dict 以降が前の 2 世代と違うので、model 枠だけで決めると、dict の位置が違う表をこの世代と取り違える）。stt32w は、dict と userdict の間の隙間で決まるので、照らさない。
+  // DLS-351 は talk と stt32w の位置・大きさも照らす。
   const LAYOUT = {
     legacy:{factory:{address:0x10000, size:0x1c0000}, model:{address:0x1d0000, size:0x170000}},
     v5:{factory:{address:0x10000, size:0x1a0000}, model:{address:0x1b0000, size:0x190000}},
@@ -33,9 +34,94 @@
       dict:{address:0x322000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
     dls268:{factory:{address:0x10000, size:0x177000}, model:{address:0x187000, size:0x19a000},
       dict:{address:0x321000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
-    current:{factory:{address:0x10000, size:0x1c7000}, model:{address:0x1d7000, size:0x14a000},
+    dls312:{factory:{address:0x10000, size:0x1c7000}, model:{address:0x1d7000, size:0x14a000},
       dict:{address:0x321000, size:0x2e0000}, userdict:{address:0x795000, size:0x6b000}},
   };
+  LAYOUT.current = {
+    factory:{address:0x10000, size:0x196000}, talk:{address:0x1a6000, size:0x2c000},
+    model:{address:0x1d2000, size:0x13a000}, dict:{address:0x30c000, size:0x2e0000},
+    stt32w:{address:0x5ec000, size:0x194000}, userdict:{address:0x780000, size:0x80000}
+  };
+  LAYOUT.currentStackChan = {...LAYOUT.dls312, stt32w:{address:0x601000, size:0x194000},
+    talk:{address:0x880000, size:0x200000}, userdict:{address:0xa80000, size:0x80000}};
+
+  // NKTP v1 の検査規則は tools/check_talk_pack.py と同じ。
+  function readTalkPack(data) {
+    const require = (ok, code) => { if (!ok) throw new Error(`台本の束が不正です（${code}）`); };
+    require(data && data.length >= 16, 'ERR_ARG');
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const u16 = at => view.getUint16(at, true);
+    require(view.getUint32(0, false) === 0x4e4b5450, 'ERR_MAGIC');  // NKTP
+    require(u16(4) === 1 && u16(14) === 0, 'ERR_FORMAT');
+    const nodes = u16(6), roots = u16(12), crc = view.getUint32(8, true);
+    require(roots >= 1 && roots <= nodes && nodes <= 10000, 'ERR_COUNT');
+    require(data.length === 16 + 168 * nodes, 'ERR_LENGTH');
+    require(core.crc32(data.subarray(16)) === crc, 'ERR_CRC');
+    const flow = new Uint8Array(4 + 69 * nodes);
+    flow.set(data.subarray(6, 8));
+    flow.set(data.subarray(12, 14), 2);
+    for (let i = 0; i < nodes; i++) {
+      const start = 16 + 168 * i, count = data[start+5];
+      require(u16(start) === i, 'ERR_ID');
+      require(data[start+167] === 0, 'ERR_TEXT');
+      require(count >= 1 && count <= 16 && data[start+2] <= 1 && data[start+3] <= 2 &&
+              data[start+4] <= 2 && data[start+70] !== 0, 'ERR_NODE');
+      for (let j = 0; j < 16; j++) {
+        const edge = start + 6 + 4 * j;
+        require(j < count
+          ? u16(edge) < nodes && data[edge+2] <= 1 && data[edge+3] >= 1 && data[edge+3] <= 100
+          : u16(edge) === 65535, 'ERR_EDGE');
+      }
+      const offset = 4 + 69 * i;
+      flow.set(data.subarray(start, start + 4), offset);
+      flow.set(data.subarray(start + 5, start + 70), offset + 4);
+    }
+    return {nodes, roots, digit:core.crc32(flow) % 10};
+  }
+  // NKTZ v1. Inflate one dialect at a time and bound output by the directory length.
+  async function readTalkBundle(data, capacity = 0x2c000) {
+    const require = (ok, code) => { if (!ok) throw Error(`台本の束が不正です（${code}）`); };
+    if (data.length > capacity) throw Error('台本の束が talk の領域に収まりません');
+    require(data.length >= 16, 'ERR_LENGTH');
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const u16 = at => view.getUint16(at, true), u32 = at => view.getUint32(at, true);
+    const count = u16(6);
+    let offset = 16 + 32 * count;
+    require(u32(0) === 0x5a544b4e && u16(4) === 1 && count && offset < data.length &&
+      u32(8) === data.length, 'ERR_FORMAT');
+    require(core.crc32(data.subarray(16, offset)) === u32(12), 'ERR_DIRECTORY_CRC');
+    const packs = new Map();
+    for (let at = 16; at < 16 + 32 * count; at += 32) {
+      const field = data.subarray(at, at + 20);
+      const id = String.fromCharCode(...field).replace(/\0+$/, '');
+      require(/^[a-z0-9]{1,20}$/.test(id) && !packs.has(id), 'ERR_DIALECT');
+      const compressed = u32(at + 20), raw = u32(at + 24);
+      require(compressed && compressed <= data.length - offset && raw >= 16 && raw <= 1680016, 'ERR_LENGTH');
+      const pack = new Uint8Array(raw);
+      let written = 0;
+      try {
+        const reader = new Blob([data.subarray(offset, offset + compressed)]).stream()
+          .pipeThrough(new DecompressionStream('deflate')).getReader();
+        for (;;) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          if (value.length > raw - written) {
+            await reader.cancel();
+            throw Error('ERR_LENGTH');
+          }
+          pack.set(value, written);
+          written += value.length;
+        }
+      } catch (error) {
+        throw Error(`台本の束を展開できません（${id}、${error.message}）`);
+      }
+      require(written === raw && core.crc32(pack) === u32(at + 28), 'ERR_PAYLOAD');
+      packs.set(id, readTalkPack(pack));
+      offset += compressed;
+    }
+    require(offset === data.length && packs.has('standard'), 'ERR_DIRECTORY');
+    return {...packs.get('standard'), dialects:[...packs.keys()]};
+  }
   const STT32W_CURRENT = 0x194000;      // 今の世代の stt32w の大きさ（1,654,784 B）。LAYOUT は stt32w を持たないので、起動語の重みが古い世代の stt32w に入らないときの案内に使う
   function bytes(input) {
     if (typeof input === 'string') return Uint8Array.from(input, c => c.charCodeAt(0));
@@ -73,7 +159,7 @@
     if (data.length !== 0xc00) throw new Error('パーティション表の大きさが不正です');
     const v = new DataView(data.buffer, data.byteOffset, data.length), all = [], found = {};
     let ended = false, checked = false;
-    const wanted = ['factory','model','dict','userdict'];
+    const wanted = ['factory','model','dict','userdict','talk'];
     for (let offset = 0; offset < data.length; offset += 32) {
       const row = data.subarray(offset, offset+32), magic = v.getUint16(offset,true);
       if (row.every(b => b === 255)) { ended = true; if (!data.subarray(offset).every(b => b === 255)) throw new Error('表の終端が不正です'); break; }
@@ -94,25 +180,30 @@
     if (!ended || ['factory','model','dict'].some(name => !found[name])) throw new Error('必要なパーティションまたは終端がありません');
     if (found.factory.type !== 0 || found.factory.subtype !== 0 || found.factory.address%0x10000 ||
         found.model.type !== 1 || found.model.subtype !== 0x40 || found.dict.type !== 1 || found.dict.subtype !== 0x41 ||
-        (found.userdict && (found.userdict.type !== 1 || found.userdict.subtype !== 0x42)) || Object.values(found).some(p => p.flags !== 0))
+        (found.userdict && (found.userdict.type !== 1 || found.userdict.subtype !== 0x42)) ||
+        (found.talk && (found.talk.type !== 1 || found.talk.subtype !== 0x45)) || Object.values(found).some(p => p.flags !== 0))
       throw new Error('書き込み先の種類または属性が不正です');
     return all;
   }
-  const pickPartitions = rows => Object.fromEntries(rows.filter(p => ['factory','model','dict','userdict','stt32w'].includes(p.name)).map(p => [p.name,p]));
+  const pickPartitions = rows => Object.fromEntries(rows.filter(p => ['factory','model','dict','userdict','stt32w','talk'].includes(p.name)).map(p => [p.name,p]));
   function parsePartitions(input) { return pickPartitions(parsePartitionRows(input)); }
-  // 'legacy'（旧い世代）/ 'v5'（前の世代）/ 'dls234'（DLS-234 の世代）/ 'dls247'（DLS-247 の世代）/ 'dls268'（DLS-268 の世代）/ 'current'（今の世代）/ 'other'（ほか）。LAYOUT の行がすべて合うもので決める。
+  // talk の有無も含めて表の世代を決める。DLS-351 の 2 機種の表はどちらも current。
   function layoutOf(partitions) {
     const same = (p, q) => Boolean(p) && p.address === q.address && p.size === q.size;
-    return Object.keys(LAYOUT).find(name => Object.keys(LAYOUT[name]).every(key => same(partitions?.[key], LAYOUT[name][key]))) || 'other';
+    const match = Object.keys(LAYOUT).find(name => {
+      const layout = LAYOUT[name];
+      return Boolean(partitions?.talk) === Boolean(layout.talk) &&
+        Object.keys(layout).every(key => same(partitions?.[key], layout[key]));
+    });
+    return match === 'currentStackChan' ? 'current' : match || 'other';
   }
-  // 今の世代ではない、見分けのつく表（旧い世代・前の世代・DLS-234 の世代・DLS-247 の世代・DLS-268 の世代）。新しい区画表へは「全体を書く」でだけ移れる（model・dict・音声認識の重みの位置が動く。
-  // DLS-247 の世代からは、アプリとモデルの位置と大きさが変わるだけに見えても、dict と stt32w も 0x1000 動くので、アプリとモデルだけを書く移行にはできない）。
-  // DLS-268 の世代からは factory と model の位置と大きさが変わる（DLS-312）ので、アプリだけ・モデルだけの書き込みでは移れない。
-  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234' || layout === 'dls247' || layout === 'dls268';
+  const isStaleLayout = layout => layout === 'legacy' || layout === 'v5' || layout === 'dls234' || layout === 'dls247' || layout === 'dls268' || layout === 'dls312';
   function layoutText(partitions) {
     const layout = layoutOf(partitions), capacity = partitions.model.size - SECTOR, fmt = n => n.toLocaleString('ja-JP');
-    return layout === 'current' ? `今の世代（factory 0x1C7000・model 0x1D7000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。幅 256 の声と v5-20261129d のユーザー辞書と WKH3 の起動語の重み（1,652,288 B）が入る。model 枠 ${fmt(capacity)} B）`
-      : layout === 'dls268' ? `DLS-268 の世代（factory 0x177000・model 0x187000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。アプリの区画が今の世代より 320 KB 小さい。model 枠 ${fmt(capacity)} B）。今の世代へは「区画表の移行」（区画表・アプリ・声を書く。辞書・起動語の重み・ユーザー辞書は残る）で移せます`
+    const hexSize = n => '0x' + n.toString(16).toUpperCase();
+    return layout === 'current' ? `今の世代（factory ${hexSize(partitions.factory.size)}・model ${hexSize(partitions.model.address)}・dict ${hexSize(partitions.dict.address)}・stt32w ${hexSize(partitions.stt32w.address)}・userdict ${hexSize(partitions.userdict.address)} / ${fmt(partitions.userdict.size)} B。幅 256 の声と 512 KiB のユーザー辞書に対応。model 枠 ${fmt(capacity)} B。talk ${hexSize(partitions.talk.address)} / ${hexSize(partitions.talk.size)}）`
+      : layout === 'dls312' ? `DLS-312 の世代（factory 0x1C7000・model 0x1D7000、model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
+      : layout === 'dls268' ? `DLS-268 の世代（factory 0x177000・model 0x187000・dict 0x321000・stt32w 0x601000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。model 枠 ${fmt(capacity)} B）。「区画表の移行」で DLS-312 の世代へ移せます（区画表・アプリ・声を書く）。今の世代へ直接移すには「全体を書く」を使います`
       : layout === 'dls247' ? `DLS-247 の世代（factory 0x178000・model 0x188000・dict 0x322000・stt32w 0x602000 / 0x193000・userdict 0x795000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入るが、WKH3 の起動語の重み（1,652,288 B）は stt32w に入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
       : layout === 'dls234' ? `DLS-234 の世代（factory 0x1C0000・model 0x1D0000・dict 0x360000・userdict 0x7E0000 / ${fmt(partitions.userdict.size)} B。pf の重みと v5-20261129d のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
         : layout === 'v5' ? `前の世代（factory 0x1A0000・model 0x1B0000。pf 前の v5 の重みは入る（pf の重みは入らない）。userdict は 64 KB で、v4 のユーザー辞書は入らない。model 枠 ${fmt(capacity)} B）。今の世代へは「全体を書く」で移します`
@@ -141,6 +232,15 @@
     if (!starts) return {marker:false, invalid:false, langs:['ja']};
     const list = matches.length === 1 ? matches[0][1].split(',') : [];
     return starts === 1 && list.length && list.every(l => /^[a-z]{2}$/.test(l)) ? {marker:true, invalid:false, langs:list} : {marker:true, invalid:true, langs:[]};
+  }
+  function readAppPitch(input) {
+    return new TextDecoder().decode(bytes(input).subarray(0, SECTOR)).includes('NKPITCH1\0');
+  }
+  const needsAppPitch = item => item && (item.pitch === true || core.userdictHasPitch(bytes(item.bytes)));
+  function userdictPitchProblem(item, app) {
+    if (needsAppPitch(item) && !readAppPitch(app))
+      return '高低付きのユーザー辞書を書けません。書いた後のアプリに NKPITCH1 の目印が必要です';
+    return null;
   }
   const LANG_NAMES = {ja:'日本語', en:'英語'};
   const langNames = langs => langs.map(l => LANG_NAMES[l] || l).join('・');
@@ -445,6 +545,7 @@
     }
     // 歌い方の値 NKVS（DLS-291）。NKVN の次（136〜159）。名前が無くても置く。無ければ 0xFF のまま（歌は女性の声 female2pf の値）。
     if (voice.sing !== undefined && voice.sing !== null) out.set(core.singRecord(voice.sing),136);
+    if (voice.f0Sd !== undefined && voice.f0Sd !== null) out.set(core.f0sdRecord(voice.f0Sd),160);
     return out;
   }
   // 区画表を書き換える書き込みの検査。書き換えで位置・大きさが変わってよいのは factory（アプリ）と model（モデルと記録）だけで、
@@ -452,7 +553,7 @@
   // 中身に触れない。それ以外が変わる表は、この書き込みでは扱わず「全体を書く」へ回す。
   // DLS-268 の世代の表は、旧い世代・前の世代・DLS-234 の世代から dict・stt32w・userdict がすべて動き、DLS-247 の世代からも dict と stt32w が 0x1000 動く（userdict は動かない）ので、
   // この検査が必ず断る（アプリとモデルだけを書いて表を替えると、辞書・音声認識の重みが新しい位置に無いまま、読めなくなる）。
-  // 今の世代（DLS-312）の表は、DLS-268 の世代から factory と model だけが動くので、この検査を通る（区画表の移行で移れる）。
+  // DLS-312 の世代の表は、DLS-268 の世代から factory と model だけが動くので、この検査を通る（区画表の移行で移れる）。
   function tablePlanProblem(deviceRows, newRows, items) {
     const same = (a, b) => ['address','size','type','subtype','flags'].every(k => a[k] === b[k]);
     const oldBy = new Map(deviceRows.map(p => [p.name, p])), newBy = new Map(newRows.map(p => [p.name, p]));
@@ -463,7 +564,7 @@
       (!a || !b || !['factory','model'].includes(name) ? moved : changed).push(name);
     }
     if (moved.length)
-      return `新しい区画表では ${moved.join('・')} の位置・大きさ・有無が今と違います。この画面で移せるのは factory（アプリ）と model（モデル）の位置が変わる表だけです` +
+      return `新しい区画表では ${moved.join('・')} の位置・大きさ・有無が今と違います。この画面で移せるのは factory（アプリ）・model（モデル）の位置や大きさの変更です` +
         '（辞書・音声認識の重み・ユーザー辞書の位置が動く表へ、アプリとモデルだけを書いて表を替えると、それらが新しい位置に無いまま読めなくなります）。' +
         '「全体を書く（idf.py flash と同じ）」で区画表ごと書き直してください';
     const missing = changed.filter(name => !items.some(i => i.kind === (name === 'factory' ? 'app' : 'model')));
@@ -477,7 +578,7 @@
     return tablePlanProblem(deviceRows, parsePartitionRows(tableBytes), [{kind:'app'}, {kind:'model'}]);
   }
   // ユーザー辞書の領域イメージが userdict 区画に入らないときの案内。v4（SUD1 のヘッダ込みで 118,929 B）は旧い 64 KB の区画に入らず、
-  // v5-20261129d（同じく 437,441 B）は DLS-234 の世代の 128 KB の区画にも入らない。今の区画表の userdict（438,272 B）に入る大きさなら「全体を書く」を案内する。
+  // v5-20261129d（同じく 437,441 B）は DLS-234 の世代の 128 KB の区画にも入らない。今の区画表の userdict（524,288 B）に入る大きさなら「全体を書く」を案内する。
   const userdictSlotProblem = (length, capacity, layout) => `ユーザー辞書の領域イメージ（${length.toLocaleString('ja-JP')} B）が端末の userdict 区画（${capacity.toLocaleString('ja-JP')} B）に収まりません。` +
     (isStaleLayout(layout) && length <= LAYOUT.current.userdict.size
       ? `今の区画表の userdict 区画は ${LAYOUT.current.userdict.size.toLocaleString('ja-JP')} B（v5-20261129d のユーザー辞書は SUD1 のヘッダ込みで 437,441 B）で、入ります。「全体を書く」で今の区画表に書き直してください` : '');
@@ -537,6 +638,12 @@
       if (problem) throw new Error(problem);
       target = pickPartitions(newRows);
     }
+    const layout = layoutOf(target);
+    const stack = device.flash?.kb === 16384 || (!device.flash?.kb && readAppBoard(currentApp).kind === 'stackchan');
+    const currentModelCapacity = layout === 'current' ? target.model.size - SECTOR
+      : (stack ? LAYOUT.currentStackChan : LAYOUT.current).model.size - SECTOR;
+    if (items.some(i => i.kind === 'talk') && !target.talk)
+      throw new Error('端末に台本の領域（talk）がありません。先に「全体を書く」で今の区画表へ移してください');
     // 書くアプリが端末の機種に合うか（DLS-280）。書く前（消す前）に確かめ、機種の目印の無いアプリ・別の機種のアプリは、フラグや幅の検査より前にこれで断る。
     // 端末のフラッシュの大きさ（device.flash）は、アプリを書くときに readDevice が読む。読んでいない呼び出し（device に flash が無い）は、決められないので書かない。
     // 壊れたアプリ・書く先の factory に収まらないアプリは、機種を見ずに、あとの検査（領域の大きさと appProblem）が理由を出して断る（ここで飛ばしても、書けるようにはならない）。
@@ -567,6 +674,8 @@
     }
     // bundle 由来のユーザー辞書は、書き込みの後に端末に載る本辞書が組の本辞書（dictSha256）と同じときだけ書く（手元のファイルや中継サーバの userdict_region.bin には、この組はない）。
     const userdict = items.find(i => i.kind === 'userdict');
+    const pitchProblem = userdictPitchProblem(userdict, app?.bytes ?? currentApp);
+    if (pitchProblem) throw new Error(pitchProblem);
     const englishUserdict = userdictLangProblem(items);
     if (englishUserdict?.problem) throw new Error(englishUserdict.problem);
     if (englishUserdict) plan.notes.push(englishUserdict.note);
@@ -607,13 +716,18 @@
       if (!p) throw new Error(`端末の区画表に ${LABELS[item.kind]} の領域がありません`);
       const capacity = p.size - (item.kind === 'model' ? SECTOR : 0);
       if (!data.length || data.length > capacity) throw new Error((item.kind === 'model' && data.length &&
-        core.slotProblem({capacity, blobBytes:data.length, route:'usb', legacy:layoutOf(target) === 'legacy'})) ||
-        (item.kind === 'wake' && data.length && wakeSlotProblem(data.length, capacity, layoutOf(target))) ||
-        (item.kind === 'userdict' && data.length && userdictSlotProblem(data.length, capacity, layoutOf(target))) || `${item.kind} が領域に収まりません`);
+        core.slotProblem({capacity, blobBytes:data.length, route:'usb', legacy:layout === 'legacy', currentCapacity:currentModelCapacity})) ||
+        (item.kind === 'wake' && data.length && wakeSlotProblem(data.length, capacity, layout)) ||
+        (item.kind === 'userdict' && data.length && userdictSlotProblem(data.length, capacity, layout)) || `${item.kind} が領域に収まりません`);
+      if (item.kind === 'talk') {
+        if (p.type !== 1 || p.subtype !== 0x45 || p.flags !== 0) throw new Error('台本の領域（talk）の種類または属性が不正です');
+        await readTalkBundle(data, p.size);
+      }
       if (item.kind === 'app') { const problem = await appProblem(data); if (problem) throw new Error(problem); }
       if (item.kind === 'dict') { const problem = await core.usbDictProblem(data); if (problem) throw new Error(problem); }
       if (item.kind === 'userdict') { const problem = await core.userdictProblem(data); if (problem) throw new Error(problem); }
-      plan.push({target:item.kind,address:p.address,bytes:data});
+      const part = {target:item.kind,address:p.address,bytes:data};
+      plan.push(part);
       if (item.kind === 'model') {
         const manifest = core.validateManifest(item.manifest);
         if (manifest.blobBytes !== data.length || manifest.blobSha256 !== await core.sha256(data)) throw new Error('bundle の大きさ・SHA-256 が一致しません');
@@ -684,6 +798,11 @@
     try { return core.readWakeHeader(bytes(await loader.readFlash(part.address,core.WAKE_HEADER))); }
     catch (_) { return {format:'unknown'}; }
   }
+  async function readUserdict(loader, part) {
+    if (!part) return null;
+    try { return core.readUserdictHeader(bytes(await loader.readFlash(part.address, 64))); }
+    catch (_) { return undefined; }
+  }
   async function inspect(loader) {
     const {rows, partitions} = await readTable(loader);
     const app = bytes(await loader.readFlash(partitions.factory.address,SECTOR));
@@ -692,16 +811,17 @@
     // board = 端末のアプリの機種の目印（readAppBoard）、flash = 端末のフラッシュの大きさ（readFlashSize の戻り値 {kb, problem}。読めなくても接続は続ける）
     return {rows,partitions,app,version:appVersion(app),flags:readAppFlags(app),board:readAppBoard(app),flash:await readFlashSize(loader),layout:layoutOf(partitions),
       voice:vocab ? {vocab,family:core.requiredFlags(vocab).family} : null,
-      modelWidth:{state:head.state, width:head.width?.width ?? null, problem:head.width?.problem ?? null}, wake:await readWake(loader, partitions.stt32w)};
+      modelWidth:{state:head.state, width:head.width?.width ?? null, problem:head.width?.problem ?? null}, wake:await readWake(loader, partitions.stt32w), userdict:await readUserdict(loader, partitions.userdict)};
   }
   // 書く前に端末から読むもの。アプリを変えるだけのとき（モデルは書かない）は、端末の model の声の語彙と出力頭の幅も読む（DLS-278）。
-  // 端末の factory の先頭 4 KB（今のアプリ）は、モデルかアプリか起動語を書くときに読む（起動語は、アプリを書かないとき、今のアプリの目印で組を確かめる）。
+  // モデル・アプリ・起動語・高低付きのユーザー辞書を書くときは、端末のアプリの先頭 4 KB を読む。
   // アプリを書いて起動語を書かないときは、端末の stt32w の見出し（今の起動語）も読む（新しいアプリの目印と組か、createPlan が照らす。DLS-260）。
   // bundle 由来のユーザー辞書を、辞書を書かずに書くときだけ、端末に載っている本辞書を確かめる材料（dictPair）も読む。
   // 同じ操作で辞書も書くなら、その辞書のイメージで照らすので要らない（中継サーバの辞書も取らない）。options.relayDict() は中継サーバの /api/dict.bin の中身を返す。
   async function readDevice(loader, items, options = {}) {
     const {rows, partitions} = await readTable(loader);
-    const withApp = items.some(i => i.kind === 'model' || i.kind === 'app' || i.kind === 'wake');
+    const withApp = items.some(i => i.kind === 'model' || i.kind === 'app' || i.kind === 'wake' ||
+      (i.kind === 'userdict' && needsAppPitch(i)));
     const app = withApp ? bytes(await loader.readFlash(partitions.factory.address,SECTOR)) : new Uint8Array();
     const appOnly = items.some(i => i.kind === 'app') && !items.some(i => i.kind === 'model');
     const pairing = items.some(i => i.kind === 'userdict' && i.bundle) && !items.some(i => i.kind === 'dict');
@@ -756,7 +876,7 @@
     const device = await readDevice(loader, items, options);
     const plan = await createPlan(device.partitions,items,device.app,device);
     const compared = await comparePlan(loader,plan);
-    return {...compared,warnings:plan.warnings,notes:plan.notes,migration:movesModel(device,plan,compared)};
+    return {...compared,warnings:plan.warnings,notes:plan.notes,tableChanged:compared.changed.some(p => p.target === 'table'),migration:movesModel(device,plan,compared)};
   }
   function binaryString(data) {
     let out = ''; for (let i = 0; i < data.length; i += 8192) out += String.fromCharCode(...data.subarray(i,i+8192)); return out;
@@ -772,7 +892,7 @@
     if (invalid) sector.fill(0,0,4);
     return sector;
   }
-  // items: [{kind:'app'|'model'|'dict'|'userdict'|'wake'|'table', bytes:Uint8Array, manifest?:検証対象のbundle情報}]
+  // items: [{kind:'app'|'model'|'dict'|'userdict'|'wake'|'talk'|'table', bytes:Uint8Array, manifest?:検証対象のbundle情報}]
   // model は core.prepareModel の戻り値をそのまま渡せる。未展開の ZIP は受け付けない。
   // wake（起動語の重み。stt32w）は core.prepareWake の戻り値を渡せる。アプリとの組は createPlan が、書き込みの後に端末に載るアプリの目印（NKSTT32L）で確かめる。
   // notes は、書く前に確かめて満たしたことの文（起動語とアプリの組）。
@@ -876,7 +996,9 @@
   //  - ブートローダー（0x0）は区画表の手前（0x8000）まで、区画表（0x8000）は 1 セクタ（0x9000）までに収まる
   //  - ほかは、先頭の番地を含む区画が一式の区画表にあり、ファイルの末尾がその区画の末尾を超えない。モデルの重み（model）は、区画の最後のセクタ（model_record の置き場）を侵さない
   //  - 名前が区画を指すもの（app は factory、model・dict・stt32w・userdict は同じ名前、model_record は model）は、その区画に書かれる（名前と番地が食い違う一式は書かない）
-  const FULL_OWNER = {app:'factory', model:'model', model_record:'model', dict:'dict', stt32w:'stt32w', userdict:'userdict'};
+  // 区画表が壊れていても、各世代共通の nvs は保持する。
+  const NVS_START = TABLE_ADDRESS + SECTOR, NVS_END = 0xe000;
+  const FULL_OWNER = {app:'factory', model:'model', model_record:'model', dict:'dict', stt32w:'stt32w', userdict:'userdict', font:'font', talk:'talk'};
   function fullImageProblem(image) {
     if (!Array.isArray(image?.files)) return '一式が不正です';
     const table = image.files.find(f => f.address === TABLE_ADDRESS);
@@ -888,6 +1010,10 @@
       const length = bytes(file.bytes).length, end = file.address + length;
       if (file.address === TABLE_ADDRESS) { if (end > TABLE_ADDRESS + SECTOR) return `区画表（${fmt(length)} B）が 1 セクタ（${at(TABLE_ADDRESS)} から ${fmt(SECTOR)} B）に収まりません`; continue; }
       if (file.address === 0) { if (end > TABLE_ADDRESS) return `${file.name}（${fmt(length)} B）が区画表の手前（${at(TABLE_ADDRESS)} まで）に収まりません`; continue; }
+      if ((file.address < NVS_END && end > NVS_START) ||
+          rows.some(p => (p.name === 'nvs' || (p.type === 1 && p.subtype === 2)) &&
+            file.address < p.address + p.size && end > p.address))
+        return '一式が設定（nvs）の領域と重なっています';
       const part = rows.find(row => row.address <= file.address && file.address < row.address + row.size);
       if (!part) return `${file.name}（${at(file.address)} から ${fmt(length)} B）は、一式の区画表のどの区画にも入りません`;
       const owner = FULL_OWNER[file.name];
@@ -959,18 +1085,31 @@
       // 区画に収まらないファイルは、何も書かずに断る（収まらない分は後ろの区画を上書きして壊す）。eraseUncovered の消去用の行を足す前の、一式そのものを確かめる。
       const fit = fullImageProblem({files:plan.map(p => ({name:p.target,address:p.address,bytes:p.bytes}))});
       if (fit) throw Error(fit);
+      const talkPartition = partitions.find(p => p.name === 'talk');
+      if (talkPartition) {
+        for (const file of plan.filter(p => p.address >= talkPartition.address &&
+          p.address < talkPartition.address + talkPartition.size)) {
+          if (file.address !== talkPartition.address || talkPartition.type !== 1 ||
+              talkPartition.subtype !== 0x45 || talkPartition.flags !== 0)
+            throw Error('台本の位置または区画の属性が不正です');
+          await readTalkBundle(file.bytes, talkPartition.size);
+        }
+      }
       // アプリと声の出力頭の幅（256 で同じ）も、何も書く前に確かめる（DLS-278）。eraseUncovered の消去用の行を足す前の、一式そのものを見る。
       const widths = fullImageWidthProblem({files:plan.map(p => ({name:p.target,address:p.address,bytes:p.bytes}))});
       if (widths) throw Error(widths);
-      if (options.eraseUncovered) {
-        const uncovered = partitions.filter(p => p.type === 1 &&
-          !plan.some(f => f.address < p.address+p.size && p.address < f.address+f.bytes.length));
-        for (const p of uncovered) {
-          if (p.address+p.size > limit || plan.some(f => f.target === p.name)) throw Error('消去領域が不正です');
-          plan.push({target:p.name,address:p.address,bytes:new Uint8Array(p.size).fill(255)});
-        }
+      const imageApp = plan.find(p => p.address === 0x10000).bytes;
+      const pitchProblem = userdictPitchProblem(image.files.find(f => f.name === 'userdict'), imageApp);
+      if (pitchProblem) throw Error(pitchProblem);
+      for (const p of partitions) {
+        if ((options.keepTalk && p.name === 'talk') || p.type !== 1 || p.name === 'nvs' || p.subtype === 2 ||
+            plan.some(f => f.address < p.address+p.size && p.address < f.address+f.bytes.length)) continue;
+        const length = options.clearHeaders?.includes(p.name) ? SECTOR : options.eraseUncovered ? p.size : 0;
+        if (!length) continue;
+        if (p.address < NVS_END || p.address+length > limit || plan.some(f => f.target === p.name)) throw Error('消去領域が不正です');
+        plan.push({target:p.name,address:p.address,bytes:new Uint8Array(length).fill(255)});
       }
-      const imageApp = plan.find(p => p.address === 0x10000).bytes, problem = await appProblem(imageApp);
+      const problem = await appProblem(imageApp);
       if (problem) throw Error(problem);
       // 一式のアプリが端末の機種に合うか（DLS-280）。何も書く前（消す前）に確かめる（fullBoardCheck）。
       const board = await fullBoardCheck(loader,imageApp);
@@ -999,6 +1138,6 @@
       return {ok:true,phase,completed,pending,warnings};
     } catch (error) { return {ok:false,error,phase,completed,pending,warnings}; }
   }
-  return {validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
-    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
+  return {readTalkPack,readTalkBundle,validDisplayName,runDisplayName,fileDisplayName,inspect,check,appVersion,md5,parsePartitions,parsePartitionRows,layoutOf,layoutText,isStaleLayout,migrationProblem,LAYOUT,
+    appProblem,readAppFlags,readAppBoard,readFlashSize,boardPair,boardKindsOfSize:kindsOfSize,fullBoardCheck,BOARD_FLASH_KB,readAppLayout,readAppWakeFormats,readAppWakeVarNc,wakeNcDiffNote,appWakePair,encodeVoiceSector,createPlan,langPairProblem,userdictLangProblem,userdictPitchProblem,readAppPitch,readAppLangs,appLangProblem,run,fullImageProblem,fullImageWidthProblem,runFull};
 });

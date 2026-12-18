@@ -39,3 +39,14 @@ void nk_voice_listen_set_pcm_dump(bool enabled);
 #ifdef __cplusplus
 }
 #endif
+
+// DLS-349: 台本の mmap は起動時に main から行う。
+void nk_voice_talk_init();
+// main から、返事のセット確定後かつ待受タスクの起動前に呼ぶ。
+void nk_voice_talk_refresh();
+bool nk_voice_talk_request();
+bool nk_voice_talk_test(unsigned id, bool quiet);
+void nk_voice_talk_stop();
+unsigned nk_voice_talk_count();
+bool nk_voice_talk_active();
+uint32_t nk_voice_talk_display();

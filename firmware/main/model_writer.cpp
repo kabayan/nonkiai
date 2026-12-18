@@ -392,12 +392,14 @@ int nk_model_writer_info(char *json, size_t capacity_bytes, uint16_t max_data) {
     probe_copy = s_probe;
     portEXIT_CRITICAL(&s_snapshot_mux);
     const bool boot_ready = voice_player_init_finished();
+    int f0sd_source = NK_VF_NONE;
+    if (boot_ready) nk_tts_f0sd(&f0sd_source);
     const NkModelInfo info{
         bool(s_queue), boot_ready, boot_ready && nk_tts_is_ready(), bool(s_dict_part), s_dict_dirty.load(),
         static_cast<uint32_t>(capacity_of(NK_MODEL_TARGET_MODEL)), s_dict_part ? s_dict_part->size : 0,
         read32(snapshot + 4), hash_bytes, probe_copy.request, probe_copy.bytes, max_data,
         snapshot[1], s_target.load(), probe_copy.target, sha, probe_copy.sha,
-        nk_tts_model_flags(), nk_tts_params()
+        nk_tts_model_flags(), nk_tts_params(), f0sd_source
     };
     return nk_model_info_json(json, capacity_bytes, info);
 }

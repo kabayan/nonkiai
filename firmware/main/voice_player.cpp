@@ -13,6 +13,9 @@
 #include "voice_player.h"
 #include "serial_say_core.h"
 #include "voice_dsp.h"
+#include "talk_tone.h"
+#include "talk_speech.h"
+#include "dtmf_link.h"
 #include "board.h"
 
 #include <cstdio>
@@ -45,10 +48,13 @@
 #include "voice_config.h"
 #include "filler_table.h"
 #include "phrase_table.h"      // DLS-307: 言語ごとの決まり文句
+#include "reply_edit.h"
 #include "listen_messages.h"   // DLS-338: 物語の前置き・題名・本文
 #include "imu_sampler.h"
 #include "trivia_table.h"
 #include "task_stack_sizes.h"
+
+static void apply_volume(uint8_t volume, bool talk);
 
 namespace {
 
@@ -408,9 +414,32 @@ static bool play_voice_pcm_raw(const int16_t *samples, size_t count, uint32_t sa
 }
 
 // 声の PCM の出口。呼び出し側のリング（書き換えてよい）を DSP に通してから鳴らす。
+// DLS-349: 会話だけ、声の DSP の後で鎖の増幅分を打ち消す。
+static float s_talk_voice_scale = 1;
+static const char *s_talk_voice_text = nullptr;
+static bool s_talk_quiet = false;
+static int64_t s_talk_voice_start_us = 0;
+static size_t s_talk_voice_samples = 0;
+
 static bool play_voice_pcm(int16_t *samples, size_t count, uint32_t sample_rate = kTtsSampleRate) {
     dsp_process(samples, count, sample_rate);
-    return play_voice_pcm_raw(samples, count, sample_rate);
+    if (s_talk_voice_scale != 1) {
+        for (size_t i = 0; i < count; ++i) samples[i] = std::lround(samples[i] * s_talk_voice_scale);
+    }
+    const int64_t start_us = std::max(esp_timer_get_time(), s_audio_next_us);
+    const bool accepted = play_voice_pcm_raw(samples, count, sample_rate);
+    if (accepted && s_talk_voice_text) {
+        if (!s_talk_voice_samples) {
+            s_talk_voice_start_us = start_us;
+            nk::Event("speech").text("phase", "start").text("text", s_talk_voice_text).emit();
+#if CONFIG_NK_BOARD_STACKCHAN
+            nk_subtitle_begin(s_talk_voice_text);
+            nk_subtitle_segment(start_us, nk_tts_segment_samples() * 1000000LL / kTtsSampleRate);
+#endif
+        }
+        s_talk_voice_samples += count;
+    }
+    return accepted;
 }
 
 // 無音（全部 0）。DSP は通さず、EQ の遅れとリミッタの利得だけ戻す（文の間・発話の終わり）。
@@ -448,6 +477,8 @@ static QueueHandle_t s_voice_queue = nullptr;
 static std::atomic<bool> s_playing(false);
 static std::atomic<bool> s_voice_init_done(false);
 static SemaphoreHandle_t s_audio_mutex = nullptr;
+static bool s_talk_owned = false; // s_audio_mutex
+static bool s_talk_volume_fixed = false; // s_vol_mux
 static bool s_listen_owned = false; // protected by s_audio_mutex
 // stt32 DLS-1082: 起動語の待受が s_listen_owned を持っている間だけ true（s_audio_mutex で保護）。待受の持ち主は発話を拒否せず
 // キューに残し、待受側が listen_release で譲る。聞き取り（1 回タップ）の持ち主では false のまま（従来どおり拒否）。
@@ -764,6 +795,7 @@ static void nk_consumer_flush() {
 constexpr int64_t kTtsSentenceGapUs = 500000;
 static int16_t *s_nk_zero = nullptr;
 static void nk_boundary_cb(void *) {
+    if (s_talk_quiet || (s_talk_voice_text && s_abort_requested.load())) return;
     if (s_diag_on) s_diag_skip = true;
     nk_consumer_flush();
 #if CONFIG_NK_BOARD_STACKCHAN
@@ -844,13 +876,11 @@ static void nk_split_filler(void *user) {
     auto *ctx = static_cast<HtsPlayStreamCtx *>(user);
     if (ctx->lead_filler || s_abort_requested.load()) return;
     if (nk_tts_split_by_command()) return;   // DLS-332: 発話時コマンド `###` で分けた文は長い返事ではない。相づちを鳴らさない
-    static const struct { const char *text, *wav; } kLead[] = {
-        {"えーっと", "/filler/eetto.wav"}, {"えっとね", "/filler/ettone.wav"}, {"うーんと", "/filler/uunto.wav"}};
-    const auto &lf = kLead[esp_random() % (sizeof kLead / sizeof kLead[0])];
-    const TtsFiller *sf = nk_filler_find(lf.wav);
+    const size_t index = nk::talk::dialogue_filler_index(esp_random());
+    const TtsFiller *sf = nk_filler_find(kFillerTable[index].wav_path);
     const bool queued = sf != nullptr && play_voice_pcm_shared(sf->pcm, sf->n);
     ctx->lead_filler = queued;
-    ESP_LOGI(kTag, "[SPLIT FILLER] 分割する返事の頭に '%s' を鳴らす: %s", lf.text, queued ? "鳴らした" : "鳴らせなかった");
+    ESP_LOGI(kTag, "[SPLIT FILLER] 分割する返事の頭に '%s' を鳴らす: %s", nk_phrase_filler(index), queued ? "鳴らした" : "鳴らせなかった");
 }
 #endif
 
@@ -990,7 +1020,8 @@ static void log_say_report(const char *text, bool completed, int64_t t_req_us) {
     if (st.pull_logged >= 256) ESP_LOGW(kTag, "[SAY] pull が 256 回を超えたため、定常 xRT は最初の 256 回の満チャンクだけの値");
 }
 
-bool play_phrase(const char *text, bool exact = false, bool diag = false, bool verbose = false, int64_t t_req_us = 0) {
+bool play_phrase(const char *text, bool exact = false, bool diag = false, bool verbose = false, int64_t t_req_us = 0,
+                 bool allow_filler = false) {
     const int64_t t_play_phrase_us = esp_timer_get_time();
     if (text == nullptr || *text == '\0') return false;
 #if CONFIG_NK_BOARD_STACKCHAN
@@ -1060,9 +1091,12 @@ bool play_phrase(const char *text, bool exact = false, bool diag = false, bool v
     // 代わりにフィラー(+無音)を 1 回の playRaw でまとめて投入し、M5.Speaker のスロット1つを
     // 占有させたまま最後まで途切れず鳴らし切る。本文は stream_ctx.prebuf（スロット2）側で
     // 既存ロジックのままプリバッファ・逐次キューイングする。
-    if (!exact && nk_tts_is_ready() && kFillerTableCount > 0) {
+    const bool reply_filler = allow_filler && exact && !filler_wav
+                              && nk::talk::allows_filler(text) && esp_random() % 3 == 0;
+    if ((!exact || reply_filler) && nk_tts_is_ready()) {
         uint32_t t_req = (uint32_t)(esp_timer_get_time() / 1000);
-        const size_t f_index = esp_random() % kFillerTableCount;
+        const size_t f_index = reply_filler ? nk::talk::dialogue_filler_index(esp_random())
+                                           : esp_random() % kFillerTableCount;
         const char *const f_text = trivia ? trivia_prefix : nk_phrase_filler(f_index);
         const char *const f_path = trivia ? "/filler/trivia_intro.wav" : kFillerTable[f_index].wav_path;
 
@@ -1246,6 +1280,7 @@ struct VoiceMessage {
     uint8_t quant_mode;
     uint32_t ticket = 0;
     bool exact = false;
+    bool allow_filler = false;
     bool diag = false;      // シリアルの say: フィラーで飛ばさず必ず合成し、計測のログを出す
     bool verbose = false;   // say -v
     int64_t t_req_us = 0;
@@ -1750,7 +1785,7 @@ void do_sing(bool dry, int key) {
     bool playing = false;
     if (!dry) {
         dsp_begin_utterance();
-        char title[64], line[112];
+        char title[kSingTitleBytes], line[kSingLeadLineBytes];
         // DLS-339: 頭に、起動時に合成してある「歌を歌うね。」をすぐ鳴らし（前の相づち〔sing32 DLS-016〕の代わり。合成の待ちを埋める）、
         // kSingIntroGapUs の間をおいて曲名だけを言う。「歌を歌うね。」を持てなかったときは、曲名とつないで合成する
         sing_intro_prepare("歌う前に");      // 起動時に作れていれば何もしない
@@ -1865,7 +1900,7 @@ void do_sing(bool dry, int key) {
 constexpr uint32_t kStoryIntervalMs = 800;
 void do_story(uint8_t index) {
     nk_listen_story_parts_t parts;
-    if (!nk_listen_story_parts(index, nk_tts_lang_en(), &parts)) return;
+    if (!nk_listen_story_parts(index, nk_voice_config_reply_set(), &parts)) return;
     ESP_LOGI(kTag, "[STORY] %u: %s", (unsigned)index, parts.title);
     if (!play_phrase(parts.intro, true) || s_abort_requested.load()) return;
     for (uint32_t waited = 0; waited < kStoryIntervalMs && !s_abort_requested.load(); waited += 20) vTaskDelay(pdMS_TO_TICKS(20));
@@ -1887,9 +1922,154 @@ void do_story(uint8_t index) {
     ESP_LOGI(kTag, "[STORY] 終わり completed=%d", (int)body_ok);
 }
 
+// DLS-349: 1 件用の受け渡し。標本は PSRAM に写し、再生が終わるまで保持する。
+struct TalkLine {
+    const char *text;
+    int16_t *tone;
+    size_t count;
+    uint32_t announced_ms;
+    bool quiet;
+    bool filled;
+    // マイクとスピーカーの切り替え。会話のタスクはスタックが 5,120 B しかないので、nk_voice で呼ぶ（nullptr = 切り替えない）。
+    bool (*open_speaker)();
+    bool (*open_mic)();
+};
+static TalkLine s_talk_line{};
+static std::atomic<bool> s_talk_pending{false}, s_talk_ok{false};
+static std::atomic<uint32_t> s_talk_chain_info{0};
+
+// 設定画面からの反映と、合成用の一時設定・復元を同じロックで直列化する。
+static bool s_talk_rate_active = false;
+struct TalkRateScope {
+    TalkRateScope() {
+        VoiceAudioGuard guard;
+        s_talk_rate_active = true;
+        nk_tts_set_rate_x100(nk::talk::kTalkRateX100);
+    }
+    ~TalkRateScope() {
+        VoiceAudioGuard guard;
+        nk_tts_set_rate_x100(nk_voice_config_get_rate_x100());
+        s_talk_rate_active = false;
+    }
+};
+
+static void play_talk_line(const TalkLine &line) {
+    constexpr bool stackchan =
+#if CONFIG_NK_BOARD_STACKCHAN
+        true;
+#else
+        false;
+#endif
+    const uint8_t volume = nk_voice_config_get_volume();
+    const auto mag = M5.Speaker.config().magnification;
+    const bool limiter = nk::dsp::request_limiter(s_dsp_req.load());
+    const float target = nk::talk::tone_target(stackchan, nk_voice_config_get_talk_tone());
+    float tone_scale = 0;
+    uint8_t chain = 0;
+    int64_t tone_end = 0;
+    bool sent = false;
+    s_talk_voice_samples = 0;
+    s_talk_voice_start_us = 0;
+    const int64_t switch_start = esp_timer_get_time();
+    const bool speaker_ok = line.open_speaker == nullptr || line.open_speaker();
+    const unsigned to_speaker_ms = (esp_timer_get_time() - switch_start) / 1000;
+    if (speaker_ok && !line.quiet && volume && !s_abort_requested.load()) {
+        chain = nk::talk::chain_volume(volume, mag, limiter, stackchan, target);
+        apply_volume(chain, true);
+        dsp_begin_utterance();
+        const uint8_t m5 = M5.Speaker.getVolume();
+        const uint8_t reg = dsp_effective_reg();
+        const float actual = nk::talk::chain_gain(m5, mag, reg);
+        s_talk_chain_info.store((uint32_t(chain) << 16) | (uint32_t(m5) << 8) | reg);
+        auto normal = nk::talk::voice_chain(volume, mag, limiter, stackchan);
+        // 旧い鎖へ戻ったときは、通常の発話も旧い鎖の DSP を使う。
+        if (!stackchan && (!s_reg32_known || reg != nk::dsp::plan_chain(chain, mag, limiter).reg32))
+            normal = {nk::dsp::m5_for_reg(volume, reg), reg, 1};
+        auto voice_dsp = s_dsp.config();
+        voice_dsp.gain = normal.gain;
+        s_dsp.configure(voice_dsp);
+        s_dsp.set_live(nk::dsp::limiter_ceiling(normal.m5, mag, normal.reg32),
+                      nk::talk::chain_gain(normal.m5, mag, normal.reg32) > 1 || normal.gain > 1);
+        s_talk_voice_scale = nk::talk::voice_scale(normal, mag, actual);
+        int peak = 0;
+        for (size_t i = 0; i < line.count; ++i) peak = std::max(peak, std::abs(int(line.tone[i])));
+        if (peak && actual > 0) {
+            const float pcm_peak = nk::talk::tone_peak(target, actual);
+            if (target / actual > pcm_peak) ESP_LOGW(kTag, "番号の音量が上限に達しました");
+            tone_scale = pcm_peak * 32767 / peak;
+            for (size_t i = 0; i < line.count; ++i) line.tone[i] = std::lround(line.tone[i] * tone_scale);
+            s_audio_next_us = 0;
+            s_nk_play_end_us = 0;
+            bool ready = true;
+            if (!stackchan) {
+                static const int16_t silence[3200] = {};
+                ready = play_voice_pcm_raw(silence, 3200, 16000);
+            }
+            sent = ready && play_voice_pcm_raw(line.tone, line.count, 16000);
+            if (sent) tone_end = s_audio_next_us;
+        }
+    }
+    esp_err_t synth = ESP_FAIL;
+    if ((sent || line.quiet) && !s_abort_requested.load()) {
+        TalkRateScope rate;
+        if (line.quiet) {
+            s_talk_quiet = true;
+            synth = nk_tts_synthesize_text_stream(line.text,
+                [](const int16_t *, size_t count, size_t, void *) {
+                    s_talk_voice_samples += count;
+                    return !s_abort_requested.load();
+                }, nullptr);
+            s_talk_quiet = false;
+        } else {
+            s_playing.store(true);
+            s_talk_voice_text = line.text;
+            HtsPlayStreamCtx ctx;
+            s_nk_fill = 0;
+            synth = nk_tts_synthesize_text_stream(line.text, nk_stream_consumer_cb, &ctx);
+            if (!s_abort_requested.load()) nk_consumer_flush();
+            s_talk_voice_text = nullptr;
+        }
+    }
+
+    if (sent && !s_abort_requested.load()) flush_silence_and_wait();
+    if (s_abort_requested.load()) {
+        M5.Speaker.stop(kVoiceChannel);
+        while (M5.Speaker.isPlaying(kVoiceChannel)) vTaskDelay(1);
+    }
+    if (sent && s_talk_voice_samples) {
+#if CONFIG_NK_BOARD_STACKCHAN
+        nk_subtitle_end();
+#endif
+        nk::Event("speech").text("phase", "done").emit();
+    }
+    s_playing.store(false);
+    if (sent) {
+        const int64_t until = tone_end + line.announced_ms * 1000LL;
+        while (!s_abort_requested.load() && esp_timer_get_time() < until) vTaskDelay(1);
+        if (synth != ESP_OK && !s_abort_requested.load()) ESP_LOGW(kTag, "会話の声の合成に失敗しました");
+    }
+    const int64_t mic_start = esp_timer_get_time();
+    const bool mic_ok = line.open_mic == nullptr || !speaker_ok || line.open_mic();
+    const unsigned to_mic_ms = (esp_timer_get_time() - mic_start) / 1000;
+    const int actual_ms = s_talk_voice_samples * 1000 / kTtsSampleRate;
+    const int gap_ms = s_talk_voice_start_us ? std::max<int64_t>(0, s_talk_voice_start_us - tone_end) / 1000 : -1;
+    ESP_LOGI(kTag, "会話の台詞 字数=%u 予告=%u ms 声=%d ms 差=%d ms 隙間=%d ms 鎖=%u 番号倍率=%.4f 切替=%u+%u ms フィラー=%u 速さ=%u",
+             unsigned(std::strlen(line.text) / 3), unsigned(line.announced_ms), actual_ms,
+             actual_ms - int(line.announced_ms), gap_ms, chain, double(tone_scale), to_speaker_ms, to_mic_ms,
+             unsigned(line.filled), nk::talk::kTalkRateX100);
+    s_talk_voice_scale = 1;
+    heap_caps_free(line.tone);
+    s_talk_ok.store(speaker_ok && mic_ok && !s_abort_requested.load() && (line.quiet ? synth == ESP_OK : sent));
+}
+
 void voice_task(void *arg) {
     VoiceMessage msg;
     while (true) {
+        if (s_talk_pending.load()) {
+            play_talk_line(s_talk_line);
+            s_talk_pending.store(false);
+            continue;
+        }
         bool received = false;
         {
             VoiceAudioGuard guard;
@@ -1903,7 +2083,7 @@ void voice_task(void *arg) {
         if (received) {
             if (msg.type == VOICE_MSG_SAY) {
                 if (!msg.ticket || s_tracked.load() == (msg.ticket | NK_SPEECH_PENDING)) {
-                    const bool completed = play_phrase(msg.text, msg.exact, msg.diag, msg.verbose, msg.t_req_us);
+                    const bool completed = play_phrase(msg.text, msg.exact, msg.diag, msg.verbose, msg.t_req_us, msg.allow_filler);
                     if (msg.ticket) {
                         VoiceAudioGuard guard;
                         // Publish DONE only after the worker becomes available;
@@ -1950,6 +2130,8 @@ esp_err_t voice_player_init(void) {
     if (hts_err != ESP_OK) {
         ESP_LOGW(kTag, "nk_tts_init failed (%s)。声は使えない（WAV の予備は無い）", esp_err_to_name(hts_err));
     } else {
+        nk_voice_config_sync_replies(nk_tts_lang_en(), nk_tts_userdict_kansai());
+        nk_reply::init();
         nk_fillers_preload();
         sing_count_prepare("起動時に");      // 歌い出しの直前の「3、2、1。」（sing32 DLS-017）
         sing_intro_prepare("起動時に");      // DLS-339: 「歌を歌うね。」
@@ -1986,7 +2168,7 @@ esp_err_t voice_player_init(void) {
 nk_speech_status_t voice_player_tracked_status(void) { return static_cast<nk_speech_status_t>(s_tracked.load() & 3u); }
 bool voice_player_init_finished(void) { return s_voice_init_done.load(); }
 
-static bool say_tracked_locked(const char *text, bool exact) {
+static bool say_tracked_locked(const char *text, bool exact, bool allow_filler = false) {
     if (!text || !*text || !s_voice_queue || std::strlen(text) >= sizeof(VoiceMessage::text)
         || (s_listen_owned && !s_listen_standby) || s_model_write_owned || s_worker_busy.load() || voice_player_is_playing()
         || uxQueueMessagesWaiting(s_voice_queue) != 0
@@ -1998,6 +2180,7 @@ static bool say_tracked_locked(const char *text, bool exact) {
     if (!s_next_speech_ticket) s_next_speech_ticket = 4;
     msg.ticket = s_next_speech_ticket;
     msg.exact = exact;
+    msg.allow_filler = allow_filler;
     std::strcpy(msg.text, text);
     s_tracked.store(msg.ticket | NK_SPEECH_PENDING);
     if (xQueueSend(s_voice_queue, &msg, 0) != pdTRUE) {
@@ -2150,9 +2333,61 @@ bool voice_player_listen_acquire_standby(void) {
     return listen_acquire_locked(true);
 }
 
+bool voice_player_talk_acquire(void) {
+    VoiceAudioGuard guard;
+    if (!listen_acquire_locked(false)) return false;
+    s_talk_owned = true;
+    return true;
+}
+
+bool voice_player_talk_line_pending(void) { return s_talk_pending.load(); }
+
+bool voice_player_talk_line(const int16_t *tone, size_t count, const char *text,
+                            uint32_t announced_ms, bool quiet,
+                            bool (*open_speaker)(), bool (*open_mic)(), bool filled) {
+    {
+        VoiceAudioGuard guard;
+        if (!s_talk_owned || s_talk_pending.load() || (!quiet && (!tone || count != DTMF_MSG_SAMPLES))) return false;
+        int16_t *copy = nullptr;
+        if (!quiet) {
+            copy = static_cast<int16_t *>(heap_caps_malloc(count * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!copy) return false;
+            std::memcpy(copy, tone, count * sizeof(int16_t));
+        }
+        s_talk_line = {text, copy, count, announced_ms, quiet, filled, open_speaker, open_mic};
+        s_abort_requested.store(false);
+        s_talk_pending.store(true);
+    }
+    const int64_t deadline = esp_timer_get_time() + 15000000;
+    while (s_talk_pending.load() && esp_timer_get_time() < deadline) vTaskDelay(1);
+    if (s_talk_pending.load()) {
+        s_abort_requested.store(true);
+        M5.Speaker.stop(kVoiceChannel);
+        ESP_LOGE(kTag, "会話の台詞の再生が時間切れになりました");
+        return false;
+    }
+    return s_talk_ok.load();
+}
+
+// 会話を途中で止める（消音・停止の要求）。鳴っている台詞をそこで切り、voice_player_talk_line を失敗で戻す。
+void voice_player_talk_abort(void) {
+    VoiceAudioGuard guard;
+    if (!s_talk_owned || !s_talk_pending.load()) return;
+    s_abort_requested.store(true);
+    M5.Speaker.stop(kVoiceChannel);
+}
+
+void voice_player_talk_log_chain(void) {
+    const auto chain = s_talk_chain_info.load();
+    ESP_LOGI(kTag, "現在の鎖 音量=%u M5=%u、最後の台詞の鎖 音量=%u M5=%u REG32=0x%02X",
+             unsigned(voice_player_get_volume()), unsigned(M5.Speaker.getVolume()),
+             unsigned(chain >> 16), unsigned((chain >> 8) & 255), unsigned(chain & 255));
+}
+
 void voice_player_listen_release(void) {
     VoiceAudioGuard guard;
     s_listen_owned = false;
+    s_talk_owned = false;
     s_listen_standby = false;
     s_listen_yield.store(false);
 }
@@ -2166,7 +2401,7 @@ bool voice_player_speech_waiting(void) {
 
 bool voice_player_model_write_acquire(void) {
     VoiceAudioGuard guard;
-    if (s_listen_owned && s_listen_standby) {
+    if (s_listen_owned && (s_listen_standby || s_talk_owned)) {
         s_listen_yield.store(true);
         return false;
     }
@@ -2183,11 +2418,11 @@ void voice_player_model_write_release(void) {
     s_model_write_owned = false;
 }
 
-bool voice_player_listen_reply(const char *text) {
+bool voice_player_listen_reply(const char *text, bool allow_filler) {
     VoiceAudioGuard guard;
     if (!s_listen_owned) return false;
     s_listen_owned = false;
-    return say_tracked_locked(text, true);
+    return say_tracked_locked(text, true, allow_filler);
 }
 
 bool voice_player_audio_lock(bool listen_owner) {
@@ -2264,7 +2499,17 @@ void voice_player_stop(void) {
     }
 }
 
-void voice_player_set_volume(uint8_t volume) {
+void voice_player_set_volume(uint8_t volume) { apply_volume(volume, false); }
+
+void voice_player_talk_restore_volume(bool speaker_open) {
+    portENTER_CRITICAL(&s_vol_mux);
+    s_talk_volume_fixed = false;
+    portEXIT_CRITICAL(&s_vol_mux);
+    voice_player_set_volume(nk_voice_config_get_volume());
+    if (speaker_open) dsp_reconcile(true, "会話の音量を戻す");
+}
+
+static void apply_volume(uint8_t volume, bool talk) {
     // 音量（論理音量。保存値の意味の 0〜255）の唯一の入口。ES8311 の板では、M5 の音量は 255 に固定し、REG32 が音量の分を下げる。
     // 下げる変更と、鎖が旧い鎖のとき（REG32 が 0xFF と確かめられた・分からない。リミッタ切）の変更は、すぐ効かせる。下げる変更は M5 の音量を
     // 基準から比例して下げる（次の発話の頭で REG32 に移る）。REG32 で下げている間（リミッタ入を含む）の引き上げは、REG32 を書き直す次の発話の頭
@@ -2274,8 +2519,13 @@ void voice_player_set_volume(uint8_t volume) {
     bool deferred;
     uint8_t current;
     portENTER_CRITICAL(&s_vol_mux);
+    if (s_talk_volume_fixed && !talk) {
+        portEXIT_CRITICAL(&s_vol_mux);
+        return;
+    }
+    s_talk_volume_fixed = talk;
     current = s_vol_applied.load();
-    deferred = !nk::dsp::volume_change_immediate(guarded, current, volume);
+    deferred = !talk && !nk::dsp::volume_change_immediate(guarded, current, volume);
     if (deferred) {
         s_volume_pending = volume;
     } else {
@@ -2306,6 +2556,8 @@ static_assert(NK_VOICE_RATE_MIN_X100 == NK_RATE_MIN_X100 && NK_VOICE_RATE_MAX_X1
 
 // nk_voice_config の値を sanoTTS に渡すだけ。値の検査は両側（voice_config と nk_tts）で行うので、ここでは通らなかったときに知らせるだけ。
 void voice_player_apply_rate_config(void) {
+    VoiceAudioGuard guard;
+    if (s_talk_rate_active) return;
     const uint8_t rate = nk_voice_config_get_rate_x100();
     if (!nk_tts_set_rate_x100(rate)) {
         ESP_LOGW(kTag, "[RATE] 話す速さ %u を受け付けられない（70〜150 の 5 刻み）。変えない", (unsigned)rate);

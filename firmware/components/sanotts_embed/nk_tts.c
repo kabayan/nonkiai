@@ -11,6 +11,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "mbedtls/sha256.h"
@@ -33,6 +34,7 @@
 #include "nk_en_front.h"   // DLS-305: 語彙 85（英語）の重みのときの前処理
 #include "nk_en_lyrics.h"  // DLS-320: 英字の歌詞の英語の曲を端末で音素の譜にする
 #include "g2p.h"
+#include "nk_tts_sentence.h"
 #include "voice_params.h"
 #include "nk_sing.h"      // sing32 DLS-010: 歌（曲のテキストの解釈・長さと高さの計画・音量の補正）
 #include "nk_sing_record.h"   // DLS-291: 声の記録の NKVS（歌い方の値）→ nk_sing_voice
@@ -85,6 +87,9 @@ _Static_assert(sizeof(nk_app_model_flags) <= 64, "フラグの目印が長すぎ
 __attribute__((section(".rodata_custom_desc"), used))
 const char nk_app_langs[] = "NKLANG1" "ja,en";
 
+__attribute__((section(".rodata_custom_desc"), used))
+const char nk_app_pitch[] = "NKPITCH1";
+
 #define NK_MAX_IDS 350   // 1 回で合成できる ids の上限。超えると。で分割する
 #define NK_IDS_CAP (2 * 128 + 3)
 #define NK_OUT_SAMPLES 512
@@ -120,6 +125,8 @@ static unsigned g_kanji_opts;
 // g_pf_n = いま g_ids に対応する列の ids の数（0 = 列なし）。g_pred_gru と g_pf_vocab は、重みを開いた後に 1 回だけ決める（g_kanji_opts と同じ。重みを開き直す経路は無い）。
 static uint8_t *g_pf;
 static int32_t g_pf_n;
+static uint8_t *g_pitch;
+static int32_t g_pitch_n;    // g_ids に対応する拍の高低の列の長さ（0 = 列なし）
 static int g_pf_ok;          // 直前の G2P の結果: 1 = 列が付いた / 0 = 辞書の語のモーラの数が ids のモーラの数と合わず全部 0（say -v の表示用）
 static bool g_pred_gru;
 static nonki_pf_vocab g_pf_vocab;
@@ -204,6 +211,7 @@ static void model_sha8_from_blob(const uint8_t *img, size_t part) {
 static nk_sing_voice g_sing_voice;
 static bool g_sing_ok;
 static bool g_sing_bad;     // NKVS の magic はあるが読めなかった（起動のログの文面だけに使う）
+static float g_f0sd_record;
 
 static void sing_from_record(const uint8_t *in /* NK_VS_RECORD_BYTES */) {
     g_sing_ok = nk_sing_voice_from_record(in, &g_sing_voice);
@@ -239,6 +247,7 @@ static int params_from_record(const uint8_t *img, size_t part) {
     sha8_hex(sha, g_model_sha8);
     nk_vn_decode(img + part - NK_VP_SECTOR_BYTES + NK_VP_RECORD_BYTES, g_model_name);
     sing_from_record(img + part - NK_VP_SECTOR_BYTES + NK_VS_OFFSET);       // 名前（NKVN）の有無に関わらず読む
+    nk_vf_decode(img + part - NK_VP_SECTOR_BYTES + NK_VF_OFFSET, &g_f0sd_record);
     nk_tts_params_t p = { .from_record = true, .k = v.k, .center_hz = v.center_hz, .lo_hz = v.lo_hz,
                               .hi_hz = v.hi_hz, .tau_ms = v.tau_ms, .vnoise = v.vnoise };
     g_record_k = v.k;
@@ -257,6 +266,7 @@ static int params_from_record(const uint8_t *img, size_t part) {
 static void params_load(void) {
     g_model_name[0] = g_model_sha8[0] = 0;
     g_sing_ok = g_sing_bad = false;
+    g_f0sd_record = 0.0f;
     size_t part = 0;
     const uint8_t *img = (const uint8_t *)nk_model_image(&part);
     if (!img || part <= NK_VP_SECTOR_BYTES) { ESP_LOGW(TAG, "声の値: model の写しが無い。既定"); sing_log(); return; }
@@ -349,17 +359,28 @@ static void qrise_apply(nonki_stream *st) {
 // 区間（。！？で切った文。英語は . ? !）の頭の `###XY` で、その区間から発話の終わりまで、保存した速さの x1.2/x1.0/x0.8・+3/0/−3 半音で話す。
 // 次の発話は元に戻る（上流は再起動まで残すが、このファームは発話ごと。速さは聞き手が保存した好み〔DLS-223〕なので上書きしない）。
 // 高さは予測した F0 の正規化値に足す（コアの nonki_mora_f0_set_shift。大域の値で、init の中の予測器が読む）。1 半音 = 1/(12·sd) で sd は声ごと:
-// 起動時に声の識別（SHA-256 の先頭 8 桁）で nk_f0sd_table.h を引く。表に無い声・予測器（モーラ F0）を使わない声は高さを変えない。
+// 起動時に NKVF を優先し、無ければ声の識別（SHA-256 の先頭 8 桁）で表を引く。モーラ F0 の予測器と sd が揃う声で使う。
 // ⚠️ shift は発話の後に必ず 0 に戻す（synthesize_normalized を包む synthesize_speech）。残ると次の発話と歌（楽譜の高さの後に shift を足す）の高さが変わる。
 static float g_f0sd;      // 0 = 高さを変えられない
-static bool g_mora_ok;    // 予測器がモーラ F0 を出す声（nonki_mora_f0_state == 3）。そうでなければ shift は効かない
+static int g_f0sd_source;
+
+float nk_tts_f0sd(int *source) {
+    if (source) *source = g_f0sd_source;
+    return g_f0sd;
+}
 
 static void f0sd_load(void) {
-    g_mora_ok = nonki_mora_f0_state(&g_w) == 3;
-    g_f0sd = g_mora_ok ? nk_f0sd_lookup(nk_tts_model_sha8()) : 0.0f;
-    if (g_f0sd > 0.0f) ESP_LOGI(TAG, "F0 sd: 表 %.4f（声 %s）。発話時コマンドの高さを使える", (double)g_f0sd, nk_tts_model_sha8());
-    else ESP_LOGI(TAG, "F0 sd: なし（声 %s %s）。発話時コマンドの高さは変えない（速さは効く）",
-                  nk_tts_model_sha8() ? nk_tts_model_sha8() : "識別なし", g_mora_ok ? "は表に無い" : "はモーラ F0 の予測器を使わない");
+    const bool mora_ok = nonki_mora_f0_state(&g_w) == 3;
+    const char *sha8 = nk_tts_model_sha8();
+    const float table = mora_ok && !nk_vf_valid(g_f0sd_record) ? nk_f0sd_lookup(sha8) : 0.0f;
+    g_f0sd = nk_vf_select(mora_ok, g_f0sd_record, table, &g_f0sd_source);
+    const char *voice = sha8 ? sha8 : "識別なし";
+    if (g_f0sd > 0.0f)
+        ESP_LOGI(TAG, "F0 sd: %s %.4f（声 %s）。発話時コマンドの高さを使える",
+                 g_f0sd_source == NK_VF_RECORD ? "記録" : "表", (double)g_f0sd, voice);
+    else
+        ESP_LOGI(TAG, "F0 sd: なし（声 %s %s）。発話時コマンドの高さは変えない（速さは効く）",
+                 voice, mora_ok ? "は使える記録と表の値が無い" : "はモーラ F0 の予測器を使わない");
 }
 
 // 区間 [b, e) の頭（空白・タブ・改行・全角空白を読み飛ばした所）が `###` なら、その位置。違えば NULL
@@ -521,6 +542,8 @@ esp_err_t nk_tts_init(void) {
     }
     g_pf = (uint8_t *)heap_caps_malloc((size_t)NK_IDS_CAP * NONKI_PF_NCOL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!g_pf) ESP_LOGE(TAG, "文の情報の列の置き場 %d B を PSRAM に確保できない。列なしで喋る（pf の声は学習と違う入力になる）", (int)(NK_IDS_CAP * NONKI_PF_NCOL));
+    g_pitch = (uint8_t *)heap_caps_malloc((size_t)NK_IDS_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!g_pitch) ESP_LOGW(TAG, "拍の高低の置き場 %d B を PSRAM に確保できない。高低なしで喋る", (int)NK_IDS_CAP);
     if (!nonki_model_open(&g_w)) return ESP_FAIL;
     if (!dec_head_check_log()) {
         // 声の識別（名前・SHA-256 の先頭 8 桁）だけは決める: 起動の画面（show_boot_voice_name）と BLE のモデル情報が、いま書かれている重みを示せる。
@@ -561,6 +584,21 @@ esp_err_t nk_tts_init(void) {
     ESP_LOGI(TAG, "ready (arena %d B)", (int)NONKI_ARENA_BYTES);
     if (g_ready_cb) g_ready_cb();
     return ESP_OK;
+}
+
+// nonki_dict.h: a validated userdict has a 64-byte SUD1 header.
+bool nk_tts_userdict_kansai(void) {
+    if (!g_udict_ok) return false;
+    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x42, "userdict");
+    uint8_t header[64];
+    static const char kansai[24] = "kansai";
+    if (!part || part->size < sizeof(header)
+        || esp_partition_read(part, 0, header, sizeof(header)) != ESP_OK
+        || memcmp(header, "SUD1", 4) != 0) return false;
+    const uint32_t blob_size = (uint32_t)header[4] | ((uint32_t)header[5] << 8)
+        | ((uint32_t)header[6] << 16) | ((uint32_t)header[7] << 24);
+    return blob_size > 0 && blob_size <= part->size - sizeof(header)
+        && memcmp(header + 40, kansai, sizeof(kansai)) == 0;
 }
 
 bool nk_tts_is_ready(void) { return g_ready; }
@@ -652,6 +690,7 @@ nk_utt_stats_t nk_tts_last_stats(void) {
 static nonki_kanji_status g2p_en(const char *t, size_t n, int32_t *n_ids) {
     int n_g2p = 0;
     g_pf_n = 0;
+    g_pitch_n = 0;
     g_pf_ok = 0;
     const int64_t t0 = esp_timer_get_time();
     const int r = nk_en_front_to_ids(t, n, g_ids, NK_IDS_CAP, n_ids, &n_g2p);
@@ -666,29 +705,43 @@ static nonki_kanji_status g2p_en(const char *t, size_t n, int32_t *n_ids) {
 
 static nonki_kanji_status g2p(const char *t, size_t n, int32_t *n_ids) {
     if (g_lang_en) return g2p_en(t, n, n_ids);
-    int n_tok = 0, pf_ok = 0;
+    int n_tok = 0, pf_ok = 0, pitch_ok = 0;
     // DLS-247: 採る形の予測器の重みなら、辞書の素性から文の情報の列も作る（g_ids と同じ並び。arena の外の g_pf に書く）
     const bool use_pf = g_pf != NULL && g_pred_gru;
+    const bool use_pitch = g_pitch != NULL && g_udict_ok;
     g_pf_n = 0;
+    g_pitch_n = 0;
     g_pf_ok = 0;
     const int64_t t0 = esp_timer_get_time();
-    const nonki_kanji_status ks = nonki_kanji_to_ids_pf(&g_dict, g_udict_ok ? &g_udict : NULL, t, n,
+    const nonki_kanji_status ks = nonki_kanji_to_ids_pfp(&g_dict, g_udict_ok ? &g_udict : NULL, t, n,
                                 g_arena, NONKI_ARENA_BYTES, g_ids, NK_IDS_CAP, n_ids, &n_tok, g_kanji_opts,
-                                use_pf ? &g_pf_vocab : NULL, use_pf ? g_pf : NULL, &pf_ok);
+                                use_pf ? &g_pf_vocab : NULL, use_pf ? g_pf : NULL, &pf_ok,
+                                use_pitch ? g_pitch : NULL, &pitch_ok);
     if (use_pf && ks == NONKI_KANJI_OK) { g_pf_n = *n_ids; g_pf_ok = pf_ok; }
     g_st.g2p_us += (uint32_t)(esp_timer_get_time() - t0);
+    if (ks == NONKI_KANJI_OK && pitch_ok > 0) {
+        g_pitch_n = *n_ids;
+        if (g_verbose) {
+            uint32_t h = 2166136261u;
+            for (int32_t i = 0; i < *n_ids; ++i) { h ^= g_pitch[i]; h *= 16777619u; }
+            ESP_LOGI(TAG, "[SAY-V] 拍の高低: %d 語に当てる / FNV-1a 0x%08x", pitch_ok, (unsigned)h);
+        }
+    } else if (pitch_ok < 0) {
+        ESP_LOGW(TAG, "拍の高低: 辞書に高低を持つ語があったが当てられなかった");
+    }
     g_st.g2p_status = (int)ks;
     g_st.tokens = n_tok;
     snprintf(g_st.g2p_status_text, sizeof g_st.g2p_status_text, "%s", nonki_kanji_strerror(ks));
     return ks;
 }
 
-// DLS-247: 次の nonki_stream_init の中の予測器が 1 回だけ使う（使ったら外れる。発話をまたいで残らない）文の情報の列を渡す。
-// 渡すのは、g2p が g_ids と一緒に作った列で、ids の数が合うときだけ（nonkiTTS-dev の synth_once と同じ条件）。それ以外 = 列なし・列を使わない重みは
-// NULL = 全部 0（情報なし）。init の直前に必ず 1 回呼ぶ（呼ばないと、前の発話の列が残って別の発話の予測に使われうる）。
+// init の直前に、g_ids と一緒に作った文の情報と拍の高低を渡す。予測器は列を 1 回使うと外す。
+// ids の数が違う列や、列が無い経路では NULL を渡して外す。
 static void pf_arm(int32_t n_ids) {
     if (g_pf && g_pred_gru && g_pf_n == n_ids) nonki_mora_f0_set_feats(g_pf, (int)n_ids);
     else nonki_mora_f0_set_feats(NULL, 0);
+    if (g_pitch && g_pitch_n == n_ids) nonki_mora_f0_set_pitch(g_pitch, (int)n_ids);
+    else nonki_mora_f0_set_pitch(NULL, 0);
 }
 
 // `say -v` 用: nonki_stream_init の直後に、予測器が出した値の集計（ホストの C の値と突き合わせる。nonkiTTS-dev の synth_once と同じ集計）を出す。
@@ -699,13 +752,13 @@ static void pf_log_after_init(void) {
 }
 
 // `say -v` 用: 区間ごとに、ids を記号に戻した列と、辞書経路の分かち書き（表層 / 読み / 発音 / アクセント）を出す。
-// 分かち書きは、ids を作る解析（nonki_kanji.c の nonki_kanji_to_ids_pf）と同じ入力・同じ規則でやり直して出す。
-//  - 入力は、鍵にする前に Open JTalk の text2mecab（半角 ASCII → 全角。sanoTTS-jp-2 の DLS-347）に通す。
+// 分かち書きは、ids を作る解析（nonki_kanji.c の nonki_kanji_to_ids_pfp）と同じ入力・同じ規則でやり直して出す。
+//  - 入力は、桁区切りのカンマを落とし、記号を読みへ替えてから Open JTalk の text2mecab（半角 ASCII → 全角。sanoTTS-jp-2 の DLS-347）に通す。
 //  - 解析は、小さいかなの直前で語を切らない規則つきの jdict_analyze_ex2（JDICT_ANALYZE_NO_SPLIT_BEFORE_SMALL_KANA。DLS-182）で行う。
 // そろえないと、ids を作る解析では 1 語の「ちょっと」が、表示だけ「ち|ょっと」と切れて、読みと表示が食い違って見える。
 // 表示のための解析のやり直しで、音（ids）には効かない。
-// g2p の直後・nonki_stream_init の前（arena が空いている間）に呼ぶ。text2mecab の写しと出力、Viterbi は arena の先頭を作業領域に使う
-// （写しと出力は鍵 key（スタック）を作り終えたら読まないので、Viterbi と重なってよい）。
+// g2p の直後・nonki_stream_init の前（arena が空いている間）に呼ぶ。前処理と Viterbi は arena の先頭を作業領域に使う
+// （前処理の結果は鍵 key（スタック）を作り終えたら読まないので、Viterbi と重なってよい）。
 static void log_verbose(const char *text, size_t n, int32_t n_ids) {
     if (g_lang_en) {   // DLS-305: 英語は漢字辞書の分かち書きが無い。ids の列（ホストの bake_en_ids_tool と比べる）だけ出す
         // 行は arena の先頭に書く（g2p の直後・nonki_stream_init の前で空いている。内部 SRAM の静的領域を足さない）。ids 1 個は 3 桁 + 空白で 4 B
@@ -728,7 +781,7 @@ static void log_verbose(const char *text, size_t n, int32_t n_ids) {
     }
     uint8_t key[NONKI_KANJI_KEY_MAX];
     size_t key_n = sizeof key;
-    if (n >= sizeof key) {   // ids の経路（nonki_kanji_to_ids_pf）と同じ上限。これで下の写しと出力が arena に収まる
+    if (n >= sizeof key) {   // ids の経路（nonki_kanji_to_ids_pfp）と同じ上限
         ESP_LOGW(TAG, "[SAY-V] 分かち書き: 鍵に符号化できない");
         return;
     }
@@ -736,13 +789,24 @@ static void log_verbose(const char *text, size_t n, int32_t n_ids) {
     size_t key_src_n = n;
 #ifndef NONKI_KANJI_NO_TEXT2MECAB   // ids の経路（nonki_kanji.c）と同じ条件。陽性対照専用（text2mecab を外したビルド）では、表示も外してそろえる
     {
-        // 写し（n+1 B）と出力（最大 3n+1 B。半角 ASCII 1 文字 = 全角 3 B）は arena の先頭に置く。n < NONKI_KANJI_KEY_MAX（1024）なので 4n+2 B <= 4,094 B。
-        _Static_assert(4u * NONKI_KANJI_KEY_MAX <= NONKI_ARENA_BYTES, "text2mecab の写しと出力が arena に収まらない");
+        // 写し（n+1 B）、記号を替えた文（m+1 B）、text2mecab の出力（最大 3m+1 B）を並べる。
+        // ids と同じ Viterbi 容量を使い、写しの後を 4 で割った容量に m+1 B が収まれば、出力も収まる。
+        _Static_assert(NONKI_ARENA_BYTES >= NONKI_KANJI_WORKBYTES - NONKI_KANJI_VITERBI_N + 16u * 1024u,
+                       "分かち書きの前処理に必要な Viterbi 領域が arena に収まらない");
+        const size_t vit_n = nonki_kanji_vitbytes(NONKI_ARENA_BYTES);
+        const size_t sym_cap = (vit_n - n - 1u) / 4u;
         char *in_copy = (char *)g_arena;
-        char *t2m_out = in_copy + n + 1;
+        char *symbol_text = in_copy + n + 1u;
         memcpy(in_copy, text, n);   // text は n バイトで渡され NUL 終端とは限らない（ids の経路と同じ）ので、NUL 終端の写しを渡す
         in_copy[n] = '\0';
-        if (text2mecab(t2m_out, 3u * n + 1u, in_copy) != TEXT2MECAB_RESULT_SUCCESS) {   // 失敗すると出力は空にされる
+        nonki_kanji_strip_digit_commas(in_copy);
+        const size_t m = nonki_kanji_read_symbols(symbol_text, sym_cap, in_copy);
+        if (m == (size_t)-1) {
+            ESP_LOGW(TAG, "[SAY-V] 分かち書き: 正規化できない");
+            return;
+        }
+        char *t2m_out = symbol_text + m + 1u;
+        if (text2mecab(t2m_out, 3u * m + 1u, symbol_text) != TEXT2MECAB_RESULT_SUCCESS) {   // 失敗すると出力は空にされる
             ESP_LOGW(TAG, "[SAY-V] 分かち書き: 正規化できない");
             return;
         }
@@ -754,7 +818,7 @@ static void log_verbose(const char *text, size_t n, int32_t n_ids) {
         ESP_LOGW(TAG, "[SAY-V] 分かち書き: 鍵に符号化できない");
         return;
     }
-    // 鍵を作り終えたので、写しと出力（arena の先頭）はもう読まない。次の Viterbi がその上に書いてよい。
+    // 鍵を作り終えたので、前処理の領域（arena の先頭）に Viterbi が書いてよい。
     jdict_token_t tok[NONKI_KANJI_MAX_TOK];
     const int nt = jdict_analyze_ex2(&g_dict, g_udict_ok ? &g_udict : NULL, key, key_n,
                                      g_arena, nonki_kanji_vitbytes(NONKI_ARENA_BYTES), tok, NONKI_KANJI_MAX_TOK,   // ids の経路と同じ容量
@@ -799,18 +863,8 @@ static void log_verbose(const char *text, size_t n, int32_t n_ids) {
 }
 
 
-// 文の終わり（。！？）の直後までを 1 区間として end を返す。無ければ末尾
 static const char *sentence_end(const char *b) {
-    if (g_lang_en) {   // DLS-305: 英語は「. ? !」の直後（次が空白か終わり）で切る。続く空白は次の区間の頭に残す（G2P が読み飛ばす）
-        for (const char *p = b; *p; ++p) {
-            if ((*p == '.' || *p == '?' || *p == '!') && (p[1] == '\0' || p[1] == ' ' || p[1] == '\n')) return p + 1;
-        }
-        return b + strlen(b);
-    }
-    for (const char *p = b; *p; ++p) {
-        if (strncmp(p, "。", 3) == 0 || strncmp(p, "！", 3) == 0 || strncmp(p, "？", 3) == 0) return p + 3;
-    }
-    return b + strlen(b);
+    return nk_tts_sentence_end(b, g_lang_en);
 }
 
 // DLS-283（nonkiTTS-dev DLS-540）: 実行者に渡したままのスペクトル側の仕事を待つ。発話を最後まで pull せずに捨てる（中断・エラー）ときは、arena・借りた領域・st を手放す前に必ず呼ぶ
@@ -891,7 +945,7 @@ static esp_err_t synthesize_normalized(const char *text, nk_tts_stream_cb_t on_s
     for (const char *p = sentence_end(text); *p && !cmd_inside; p = sentence_end(p)) cmd_inside = voicecmd_at(p, sentence_end(p)) != NULL;
     {
         // 分類: かな中間表現 / 辞書経路 / 拒否（csrc/g2p.h）。⚠️ この firmware の G2P は分類に関わらず
-        // 常に nonki_kanji_to_ids_pf（辞書経路。pf の声のときは文の情報の列も作る）を通る。ここは入力の種類を知らせるだけ。
+        // 常に nonki_kanji_to_ids_pfp（辞書経路。文の情報と拍の高低の列も作れる）を通る。ここは入力の種類を知らせるだけ。
         nonki_g2p_status why; int32_t eb;
         g_st.route = (int)nonki_g2p_classify(text, strlen(text), &why, &eb);
     }
@@ -949,10 +1003,10 @@ static esp_err_t synthesize_normalized(const char *text, nk_tts_stream_cb_t on_s
         nonki_arena a;
         nonki_arena_init(&a, g_arena, NONKI_ARENA_BYTES);
         nonki_stream st;
-        pf_arm(n_ids);   // DLS-247: init の中の予測器が使う文の情報の列（区間ごとに、その区間の g2p が作った列）
         voicecmd_pitch(semi, &pitch_warned);   // DLS-332: init の中の予測器が読む高さ（`###` が無ければ 0 = 今までと同じ）
         const float s_v = nk_rate_s_v_scaled((float)NONKI_S_V, rate_x100, speed);
         const int64_t t_init = esp_timer_get_time();
+        pf_arm(n_ids);   // 区間の G2P が作った文の情報と拍の高低
         const nonki_status init_status = nonki_stream_init(&st, &g_w, &a, g_ids, n_ids, s_v);
         if (init_status != NONKI_OK) {
             ESP_LOGE(TAG, "nonki_stream_init: %s（区間 %d / ids %d 個）", nonki_strerror(init_status), k + 1, (int)n_ids);
@@ -1203,9 +1257,10 @@ esp_err_t nk_tts_sing_render(const char *score, int key, int16_t **pcm_out, size
         nonki_arena_init(&a, g_arena, NONKI_ARENA_BYTES);
         nonki_stream st;
         g_pf_n = 0;
-        pf_arm(n_ids);                       // 文の情報の列は付けない（PC の試作と同じ。全部 0）
+        g_pitch_n = 0;
         nk_sing_arm(w, song, p, &voice);
         const int64_t t0 = esp_timer_get_time();
+        pf_arm(n_ids);   // 歌の ids には文の情報と拍の高低を付けない
         const nonki_status is = nonki_stream_init_sing(&st, &g_w, &a, g_ids, n_ids, (float)NONKI_S_V, NULL, &w->ctl);
         if (is != NONKI_OK || w->status != 0) {
             snprintf(rep->error, sizeof rep->error, "句 %d: init=%s 計画=%d（TTS のモーラ %d / 音 %d）", p + 1, nonki_strerror(is), w->status, w->n_mora, w->n);

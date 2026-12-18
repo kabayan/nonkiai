@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import build_userdict_region
+from check_talk_pack import build_talk_bundle
 import local_bundles
 import make_en_dict_region
 import make_voice_record
@@ -53,8 +54,9 @@ LOCAL_USERDICT_BLOB = "userdict_v5_20261129d.bin"    # 手元の声（pf）に�
 LOCAL_USERDICT_INFO = "userdict_v5_20261129d.json"   # その記録。userBinSha256・bytes は blob のもの、dictSha256 は blob が組にしている本辞書の SHA-256
 MAX_BLOB_BYTES = 16 * 1024 * 1024
 # DLS-308: ディスクの写し（flags/）の形の版。read_flags が読む項目を増やしたら 1 つ上げる（上げると、次の一覧で全部の bundle を 1 回取り直す）。
-# 1 = englishFront を読む版（DLS-306）。それより前の写しは版を持たない。
-FLAGS_FORMAT = 1
+# 1 = englishFront を読む版（DLS-306）。2 = userdicts を読む版。
+FLAGS_FORMAT = 2
+TALK_DIR = ROOT / "firmware/data/talk"
 MODEL_KEYS = ("SAAN_DEC_HEAD", "SAAN_G_EXCITE", "SAAN_PHRASE_RULE_SBV2", "SAAN_TAIL_PAUSE", "SAAN_INT8_ACT")
 RENAMED_PREFIX = "NONKI_"   # nonkiTTS-dev の model-builder の bundle は同じフラグを NONKI_ の名前で書く（値は同じ）
 
@@ -90,9 +92,10 @@ def number(value):
 
 
 def read_voice(flags):
-    """声ごとの値（f0Shape と voice.vnoise と、歌い方の値 voice.sing）を画面に通す。判定（励起つきで vnoise 無しの拒否など）は画面側で行う。
+    """声ごとの値（f0Shape、voice.vnoise、voice.sing、voice.f0Sd）を画面に通す。判定（励起つきで vnoise 無しの拒否など）は画面側で行う。
     voice.sing（DLS-291）は任意。あれば、声の記録の NKVS に入れる 6 値（vSlope・vIcpt・posHold・vibrato・level・key）だけを検査して sing で通す（keyAuto・keyByEar・measure は通さない）。
-    形が不正なら、vnoise と同じく一覧に出さない。写し（flags/）に voice.sing を読む前の旧い flags があれば、一覧の「キャッシュを消して取り直す」で作り直す。"""
+    voice.f0Sd があれば、NKVF に入れる float32 の値を f0Sd で通す。
+    値が不正な一式は一覧から外す。旧い flags の写しは、一覧の「キャッシュを消して取り直す」で作り直せる。"""
     out = {}
     shape = flags.get("f0Shape")
     if shape is not None:
@@ -114,6 +117,11 @@ def read_voice(flags):
             out["sing"] = make_voice_record.sing_values(voice["sing"])   # 同じく、build-flags の voice.sing は sing で通す
         except ValueError as error:
             raise BuilderError("bundle の voice.sing が不正です（" + str(error) + "）") from error
+    if isinstance(voice, dict) and voice.get("f0Sd") is not None:
+        try:
+            out["f0Sd"] = make_voice_record.f0sd_value(voice["f0Sd"])
+        except ValueError as error:
+            raise BuilderError("bundle の voice.f0Sd が不正です（" + str(error) + "）") from error
     return out
 
 
@@ -163,22 +171,52 @@ def read_userdict(flags, archive, names):
     return record
 
 
+def userdict_variants(flags, default, archive=None):
+    """喋り方の一覧を検査する。bundle を読むときは ZIP 内の名前と大きさも照らす。"""
+    if "userdicts" not in flags:
+        return None
+    rows = flags["userdicts"]
+    if not isinstance(rows, list) or not rows:
+        raise BuilderError("build-flags.json の userdicts が空または不正です")
+    variants, ids = [], set()
+    names = archive.namelist() if archive is not None else None
+    for index, row in enumerate(rows):
+        record = userdict_record(row)
+        if record is None:
+            raise BuilderError(f"userdicts[{index}] の sha256・bytes・dictSha256 が不正です")
+        way, name, file = row.get("id"), row.get("name"), row.get("file")
+        if (not isinstance(way, str) or not build_userdict_region.DIALECT_ID.fullmatch(way)
+                or way in ids or not isinstance(name, str) or not 1 <= len(name) <= 120
+                or not isinstance(file, str) or not file or file.endswith("/")
+                or type(row.get("default")) is not bool or type(row.get("pitch")) is not bool):
+            raise BuilderError(f"userdicts[{index}] の id・name・file・default・pitch が不正です")
+        if names is not None and (names.count(file) != 1 or archive.getinfo(file).file_size != record["bytes"]):
+            raise BuilderError(f"userdicts[{index}] の file が bundle に１つないか、大きさが一致しません")
+        ids.add(way)
+        variants.append({**record, "id": way, "name": name, "file": file, "default": row["default"], "pitch": row["pitch"]})
+    defaults = [row for row in variants if row["default"]]
+    if len(defaults) != 1 or defaults[0]["file"] != USERDICT_NAME or userdict_record(defaults[0]) != default:
+        raise BuilderError("userdicts の default は userdict と同じものが１つ必要です")
+    return variants
+
+
 def userdict_matches(blob, record):
     return len(blob) == record["bytes"] and hashlib.sha256(blob).hexdigest() == record["sha256"]
 
 
 def userdict_blob(bundle, record):
     """bundle（zip）の userdict.bin を取り出し、build-flags.json の userdict（一覧に載せた記録）の大きさ・SHA-256 と照らす。合わなければ配らない。"""
+    file = record.get("file", USERDICT_NAME)
     try:
         with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
-            if archive.namelist().count(USERDICT_NAME) != 1:
-                raise BuilderError("bundle に userdict.bin が１つありません。一覧を更新してください")
-            if archive.getinfo(USERDICT_NAME).file_size != record["bytes"]:   # 展開する前に大きさを見る
-                raise BuilderError("bundle の userdict.bin の大きさが build-flags.json の userdict.bytes と違います。一覧を更新してください")
-            blob = archive.read(USERDICT_NAME)
+            if archive.namelist().count(file) != 1:
+                raise BuilderError(f"bundle に {file} が１つありません。一覧を更新してください")
+            if archive.getinfo(file).file_size != record["bytes"]:   # 展開する前に大きさを見る
+                raise BuilderError(f"bundle の {file} の大きさが build-flags.json の userdict.bytes と違います。一覧を更新してください")
+            blob = archive.read(file)
     except (ValueError, KeyError, TypeError, AttributeError, EOFError, zlib.error,
             zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
-        raise BuilderError("bundle の userdict.bin を読めません") from error
+        raise BuilderError(f"bundle の {file} を読めません") from error
     if not userdict_matches(blob, record):
         raise BuilderError("取得したユーザー辞書が build-flags.json の userdict の大きさ・SHA-256 と一致しません。一覧を更新してください")
     return blob
@@ -225,6 +263,7 @@ def read_flags(bundle):
             if archive.getinfo("model-int8.bin").file_size != size:
                 raise BuilderError("bundle の重みの大きさと blobBytes が一致しません")
             userdict = read_userdict(flags, archive, names)
+            variants = userdict_variants(flags, userdict, archive)
             memo = read_memo(flags)
             # 出力頭の幅は、bundle の申告（SAAN_DEC_HEAD）でなく、重みの表の実テンソルで測る（表だけを読む。重み全体は展開しない）。測った結果（測れなかった理由も）は写しに残し、
             # 書けるかどうかの判定（dec_head_flags_problem）は一覧を作るたびにかける（256 でない bundle を、一覧を作るたびに取り直さない）。
@@ -233,6 +272,7 @@ def read_flags(bundle):
             front = read_english_front(flags)
             return {"blobBytes": size, "blobSha256": sha.lower(),
                     "model": {key: str(int(model[key])) for key in MODEL_KEYS}, "userdict": userdict,
+                    **({"userdicts": variants} if variants else {}),
                     **({"englishFront": front} if front else {}),
                     "decHead": {"width": measured["width"], "problem": measured["problem"]},
                     **read_voice(flags), **({"memo": memo} if memo else {})}
@@ -323,8 +363,10 @@ class ModelBuilder:
                     # decHead の鍵が無い写し = 出力頭の幅を測る前に作った flags（DLS-278。キーは run・updatedAt・大きさなので、幅が 512 でも気づけない）。使わずに bundle から測り直す。
                     or "decHead" not in flags or not dec_head_record(flags["decHead"])):
                 return None
+            if userdict_variants(flags, flags["userdict"]) != flags.get("userdicts"):
+                return None
             return flags
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, BuilderError):
             return None
 
     def fetch(self, path, limit):
@@ -377,6 +419,8 @@ class ModelBuilder:
             rev = rev if type(rev) is int and rev > 0 else 0
             if note or rev:
                 key += (hashlib.sha256(note.encode()).hexdigest()[:16] if note else "", rev)
+            if isinstance(run.get("userdictRev"), str):
+                key += (run["userdictRev"],)
             flags_path = "flags/" + hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest() + ".json"
             with self.lock:
                 flags = None if refresh else self.cache.get(key)
@@ -406,12 +450,15 @@ class ModelBuilder:
             model = models.get(str(run.get("modelId")), {})
             entry = {"run": identifier, "voice": model.get("label") or model.get("name") or run.get("modelId") or "名前なし",
                      "label": run.get("label") or identifier, "updatedAt": run.get("updatedAt"),
-                     **{key: value for key, value in flags.items() if key != "decHead"},     # decHead（測った幅の記録）は一覧に載せない（書けるものだけを載せる）
+                     **{key: value for key, value in flags.items() if key not in ("decHead", "userdicts")},     # decHead（測った幅の記録）は一覧に載せない（書けるものだけを載せる）
                      "downloadUrl": "/api/runs/" + identifier + "/model-int8.bin"}
             # bundle にユーザー辞書があれば、声のモデルと組で書けるように記録（sha256・bytes・dictSha256）と配る URL を載せる。無い run には鍵を付けない
             # （写しの flags は userdict: None を持つ）。
             if flags.get("userdict") and not flags.get("englishFront"):   # 英語の声には付けない（端末がユーザー辞書を開かない。DLS-316）
                 entry["userdict"] = {**flags["userdict"], "url": "/api/runs/" + identifier + "/userdict.bin"}
+                if flags.get("userdicts"):
+                    entry["userdicts"] = [{**row, "url": f"/api/runs/{identifier}/userdict-{row['id']}.bin"}
+                                          for row in flags["userdicts"]]
             else:
                 entry.pop("userdict", None)
             # 英語の声（englishFront を持つ bundle）には、組の英語の dict 区画を付ける（中継サーバの firmware/data/sanotts/en の 2 本が組と同じときだけ。DLS-306）
@@ -466,7 +513,7 @@ class ModelBuilder:
         self.cache_write(weights_path, data)
         return data
 
-    def userdict(self, identifier):
+    def userdict(self, identifier, dialect_id=None):
         """run の bundle のユーザー辞書を、書き込み画面が受ける領域イメージ（SUD1 のヘッダ 64 B + K1D1 の blob。0xFF の詰めなし）にして返す。
         ヘッダは tools/build_userdict_region.py の region_image で付ける（実装を 1 本にする）。重みと同じく、取った blob を build-flags.json の
         大きさ・SHA-256 と照らし、合わなければ配らない。model-builder には userdict.bin だけの取り口が無いので bundle（zip）を取る。
@@ -477,6 +524,13 @@ class ModelBuilder:
         if selected is None:
             raise BuilderError("この run には書き込める重みがありません。一覧を更新してください")
         record = selected.get("userdict")
+        variants = selected.get("userdicts", [])
+        if dialect_id is not None:
+            record = next((row for row in variants if row["id"] == dialect_id), None)
+            if record is None:
+                raise BuilderError("指定された喋り方のユーザー辞書がありません")
+        elif variants:
+            record = next(row for row in variants if row["default"])
         if not record:
             raise BuilderError("この run の bundle にはユーザー辞書がありません")
         path = "userdict/" + record["sha256"] + ".bin"
@@ -491,7 +545,7 @@ class ModelBuilder:
             blob = userdict_blob(self.fetch("api/models/runs/" + identifier + "/model-bundle.zip", MAX_BLOB_BYTES + 1024 * 1024), record)
             self.cache_write(path, blob)
         try:
-            return build_userdict_region.region_image(blob)
+            return build_userdict_region.region_image(blob, dialect_id=record.get("id"))
         except ValueError as error:
             raise BuilderError("bundle の userdict.bin をユーザー辞書の領域イメージにできません：" + str(error)) from error
 
@@ -618,8 +672,8 @@ def parse_partition_table(data):
 
 
 # 一式のファイルの名前 → 書く先の区画の名前（full_image の名前は flasher_args.json の key。書かれていない名前は、番地を含む区画だけを見る）。
-# webui/model-flasher-serial.js の FULL_OWNER と同じ。model_record は model の最後のセクタ（記録）に書く。
-FULL_OWNER = {"app": "factory", "model": "model", "model_record": "model", "dict": "dict", "stt32w": "stt32w", "userdict": "userdict"}
+# 配布する一式の名前と区画。model_record は model の最後のセクタに書く。
+FULL_OWNER = {"app": "factory", "model": "model", "model_record": "model", "dict": "dict", "stt32w": "stt32w", "userdict": "userdict", "font": "font"}
 
 
 def full_image_problem(files):
@@ -729,7 +783,7 @@ def full_image(board=BOARD_DEFAULT):
     config = json.loads((build / "flasher_args.json").read_text())
     settings = config["flash_settings"]
     names = {int(config[name]["offset"], 0): name for name in
-             ("bootloader", "app", "partition-table", "model", "dict", "stt32w", "model_record")
+             ("bootloader", "app", "partition-table", "model", "dict", "stt32w", "model_record", "font")
              if name in config}
     files, paths = [], {}
     for offset, filename in config["flash_files"].items():
@@ -755,14 +809,23 @@ class PrebuiltError(BuilderError):
     """firmware/prebuilt の一式が使えない（無い・build-info.json と実ファイルが合わない）。"""
 
 
-def local_userdict(reasons=None):
+LOCAL_USERDICT_VARIANTS = {
+    "standard": (LOCAL_USERDICT_BLOB, LOCAL_USERDICT_INFO, "standard"),
+    "man4-standard": ("userdict_man4_standard.bin", "userdict_man4_standard.json", "standard"),
+    "kansai": ("userdict_kansai.bin", "userdict_kansai.json", "kansai"),
+}
+
+
+def local_userdict(reasons=None, *, variant=None):
     """手元の声に組で付けるユーザー辞書（LOCAL_USERDICT_DIR の userdict_v5_20261129d.bin と userdict_v5_20261129d.json）。
     {"record": {sha256, bytes, dictSha256}, "image": 領域イメージ} を返す。record は model-builder の bundle の userdict と同じ形（sha256・bytes は blob の、
     dictSha256 は blob が組にしている本辞書の SHA-256）で、一覧の run に url を足して載せる。image は tools/build_userdict_region.py の region_image(blob)
     （SUD1 のヘッダ 64 B + blob。0xFF の詰めなし。ヘッダを付ける実装は 1 本だけ）。
     どちらのファイルも無いのは普通（公開物に無い場合など）なので、None を返して理由は出さない。片方だけ・読めない・json と blob の SHA-256 や大きさが合わない・
     dictSha256 の形が不正・blob が K1D1 でないときは、None を返し、付けられない理由を reasons に足す（呼び出し側が警告・エラーにする）。"""
-    blob_path, info_path = LOCAL_USERDICT_DIR / LOCAL_USERDICT_BLOB, LOCAL_USERDICT_DIR / LOCAL_USERDICT_INFO
+    blob_name, info_name, dialect = ((LOCAL_USERDICT_BLOB, LOCAL_USERDICT_INFO, None)
+                                     if variant is None else LOCAL_USERDICT_VARIANTS[variant])
+    blob_path, info_path = LOCAL_USERDICT_DIR / blob_name, LOCAL_USERDICT_DIR / info_name
     if not blob_path.exists() and not info_path.exists():
         return None
 
@@ -775,22 +838,22 @@ def local_userdict(reasons=None):
         blob = blob_path.read_bytes()
         info = json.loads(info_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        return refuse(f"{LOCAL_USERDICT_BLOB}・{LOCAL_USERDICT_INFO} を読めません（{error}）")
+        return refuse(f"{blob_name}・{info_name} を読めません（{error}）")
     if not isinstance(info, dict):
-        return refuse(f"{LOCAL_USERDICT_INFO} の形が不正です")
+        return refuse(f"{info_name} の形が不正です")
     digest, listed, pair = hashlib.sha256(blob).hexdigest(), info.get("userBinSha256"), info.get("dictSha256")
     if not isinstance(listed, str) or not SHA256.fullmatch(listed) or listed.lower() != digest:
-        return refuse(f"{LOCAL_USERDICT_INFO} の userBinSha256 が {LOCAL_USERDICT_BLOB} の SHA-256 と違います")
+        return refuse(f"{info_name} の userBinSha256 が {blob_name} の SHA-256 と違います")
     if type(info.get("bytes")) is not int or info["bytes"] != len(blob):
-        return refuse(f"{LOCAL_USERDICT_INFO} の bytes が {LOCAL_USERDICT_BLOB} の大きさ（{len(blob):,} B）と違います")
+        return refuse(f"{info_name} の bytes が {blob_name} の大きさ（{len(blob):,} B）と違います")
     if not isinstance(pair, str) or not SHA256.fullmatch(pair):
-        return refuse(f"{LOCAL_USERDICT_INFO} の dictSha256（組の本辞書の SHA-256）が不正です")
+        return refuse(f"{info_name} の dictSha256（組の本辞書の SHA-256）が不正です")
     if not 0 < len(blob) <= MAX_BLOB_BYTES:
-        return refuse(f"{LOCAL_USERDICT_BLOB} の大きさ（{len(blob):,} B）が不正です")
+        return refuse(f"{blob_name} の大きさ（{len(blob):,} B）が不正です")
     try:
-        image = build_userdict_region.region_image(blob)
+        image = build_userdict_region.region_image(blob, dialect_id=dialect)
     except ValueError as error:
-        return refuse(f"{LOCAL_USERDICT_BLOB}：{error}")
+        return refuse(f"{blob_name}：{error}")
     return {"record": {"sha256": digest, "bytes": len(blob), "dictSha256": pair.lower()}, "image": image}
 
 
@@ -808,6 +871,7 @@ def local_runs(english=True):
         voices += local_bundles.voices(LOCAL_EN_DIR, warnings)
     reasons = []
     userdict = local_userdict(reasons) if voices else None            # 声が 1 つも無いときは、付ける先が無いので、ユーザー辞書の理由は出さない
+    variants = {key: local_userdict(reasons, variant=key) for key in LOCAL_USERDICT_VARIANTS} if userdict else {}
     warnings.extend(reason + "。手元の声にユーザー辞書を付けません" for reason in reasons)
     for item in voices:
         flags = item["flags"]
@@ -815,20 +879,32 @@ def local_runs(english=True):
         label = f"{item['voice'].removesuffix('-en-r256')} (EN)" if english else "sanoTTS-jp v5（手元の重み）"
         run = {"run": item["id"], "voice": item["voice"], "label": label,
                "updatedAt": item["updatedAt"], "blobBytes": flags["blobBytes"], "blobSha256": flags["blobSha256"],
-               "model": dict(flags["model"]), "vnoise": flags["voice"]["vnoise"], "source": "local",
+               "model": dict(flags["model"]), "source": "local",
                "downloadUrl": "/api/runs/" + item["id"] + "/model-int8.bin"}
-        if "sing" in flags["voice"]:      # 重みの隣の sing-meta.json があるとき（local_bundles.sing_meta）。model-builder の run と同じ形（検査済みの 6 値）で通す
-            run["sing"] = make_voice_record.sing_values(flags["voice"]["sing"])
+        try:
+            run.update(read_voice(flags))
+        except BuilderError as error:
+            warnings.append(f"{item['id']}：{error}")
+            continue
         if english:
             # 英語の声には組の英語の dict 区画を付ける（ユーザー辞書は日本語の本辞書の組なので付けない）。作れなければ声を出さずに理由を出す
             try:
                 run["englishFront"] = flags["englishFront"]
-                run["enDict"] = {**en_dict_record(en_dict_region(flags["englishFront"])), "url": "/api/runs/" + item["id"] + "/dict.bin"}
+                record = en_dict_record(en_dict_region(flags["englishFront"]))
+                run["enDict"] = {**record, "url": f"/api/dict-en/{record['sha256']}.bin"}
             except BuilderError as error:
                 warnings.append(f"{item['id']}：{error}")
                 continue
         elif userdict:
-            run["userdict"] = {**userdict["record"], "url": "/api/runs/" + item["id"] + "/userdict.bin"}
+            standard_key = "man4-standard" if item["voice"] == "man4-v5-r256" and variants["man4-standard"] else "standard"
+            standard = variants[standard_key]
+            run["userdict"] = {**standard["record"], "url": f"/api/userdict/{standard_key}.bin"}
+            if kansai := variants["kansai"]:
+                run["userdicts"] = [
+                    {**run["userdict"], "id": "standard", "name": "標準語", "default": True, "pitch": False},
+                    {**kansai["record"], "url": "/api/userdict/kansai.bin",
+                     "id": "kansai", "name": "関西弁", "default": False, "pitch": True},
+                ]
         runs.append(run)
     return {"runs": runs, "warnings": warnings}
 
@@ -896,7 +972,9 @@ def local_userdict_region(identifier):
     if "englishFront" in item["flags"]:
         raise BuilderError("英語の声にはユーザー辞書がありません")
     reasons = []
-    userdict = local_userdict(reasons)
+    userdict = (local_userdict(reasons, variant="man4-standard") if item["voice"] == "man4-v5-r256" else None)
+    if userdict is None:
+        userdict = local_userdict(reasons)
     if userdict is None:
         raise BuilderError("この声に組のユーザー辞書がありません" + ("（" + "。".join(reasons) + "）" if reasons else ""))
     return userdict["image"]
@@ -1352,11 +1430,26 @@ def page_version(root=ROOT):
     return text if done.returncode == 0 and VERSION_RE.fullmatch(text) else None
 
 
+def talk_bundle():
+    try:
+        return build_talk_bundle(TALK_DIR)
+    except (OSError, ValueError) as error:
+        raise BuilderError(f"台本を配れません：{error}") from error
+
+
+def talk_listing():
+    if not any(TALK_DIR.glob("*.bin")):
+        return {"packs": []}
+    data, packs = talk_bundle()
+    return {"packs": [{"id": "bundle", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                       "dialects": list(packs), "count": packs["standard"][0], "url": "/api/talk/bundle.bin"}]}
+
+
 def make_handler(builder, host="127.0.0.1", port=8095, static=False, version=None):
     """version: /api/version.json が返す画面の版。None なら問い合わせのたびに page_version() で git から読む（DLS-298。公開サイトの書き出しは
     .git の無い木で動くので、tools/export_static.py が元のコミットの版を渡す）。
     static=True のときは、静的なファイルに書き出す応答（公開サイト用）を返す。model-builder は使わず、builder・refresh の指定も受けない。
-    違いは次の 2 つだけ: /api/config.json は {"builder": "", "static": true}（画面が model-builder の欄を出さない目印）、
+    公開用の違い: /api/config.json は {"builder": "", "static": true}（画面が model-builder の欄を出さない目印）、
     /api/runs.json は手元の声だけ（model-builder が未設定という警告も出さない）。手元の声でない run の重みとユーザー辞書は 404。"""
     builders = {builder.base_url: builder}
     builders_lock = threading.Lock()
@@ -1498,6 +1591,30 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False, version=Non
                         self.send_json(404, {"error": "ユーザー辞書（" + USERDICT_FILE + "）が見つかりません"})
                         return
                     self.send_data(200, filename.read_bytes(), "application/octet-stream")
+                elif (match := re.fullmatch(r"/api/userdict/([a-z0-9-]+)\.bin", path)):
+                    key = match[1]
+                    record = local_userdict(variant=key) if key in LOCAL_USERDICT_VARIANTS else None
+                    if record is None:
+                        self.send_json(404, {"error": "指定されたユーザー辞書はありません"})
+                    else:
+                        self.send_data(200, record["image"], "application/octet-stream")
+                elif (match := re.fullmatch(r"/api/dict-en/([0-9a-f]{64})\.bin", path)):
+                    # 同じ英語の前処理を使う声は、ハッシュで同じ配布ファイルを参照する。
+                    catalog = local_runs()
+                    run = next((r for r in catalog["runs"] if r.get("enDict", {}).get("sha256") == match[1]), None)
+                    if run is None:
+                        self.send_json(404, {"error": "指定された英語の辞書はありません"})
+                    else:
+                        data = en_dict_region(run["englishFront"])
+                        self.send_data(200, data, "application/octet-stream")
+                elif path == "/api/talk.json":
+                    self.send_json(200, talk_listing())
+                elif path.startswith("/api/talk/"):
+                    if path != "/api/talk/bundle.bin" or not any(TALK_DIR.glob("*.bin")):
+                        self.send_json(404, {"error": "指定された台本がありません"})
+                    else:
+                        data, _ = talk_bundle()
+                        self.send_data(200, data, "application/octet-stream")
                 elif path == "/api/wake.json":
                     self.send_json(200, wake_listing())
                 elif path.startswith("/api/wake/"):
@@ -1577,15 +1694,16 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False, version=Non
                         self.send_json(400, {"error": str(error)})
                         return
                     self.send_data(200, selected_builder.en_dict(identifier), "application/octet-stream")
-                elif path.startswith("/api/runs/") and path.endswith("/userdict.bin"):
+                elif (userdict := re.fullmatch(r"/api/runs/(?:(.*)/)?userdict(?:-([^/]+))?\.bin", path)):
                     # model-builder の bundle のユーザー辞書（SUD1 のヘッダを付けた領域イメージ）。一覧の run の userdict.url が指す。
                     # 大きさ・SHA-256 が build-flags.json と合わない・K1D1 でないときは理由つきで断る（502）。
                     # 手元の声（local-…）は model-builder に取りに行かず、手元の組のユーザー辞書（userdict_v5_20261129d.bin）を同じ形で配る（重みと同じ）。
-                    identifier = path[len("/api/runs/"):-len("/userdict.bin")]
+                    identifier, dialect_id = userdict.groups()
+                    identifier = identifier or ""
                     if not RUN_ID.fullmatch(identifier):
                         self.send_json(400, {"error": "run の名前が不正です"})
                         return
-                    local = local_userdict_region(identifier)
+                    local = local_userdict_region(identifier) if dialect_id is None else None
                     if local is not None:
                         self.send_data(200, local, "application/octet-stream")
                         return
@@ -1597,7 +1715,7 @@ def make_handler(builder, host="127.0.0.1", port=8095, static=False, version=Non
                     except ValueError as error:
                         self.send_json(400, {"error": str(error)})
                         return
-                    self.send_data(200, selected_builder.userdict(identifier), "application/octet-stream")
+                    self.send_data(200, selected_builder.userdict(identifier, dialect_id), "application/octet-stream")
                 else:
                     self.send_json(404, {"error": "指定されたページはありません"})
             except PermissionError as error:

@@ -16,6 +16,7 @@ esp_err_t nk_tts_init(void);
 bool nk_tts_is_ready(void);
 // DLS-305: 書き込まれた重みが英語の声（語彙 85）か。nk_tts_init の後に決まる（初期化を止めた端末でも重みが開けていれば決まる）。
 bool nk_tts_lang_en(void);
+bool nk_tts_userdict_kansai(void);
 typedef struct {
     int dec_head, g_excite, phrase_rule_sbv2, tail_pause, int8_act;
 } nk_model_flags_t;
@@ -30,6 +31,7 @@ typedef struct {
     double k, center_hz, lo_hz, hi_hz, tau_ms;
     float vnoise;
 } nk_tts_params_t;
+float nk_tts_f0sd(int *source);      // 今効いている sd。source は 0 = なし / 1 = 記録 / 2 = 表（NULL 可）
 nk_tts_params_t nk_tts_params(void);   // 今効いている値（排他つきで 1 回コピー）
 // 起動の画面の声の識別（DLS-162）。name = 記録の NKVN の名前（記録が合ったときだけ。無ければ NULL）。
 // sha8 = model の blob の SHA-256 の先頭 8 桁（記録が合えば記録の SHA-256、記録が無い・壊れている・合わないときは blob から求めた値。

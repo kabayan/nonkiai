@@ -9,13 +9,14 @@ set(IDF_TARGET "esp32s3" CACHE STRING "IDF target" FORCE)
 # ---- sanoTTS-jp（端末の日本語音声合成）----
 # sanoTTS-jp のソースの置き場所。既定はリポジトリ内の写し third_party/sanoTTS-jp（DLS-151。ビルドが読むファイルだけ）。
 # 手元の nonkiTTS-dev（旧 sanoTTS-jp-2）を直接使うときは -DSANOTTS_DIR=<絶対パス> を渡す（改名後の版。旧い sanoTTS-jp-2 の SAAN_ / saan_ の版では読めない）。
-# 写したコミット: ab4d4be2521b68e5a05aa2531e85a498f9ad3c5c（2026-12-09。コアの歌の入口 nonki_sing_ctl、nonkiTTS-dev の DLS-542）。その前は f624d1a2b769703e1c54a4db705d917572f73982（nonkiTTS-dev の origin/main。2026-12-08 に上流のブランチ stackchan-speed から早送りで入れた。= 下の aee3d70 に、StackChan の速さと PIE の直し〔DLS-540〕を名前付きのフラグの下に足したもの。フラグを 1 つも定義しなければ aee3d70 と同じ動作で、AtomS3R・EchoS3R の既定のビルドは 1 つも渡さない。StackChan のビルドだけが、project() の後に渡す）。その前に写したのは aee3d7048632d4410e911a7fd19ce0dc2629556c（nonkiTTS-dev の origin/main。幅 256 の声と、man6qx の疑問符の区間〔mora.qext、nonki_mora_qext・NONKI_GDF_MCX〕、疑問文の上がり〔nonki_stream_set_qrise。コアの既定は無効で、このファームは nk_tts.c の qrise_apply が板の既定値（+4 半音・語尾 +7 dB）で、話す合成の区間ごとに呼ぶ。歌では呼ばない〕を含む。その前は 8085c1e1ffa00e4eb19e660b63e96efa8b42894f〔pf の声の予測器 = csrc/pred_feats.c を含む〕、さらにその前は fed12f7741fb0c42a16f76a537cee292569a0fe5、その前は sanoTTS-jp-2 の 799ebb3b952e3b1f52c55c2ee6f8d0a0b1d466f6）。写し直しは tools/sync_sanotts.py。
+# 写したコミット: c14ec118df3bf57d659cedf261bd476e786a81f2（2026-12-18、nonkiTTS-dev の DLS-673 の記号の読み）。その前は fe60b6b333f46f478cffaa8b29543a3942136399（2026-12-18、nonkiTTS-dev の DLS-669 桁区切りのカンマ）。その前は 2040e04080e854588cc494b6be4d8ecebb090129（2026-12-16、nonkiTTS-dev の DLS-642 / DLS-646 / DLS-657 の拍の高低、DLS-665 の見出しの予約）。その前は ab4d4be2521b68e5a05aa2531e85a498f9ad3c5c（2026-12-09。コアの歌の入口 nonki_sing_ctl、nonkiTTS-dev の DLS-542）。その前は f624d1a2b769703e1c54a4db705d917572f73982（nonkiTTS-dev の origin/main。2026-12-08 に上流のブランチ stackchan-speed から早送りで入れた。= 下の aee3d70 に、StackChan の速さと PIE の直し〔DLS-540〕を名前付きのフラグの下に足したもの。フラグを 1 つも定義しなければ aee3d70 と同じ動作で、AtomS3R・EchoS3R の既定のビルドは 1 つも渡さない。StackChan のビルドだけが、project() の後に渡す）。その前に写したのは aee3d7048632d4410e911a7fd19ce0dc2629556c（nonkiTTS-dev の origin/main。幅 256 の声と、man6qx の疑問符の区間〔mora.qext、nonki_mora_qext・NONKI_GDF_MCX〕、疑問文の上がり〔nonki_stream_set_qrise。コアの既定は無効で、このファームは nk_tts.c の qrise_apply が板の既定値（+4 半音・語尾 +7 dB）で、話す合成の区間ごとに呼ぶ。歌では呼ばない〕を含む。その前は 8085c1e1ffa00e4eb19e660b63e96efa8b42894f〔pf の声の予測器 = csrc/pred_feats.c を含む〕、さらにその前は fed12f7741fb0c42a16f76a537cee292569a0fe5、その前は sanoTTS-jp-2 の 799ebb3b952e3b1f52c55c2ee6f8d0a0b1d466f6）。写し直しは tools/sync_sanotts.py。
 set(SANOTTS_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/sanoTTS-jp" CACHE PATH "sanoTTS-jp sources")
 list(APPEND EXTRA_COMPONENT_DIRS "${SANOTTS_DIR}/esp32/components/nonkitts_core")
 
-# nonkiKWS-dev d5e86cc3 (旧 stt32): components are copied with tools/sync_stt32.py.
+# nonkiKWS-dev ead70f85 (旧 stt32): components are copied with tools/sync_stt32.py.
 set(NONKIKWS_DIR "${CMAKE_CURRENT_LIST_DIR}/third_party/stt32/firmware/components")
-list(APPEND EXTRA_COMPONENT_DIRS "${NONKIKWS_DIR}/nonkikws" "${NONKIKWS_DIR}/nonkikws_wakehubert")
+list(APPEND EXTRA_COMPONENT_DIRS "${NONKIKWS_DIR}/nonkikws" "${NONKIKWS_DIR}/nonkikws_wakehubert"
+     "${NONKIKWS_DIR}/dtmf_link" "${NONKIKWS_DIR}/nonkikws_talk")
 set(NONKIKWS_WAKEHUBERT_EMBED_WEIGHTS OFF CACHE BOOL "Read nonkikws weights from stt32w" FORCE)
 # 既定の起動語モデルは 21 出力（17 の intent + 起動語 + 「歌って」 + 「ありがとう」 + 「物語」。nonkiKWS-dev DLS-1125 / DLS-1127 / DLS-1128 / DLS-1133）。
 # モデルの置き場は data/stt32/sing/（qlayout.h と weights_partition.bin の組。WKH3。起動語は「のんきちゃん」だけ）。data/stt32/wake/ の「ずんだもん」「つくよみちゃん」の重みは
@@ -105,7 +106,7 @@ endif()
 
 # ---- StackChan だけのコアのフラグ（DLS-283。nonkiTTS-dev DLS-540。一覧と理由は cmake/nk_core_flags.cmake）----
 # StackChan（Quad PSRAM・D-cache 64 KiB）は、AtomS3R と同じコアの経路のままだと合成が間に合わず声が途切れる（長文で定常 xRT 1.28〜1.37・アンダーラン 72〜76）。
-# 写したコア（nonkiTTS-dev ab4d4be）は、速さと PIE の直しを名前付きのフラグの下に持つ。StackChan のビルドだけが、ここでそれを渡す。AtomS3R・EchoS3R の既定のビルドは、ここで何も渡さない
+# 写したコア（nonkiTTS-dev c14ec118df3bf57d659cedf261bd476e786a81f2）は、速さと PIE の直しを名前付きのフラグの下に持つ。StackChan のビルドだけが、ここでそれを渡す。AtomS3R・EchoS3R の既定のビルドは、ここで何も渡さない
 # （コアのどのフラグも未定義 = aee3d70 と同じ動作。コンパイルのコマンドも変わらない）。
 # コアのフラグは PRIVATE（コアの翻訳単位だけ）。次の 3 つは、コアとつなぎ（sanotts_embed。nk_tts.c が内部 SRAM を借り、nonki_dualcore.c が実行者のタスクを作る）に同じ値で渡す:
 #   NONKI_SPEC_ASYNC（option NK_TTS_SPEC_ASYNC。既定は前提が揃えば ON）・NONKI_GRU_RECURRENT_SRAM（常に）・NONKI_HOUT_QX_SCRATCH（一覧のとおり、つなぎにも）。
@@ -288,4 +289,21 @@ if(NK_MODEL_BIN AND NK_MODEL_RECORD_BIN AND EXISTS "${NK_MODEL_RECORD_BIN}")
     esptool_py_flash_target_image(flash model_record "${_record_offset}" "${NK_MODEL_RECORD_BIN}")
 elseif(NK_MODEL_BIN)
     message(WARNING "Model record is absent; flash will not update voice parameters/name: ${NK_MODEL_RECORD_BIN}")
+endif()
+
+# 台本は単独のターゲットに登録する。flash / flasher_args.json には登録しない。
+partition_table_get_partition_info(_talk_size "--partition-name talk" "size")
+idf_build_get_property(_talk_python PYTHON)
+set(_talk_image "${CMAKE_BINARY_DIR}/talk-flash.bin")
+add_custom_target(nonki_check_talk
+    COMMAND "${_talk_python}" "${CMAKE_CURRENT_LIST_DIR}/../tools/check_talk_pack.py"
+            --build "${CMAKE_CURRENT_LIST_DIR}/data/talk" --capacity "${_talk_size}" "${_talk_image}"
+    VERBATIM)
+idf_component_get_property(_talk_main_args esptool_py FLASH_ARGS)
+idf_component_get_property(_talk_sub_args esptool_py FLASH_SUB_ARGS)
+esptool_py_flash_target(talk-flash "${_talk_main_args}" "${_talk_sub_args}")
+esptool_py_flash_to_partition(talk-flash talk "${_talk_image}")
+add_dependencies(talk-flash nonki_check_talk)
+if(TARGET encrypted-talk-flash)
+    add_dependencies(encrypted-talk-flash nonki_check_talk)
 endif()

@@ -6,6 +6,8 @@
 #include <cstring>
 #include <M5Unified.hpp>
 #include "esp_heap_caps.h"
+#include "miniz.h"
+#include "talk_bundle.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -14,6 +16,11 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "nonkikws.h"
+#include "nonkikws_talk.h"
+#include "dtmf_link.h"
+#include "esp_mac.h"
+#include "esp_partition.h"
+#include "talk_speech.h"
 #include "nonkikws_wakehubert.h"
 
 #include "audio_cue.h"
@@ -52,7 +59,7 @@ constexpr uint32_t kWakeMaxRank = 2;
 // 聞き取りも同じ値を使う。
 constexpr int kStandbyMicPriority = 7; // stt32 infer is 5, worker 6 (core 1), pump max-1 (core 1)
 // Standby: 起動語の待受がマイクを持っている（stt32 DLS-1082）。聞き取り中ではないので nk_voice_listen_busy は false を返す。
-enum class ListenState { Idle, Capture, Reply, SilentReply, Failed, Standby };
+enum class ListenState { Idle, Capture, Reply, SilentReply, Failed, Standby, Talk };
 std::atomic<ListenState> s_state{ListenState::Idle};
 std::atomic<uint8_t> s_ir_direction{NK_IR_AUTO_NONE};
 std::atomic<bool> s_ready{false}, s_sampling{false}, s_pcm_error{false};
@@ -64,6 +71,25 @@ std::atomic<bool> s_wake_request{false};
 std::atomic<const char *> s_standby_failure{""};
 std::atomic<uint32_t> s_wake_infers{0}, s_wake_busy_max_us{0};
 QueueHandle_t s_results = nullptr;
+// DLS-349: 0 は要求なし、1 は会話、2 以降は台詞 ID と quiet の組。
+std::atomic<unsigned> s_talk_request{0};
+std::atomic<bool> s_talk_stop{false}, s_talk_end{false};
+std::atomic<uint32_t> s_talk_display{0};
+talk_pack_t s_talk_pack{};
+std::atomic<unsigned> s_talk_count{0};
+const uint8_t *s_talk_bundle = nullptr;
+size_t s_talk_bundle_size = 0;
+uint8_t *s_talk_expanded = nullptr;
+ReplySet s_talk_loaded_for = ReplySet::English;
+bool s_talk_is_kansai = false;
+QueueHandle_t s_talk_events = nullptr;
+static StaticQueue_t s_talk_events_control;
+static uint8_t s_talk_event_data[8 * sizeof(nonkikws_talk_event_t)];
+esp_partition_mmap_handle_t s_talk_map{};
+uint32_t s_announced_ms = 0;
+const char *s_talk_filler_source = nullptr;
+char s_talk_filled_text[sizeof(talk_node_t::text) + nk_reply::kEditMax + sizeof("、")];
+constexpr float kTalkComponentDbfs = -6;
 int8_t s_previous_ir_request[4] = {-1, -1, -1, -1};
 int8_t s_previous_greeting[2] = {-1, -1};
 int8_t s_previous_story = -1;  // DLS-335: 物語は直前と違う 1 話
@@ -74,7 +100,7 @@ bool s_capture_dump;
 // 区間の時刻（DLS-185）。wake の受け渡しは s_wake_request と同じ順序で行う。
 static std::atomic<int64_t> s_wake_win_close_us{0}, s_wake_result_us{0}, s_standby_left_us{0};
 static std::atomic<bool> s_listen_by_wake{false};
-// Mic_Class copies into these buffers; they are not I2S DMA destinations.
+// I2S owns its DMA buffers. Mic_Class copies PCM into this PSRAM heap.
 int16_t *s_pcm_buffers = nullptr;
 size_t s_pcm_next = 0;
 bool s_pcm_queued = false;
@@ -122,6 +148,7 @@ static bool configure_codec()
     constexpr uint8_t kEs7210 = 0x40;
     const uint8_t kGain = step.es7210_gain;
     bool ok = true;
+    // M5GFX moves these bytes through the I2C FIFO synchronously in the calling task.
     for (const uint8_t reg : {uint8_t{0x43}, uint8_t{0x44}}) {
         uint8_t actual = 0;
         if (!m5::In_I2C.writeRegister8(kEs7210, reg, kGain, 400000)
@@ -235,6 +262,10 @@ static esp_err_t flush_pcm(void *)
 
 static void on_result(void *, const nonkikws_result_t *result)
 {
+    if (s_state.load() == ListenState::Talk) {
+        nonkikws_talk_on_result(nullptr, result);
+        return;
+    }
     // Contract §8: value copy only; playback and lifecycle calls stay in nk_listen.
     if (xQueueSend(s_results, result, 0) != pdTRUE) s_result_overflow.store(true);
 }
@@ -278,7 +309,69 @@ static void dump_pcm()
     printf("@LISTEN_PCM_END %lu\n", static_cast<unsigned long>(s_seq));
 }
 
-static void listen_task(void *)
+static void standby_close_speaker()
+{
+    voice_player_before_speaker_end();
+    M5.Speaker.end();
+}
+
+#if CONFIG_NK_BOARD_STACKCHAN
+// The song load also runs on the 4 KiB NimBLE host stack. Allow 2 KiB more
+// for NVS writes and their error logging, within the observed 11 KiB free block.
+constexpr uint32_t kListenFlashStackBytes = 6 * 1024;
+
+template <typename Result>
+static Result run_listen_flash(Result (*operation)(), Result no_memory)
+{
+    struct Request {
+        Result (*operation)();
+        Result result;
+        TaskHandle_t waiter;
+    } request{operation, no_memory, xTaskGetCurrentTaskHandle()};
+    const auto run = [](void *arg) {
+        auto &req = *static_cast<Request *>(arg);
+        req.result = req.operation();
+        xTaskNotifyGive(req.waiter);
+        vTaskDelete(nullptr);
+    };
+    // The default task allocator uses internal RAM. Both tasks run on core 0.
+    if (xTaskCreatePinnedToCore(run, "nk_listen_flash", kListenFlashStackBytes,
+                                &request, 3, nullptr, 0) != pdPASS) return no_memory;
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return request.result;
+}
+
+static void listen_reaper(void *)
+{
+    uint32_t target = 0;
+    xTaskNotifyWait(0, 0, &target, portMAX_DELAY);
+    if (target) vTaskDeleteWithCaps(reinterpret_cast<TaskHandle_t>(target));
+    vTaskDelete(nullptr);
+}
+#else
+template <typename Result>
+static Result run_listen_flash(Result (*operation)(), Result)
+{
+    return operation();
+}
+#endif
+
+static void finish_listen_task([[maybe_unused]] void *reaper)
+{
+    const auto min_free = uxTaskGetStackHighWaterMark(nullptr);
+    ESP_LOGI("nk-main", "[STACK] nk_listen size=%u min_free=%u", (unsigned)nk::kListenStackBytes, (unsigned)min_free);
+#if CONFIG_NK_BOARD_STACKCHAN
+    // IDF's WithCaps self-delete aborts if it can't allocate a cleanup task.
+    // The reserved reaper can free both allocations as soon as we leave core 0.
+    xTaskNotify(static_cast<TaskHandle_t>(reaper),
+                reinterpret_cast<uintptr_t>(xTaskGetCurrentTaskHandle()), eSetValueWithOverwrite);
+    vTaskSuspend(nullptr);
+#else
+    vTaskDelete(nullptr);
+#endif
+}
+
+static void listen_task(void *reaper)
 {
     // 区間の時刻（DLS-185）。取れなかった境目は 0 のまま残す。
     const int64_t task_start = esp_timer_get_time();
@@ -315,8 +408,7 @@ static void listen_task(void *)
         if (s_capture_dump && !s_dump_buffer) ESP_LOGW(kTag, "PCM dump allocation failed; listening continues");
         s_dump_count = 0;
         s_dump_skip = kSampleRate * 300 / 1000;
-        voice_player_before_speaker_end();  // DLS-246: end の後の暗黙の begin（playRaw / tone）が REG32 を 0xFF に戻しても、M5 の音量 255 × 0xFF にならないよう、M5 の音量を v へ戻す
-        M5.Speaker.end();
+        standby_close_speaker();
         mic_touched = true;
         auto mic = M5.Mic.config();
         mic.sample_rate = kSampleRate;
@@ -466,21 +558,26 @@ static void listen_task(void *)
         voice_player_listen_release();
         s_ir_direction.store(NK_IR_AUTO_NONE, std::memory_order_relaxed);
         s_state.store(ListenState::Failed, std::memory_order_release);
-        const auto min_free = uxTaskGetStackHighWaterMark(nullptr);
-        ESP_LOGI("nk-main", "[STACK] nk_listen size=%u min_free=%u", (unsigned)nk::kListenStackBytes, (unsigned)min_free);
-        vTaskDelete(nullptr);
+        finish_listen_task(reaper);
         return;
     }
 
     char greeting[NK_VOICE_TEXT_MAX_LEN] = {};
     if (intent == NK_LISTEN_NAME) nk_voice_config_build_greeting(greeting, sizeof(greeting));
     const bool send_ir = nk_listen_mode_sends_ir(mode);
-    const bool en = nk_tts_lang_en();   // DLS-311: 英語の声の端末は英語で返事する（聞き取る命令の語は日本語のまま）
+    const ReplySet set = nk_voice_config_reply_set();
     int story_index = 0;   // DLS-338: 物語の番号（直前と違う 1 話）
     char reply[kListenReplyBytes] = {};  // DLS-222: 天気の文（東京で約 210 B、最長 381 B）が収まる大きさ
     bool reply_built;
     const char *configured = send_ir ? nk_voice_config_get_listen_reply(intent) : nullptr;
-    if (configured && std::strcmp(configured, nk_listen_ir_request(intent, 0, en)) != 0) {
+    const bool plush_start = mode == NK_LISTEN_MODE_PLUSH && intent == NK_LISTEN_START;
+    bool talk_requested = false;
+    if (plush_start) {
+        if (!nk_voice_config_get_volume()) ESP_LOGI(kTag, "消音中のため会話を始めません");
+        else if (nk_tts_lang_en() || !s_talk_count.load()) std::strcpy(reply, nk_listen_talk_unavailable(set));
+        else talk_requested = true;
+        reply_built = true;
+    } else if (configured && std::strcmp(configured, nk_listen_ir_request(intent, 0, set)) != 0) {
         const int written = snprintf(reply, sizeof(reply), "%s", configured);
         reply_built = written >= 0 && static_cast<size_t>(written) < sizeof(reply);
     } else if (send_ir && intent <= NK_LISTEN_LEFT) {
@@ -488,7 +585,7 @@ static void listen_task(void *)
         do {
             index = nk_listen_choose_ir_request_index(intent, esp_random(), s_previous_ir_request[intent]);
         } while (index < 0);
-        const int written = snprintf(reply, sizeof(reply), "%s", nk_listen_ir_request(intent, index, en));
+        const int written = snprintf(reply, sizeof(reply), "%s", nk_listen_ir_request(intent, index, set));
         reply_built = written >= 0 && static_cast<size_t>(written) < sizeof(reply);
         if (reply_built) s_previous_ir_request[intent] = static_cast<int8_t>(index);
     } else if (mode == NK_LISTEN_MODE_PLUSH && (intent == NK_LISTEN_UP || intent == NK_LISTEN_DOWN)) {
@@ -496,11 +593,11 @@ static void listen_task(void *)
         const uint8_t volume = nk_listen_step_volume(old_volume, intent == NK_LISTEN_UP);
         voice_player_set_volume(volume);
         nk_voice_config_set_volume(volume);
-        const esp_err_t save_err = nk_voice_config_save_volume();
+        const esp_err_t save_err = run_listen_flash(nk_voice_config_save_volume, esp_err_t{ESP_ERR_NO_MEM});
         if (save_err != ESP_OK) ESP_LOGW(kTag, "volume save failed: %d", static_cast<int>(save_err));
         nk_ble_notify_voice_volume(volume);
         ESP_LOGI(kTag, "listen volume %u -> %u", static_cast<unsigned>(old_volume), static_cast<unsigned>(volume));
-        reply_built = nk_listen_build_volume_reply(volume, reply, sizeof(reply), en);
+        reply_built = nk_listen_build_volume_reply(volume, reply, sizeof(reply), set);
     } else {
         int index = 0;
         const int conversation_row = nk_listen_conversation_row(intent);
@@ -525,7 +622,7 @@ static void listen_task(void *)
         nk_weather_snapshot_t weather = {};
         if (intent == NK_LISTEN_WEATHER) nk_weather_get_current(&weather);
         reply_built = nk_listen_build_reply(intent, nk_clock_now_local_ms(), &weather,
-                                            greeting, reply, sizeof(reply), index, en);
+                                            greeting, reply, sizeof(reply), index, set);
         if (conversation_row >= 0 && reply_built) s_previous_conversation[history_mode][conversation_row] = static_cast<int8_t>(index);
         if (varied && reply_built) s_previous_greeting[intent - NK_LISTEN_MORNING] = static_cast<int8_t>(index);
         if (intent == NK_LISTEN_STORY && reply_built) {
@@ -534,40 +631,42 @@ static void listen_task(void *)
             reply[0] = '\0';   // DLS-338: 物語は前置き・題名・本文を話す側（voice_player_tell_story）が話す。ここでは返事を話さない
         }
     }
-    if (!reply_built) std::strcpy(reply, nk_listen_retry(en));
+    if (!reply_built) std::strcpy(reply, nk_listen_retry(set));
     // No runner-up id is exposed by stt32. Keep the 14-byte BLE packet, use
     // the accepted product id as raw1 and leave raw2 unavailable.
     nk_ble_notify_intent(s_event, s_seq, intent, reason, intent, 255, result.semantic_score, 0);
     bool accepted = false;
-    bool silent = reply_built && !reply[0] && (configured || intent == NK_LISTEN_SING || intent == NK_LISTEN_STORY);
+    bool silent = reply_built && !reply[0] && (configured || plush_start || intent == NK_LISTEN_SING || intent == NK_LISTEN_STORY);
     if (speaker_ok && silent) {
         voice_player_listen_release();
         accepted = true;
+        if (talk_requested) nk_voice_talk_request();
         if (intent == NK_LISTEN_SING) {
             // DLS-258: 「歌って」は、本体の 3 曲と保存した曲から前と違う 1 曲を選んで歌う。相づち・曲名・「3、2、1。」は歌う側（do_sing）が話すので、ここでは返事を話さない。
             // 歌う命令は、聞き取りの持ち主を手放した後でないと受け付けられない。state を最後に決める（この下の store）ので、待受はその間に割り込まない。
             // 歌い出せなかったとき（声が使えない・歌っている最中・曲を読めない）は、ほかの聞き取りの失敗と同じ「もう一回、お話して」を話す（持ち主は手放し済みなので、持ち主を取り直さない通常の返事）。
-            if (!nk_song_sing_random()) {
+            if (!run_listen_flash(nk_song_sing_random, false)) {
                 // DLS-314: 声の言語の曲が無くて歌えないときは、聞き直しではなく、その言語の歌はまだ歌えないと言う
-                std::snprintf(reply, sizeof(reply), "%s", nk_song_voice_language_missing() ? nk_listen_no_song(en) : nk_listen_retry(en));
+                std::snprintf(reply, sizeof(reply), "%s", nk_song_voice_language_missing() ? nk_listen_no_song(set) : nk_listen_retry(set));
                 accepted = voice_player_say_tracked(reply, true);
                 silent = false;
             }
         } else if (intent == NK_LISTEN_STORY && voice_player_tell_story(static_cast<uint8_t>(story_index)) != NK_SAY_OK) {
             // DLS-338: 話し出せなかったとき（声が使えない・発話中）は「もう一回、お話して」（歌と同じ）
-            std::snprintf(reply, sizeof(reply), "%s", nk_listen_retry(en));
+            std::snprintf(reply, sizeof(reply), "%s", nk_listen_retry(set));
             accepted = voice_player_say_tracked(reply, true);
             silent = false;
         }
-    } else if (speaker_ok) accepted = voice_player_listen_reply(reply);
-    else if (s_ready.load()) voice_player_listen_release();
+    } else if (speaker_ok) {
+        const bool allow_filler = reply_built && intent != NK_LISTEN_NONE && !plush_start
+                                  && intent != NK_LISTEN_STORY && intent != NK_LISTEN_SING;
+        accepted = voice_player_listen_reply(reply, allow_filler);
+    } else if (s_ready.load()) voice_player_listen_release();
     nk_ble_notify_motion_speech(s_event, s_seq, reply, accepted);
     s_ir_direction.store(nk_ir_auto_latch(intent, reply_built, accepted, send_ir), std::memory_order_relaxed);
     s_state.store(accepted ? (silent ? ListenState::SilentReply : ListenState::Reply) : ListenState::Failed, std::memory_order_release);
     nk::event_state(accepted ? "reply" : "idle", accepted ? "" : "reply-failed");
-    const auto min_free = uxTaskGetStackHighWaterMark(nullptr);
-    ESP_LOGI("nk-main", "[STACK] nk_listen size=%u min_free=%u", (unsigned)nk::kListenStackBytes, (unsigned)min_free);
-    vTaskDelete(nullptr);
+    finish_listen_task(reaper);
 }
 
 // ---- 起動語の常時待受（stt32 DLS-1082）----
@@ -583,24 +682,51 @@ struct Standby {
 
 static int64_t ms_of(int64_t us) { return us / 1000; }
 
+static bool standby_open_speaker()
+{
+    M5.Mic.end();
+    voice_player_before_speaker_begin();
+    if (!M5.Speaker.begin()) return false;
+    voice_player_after_speaker_begin();
+    return true;
+}
+
+static void standby_restore_speaker()
+{
+    s_pcm_queued = false;
+    s_pcm_next = 0;
+    if (!standby_open_speaker()) {
+        ESP_LOGE(kTag, "[WAKE] speaker restore failed; voice stays off until reboot");
+        s_sb.dead = true;
+    }
+}
+
 static void standby_cleanup_audio(bool mic_touched)
 {
     // IMU は止めてから I2C を切り替える（listen_task と同じ順）。
     nk_imu_suspend();
     nk_imu_wait_idle(100);
-    if (mic_touched) {
-        M5.Mic.end();
-        s_pcm_queued = false;
-        s_pcm_next = 0;
-        voice_player_before_speaker_begin();  // DLS-246: begin が REG32 を 0xFF に戻すので、M5 の音量を今の音量 v（旧い鎖）へ戻してから begin する
-        if (!M5.Speaker.begin()) {
-            ESP_LOGE(kTag, "[WAKE] speaker restore failed; voice stays off until reboot");
-            s_sb.dead = true;
-        } else {
-            voice_player_after_speaker_begin();  // DLS-221: REG32 を戻された分を書き直す（IMU は止まっている）
-        }
-    }
+    if (mic_touched) standby_restore_speaker();
     nk_imu_resume();
+}
+
+static const char *standby_open_mic()
+{
+    s_pcm_queued = false;
+    s_pcm_next = 0;
+    auto mic = M5.Mic.config();
+    mic.sample_rate = kSampleRate;
+    mic.input_channel = m5::input_only_left;
+    mic.over_sampling = 1;
+    mic.magnification = mic_magnification();
+    mic.noise_filter_level = 0;
+    mic.task_pinned_core = 0;
+    // 待受は推論（core 0、優先度 5）の最中も録り続ける。Mic の DMA タスクが推論より低い優先度（2）だと飢えて
+    // read_pcm がタイムアウトし、PCM が途切れる（実機: 推論 1〜1.5 秒の間に pcm-error）。推論より上にする。
+    mic.task_priority = kStandbyMicPriority;
+    M5.Mic.config(mic);
+    if (!M5.Mic.begin()) return "mic-begin";
+    return configure_codec() ? nullptr : "codec-registers";
 }
 
 static bool standby_enter()
@@ -619,22 +745,9 @@ static bool standby_enter()
     if (!nk_imu_wait_idle(100)) {
         failure = "imu-busy";
     } else {
-        voice_player_before_speaker_end();  // DLS-246: end の後の暗黙の begin（playRaw / tone）が REG32 を 0xFF に戻しても、M5 の音量 255 × 0xFF にならないよう、M5 の音量を v へ戻す
-        M5.Speaker.end();
+        standby_close_speaker();
         mic_touched = true;
-        auto mic = M5.Mic.config();
-        mic.sample_rate = kSampleRate;
-        mic.input_channel = m5::input_only_left;
-        mic.over_sampling = 1;
-        mic.magnification = mic_magnification();
-        mic.noise_filter_level = 0;
-        mic.task_pinned_core = 0;
-        // 待受は推論（core 0、優先度 5）の最中も録り続ける。Mic の DMA タスクが推論より低い優先度（2）だと飢えて
-        // read_pcm がタイムアウトし、PCM が途切れる（実機: 推論 1〜1.5 秒の間に pcm-error）。推論より上にする。
-        mic.task_priority = kStandbyMicPriority;
-        M5.Mic.config(mic);
-        if (!M5.Mic.begin()) failure = "mic-begin";
-        else if (!configure_codec()) failure = "codec-registers";
+        failure = standby_open_mic();
     }
     if (!failure) {
         s_pcm_error.store(false);
@@ -750,15 +863,303 @@ static void standby_service()
     }
 }
 
+static uint32_t talk_speech_ms(const char *text, void *)
+{
+    s_talk_filler_source = nullptr;
+    // A timed-out playback can still be reading the buffer.
+    if (!voice_player_talk_line_pending() && nk::talk::allows_filler(text) && esp_random() % 3 == 0) {
+        const char *filler = nk_phrase_filler(nk::talk::dialogue_filler_index(esp_random()));
+        if (nk::talk::join_filler(s_talk_filled_text, sizeof s_talk_filled_text, filler, text)) {
+            s_talk_filler_source = text;
+            text = s_talk_filled_text;
+        }
+    }
+    s_announced_ms = nk::talk::speech_ms(std::strlen(text), nk::talk::kTalkRateX100);
+    return s_announced_ms;
+}
+
+// talk_core は予告時間を求めた台詞と同じポインタを speak に渡す。
+static const char *talk_prepared_text(const char *text)
+{
+    const bool filled = text == s_talk_filler_source;
+    s_talk_filler_source = nullptr;
+    return filled ? s_talk_filled_text : text;
+}
+
+static bool talk_stop_wanted()
+{
+    return s_talk_stop.load() || !nk_voice_config_get_volume() || voice_player_listen_yield_requested() || s_pcm_error.load();
+}
+
+// 次の 2 つは nk_voice のタスクで呼ばれる（voice_player_talk_line）。IMU は台詞の再生とマイクへの切り替えが済むまで止める。
+static bool talk_open_speaker()
+{
+    if (talk_stop_wanted()) return false;
+    if (standby_open_speaker()) return true;
+    s_pcm_error.store(true);
+    return false;
+}
+
+static bool talk_open_mic()
+{
+    standby_close_speaker();
+    if (!standby_open_mic()) return true;
+    s_pcm_error.store(true);
+    return false;
+}
+
+static esp_err_t talk_speak(const int16_t *tone, size_t n, const char *text, void *)
+{
+    const char *prepared = talk_prepared_text(text);
+    if (talk_stop_wanted()) return ESP_FAIL;
+    s_sampling.store(false);
+    nk_imu_suspend();
+    if (!nk_imu_wait_idle(100) || talk_stop_wanted()) {
+        nk_imu_resume();
+        s_sampling.store(true);
+        return ESP_FAIL;
+    }
+    const bool played = voice_player_talk_line(tone, n, prepared, s_announced_ms, false,
+                                              talk_open_speaker, talk_open_mic, prepared != text);
+    if (voice_player_talk_line_pending()) {
+        s_pcm_error.store(true);
+        return ESP_ERR_TIMEOUT;
+    }
+    if (s_pcm_error.load()) return ESP_FAIL;
+    nk_imu_resume();
+    s_sampling.store(true);
+    return played ? ESP_OK : ESP_FAIL;
+}
+
+static void talk_on_event(const nonkikws_talk_event_t *event, void *)
+{
+    if (event->type == NONKIKWS_TALK_EVT_HEARD || event->type == NONKIKWS_TALK_EVT_SPEAK) {
+        const unsigned sender = event->type == NONKIKWS_TALK_EVT_SPEAK ? event->self_id : event->sender;
+        s_talk_display.store((uint32_t(event->node + 1) << 8) | (sender << 4) | event->next);
+    }
+    xQueueSend(s_talk_events, event, 0);
+    if (event->type == NONKIKWS_TALK_EVT_END) s_talk_end.store(true);
+}
+
+static void talk_emit_events()
+{
+    nonkikws_talk_event_t e;
+    while (xQueueReceive(s_talk_events, &e, 0) == pdTRUE) {
+        nk::Event event("talk");
+        const unsigned sender = e.type == NONKIKWS_TALK_EVT_SPEAK ? e.self_id : e.sender;
+        event.number("type", e.type).number("line", e.node).number("sender", sender)
+            .number("next", e.next).number("self", e.self_id)
+            .number("reason", e.reason).number("drop_reason", e.drop_reason);
+        if (e.text && (e.type == NONKIKWS_TALK_EVT_SPEAK || e.type == NONKIKWS_TALK_EVT_HEARD)) event.text("text", e.text);
+        event.emit();
+    }
+}
+
+static void talk_finish(bool audio_safe, bool restore_speaker, bool speaker_open = false)
+{
+    s_talk_display.store(0);
+    s_sampling.store(false);
+    nk_imu_suspend();
+    // I2C を触る場合は、最後の IMU 読み出しが終わるまで待つ。
+    audio_safe = audio_safe && (!(restore_speaker || speaker_open) || nk_imu_wait_idle(100));
+    voice_player_talk_restore_volume(audio_safe && speaker_open);
+    if (audio_safe) {
+        if (restore_speaker) standby_restore_speaker();
+        nk_imu_resume();
+        voice_player_listen_release();
+    } else {
+        ESP_LOGE(kTag, "会話を安全に停止できません。再起動まで音声の所有を保ちます");
+        s_sb.dead = true;
+        s_ready.store(false);
+    }
+    talk_emit_events();
+    s_sb.not_before_us = esp_timer_get_time() + 2000000;
+    s_state.store(ListenState::Idle);
+}
+
+static void talk_service()
+{
+    talk_emit_events();
+    if (!s_talk_end.load() && !talk_stop_wanted()) return;
+    voice_player_talk_abort();
+    esp_err_t err = nonkikws_talk_stop();
+    if (err == ESP_ERR_TIMEOUT && nonkikws_talk_running()) err = nonkikws_talk_stop();
+    // 自然終了の場合、部品の stop は最後の listen_stop の結果を返さない。
+    talk_finish(err == ESP_OK && nonkikws_get_state() == NONKIKWS_STATE_READY
+                && !voice_player_talk_line_pending(), true);
+}
+
+static void talk_test_line(unsigned request)
+{
+    const unsigned id = (request - 2) / 2;
+    const bool quiet = (request - 2) % 2;
+    const char *text = talk_pack_node(&s_talk_pack, id)->text;
+    const uint32_t duration = talk_speech_ms(text, nullptr);
+    const char *prepared = talk_prepared_text(text);
+    const bool filled = prepared != text;
+    if (quiet) {
+        if (!voice_player_talk_line(nullptr, 0, prepared, duration, true, nullptr, nullptr, filled))
+            ESP_LOGW(kTag, "台詞の無音合成に失敗しました");
+    } else {
+        auto *tone = static_cast<int16_t *>(heap_caps_malloc(DTMF_MSG_SAMPLES * sizeof(int16_t),
+                                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        uint8_t mac[6]{};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        const talk_number_t number{uint16_t(id), uint8_t((mac[5] & 7) + 1), 0,
+                                   uint8_t(duration / 100), s_talk_pack.version_digit};
+        char digits[TALK_NUMBER_DIGITS + 1];
+        if (!tone || talk_number_encode(&number, digits) != 0
+            || dtmf_encode(digits, DTMF_BAND_MID, kTalkComponentDbfs, tone, DTMF_MSG_SAMPLES) != DTMF_OK
+            || !voice_player_talk_line(tone, DTMF_MSG_SAMPLES, prepared, duration, false, nullptr, nullptr, filled))
+            ESP_LOGW(kTag, "番号付きの台詞を再生できませんでした");
+        heap_caps_free(tone);
+    }
+    talk_finish(!voice_player_talk_line_pending(), false, !quiet);
+}
+
+static bool talk_expand(const nk::talk::BundlePack &entry)
+{
+    if (!entry.data) return false;
+    auto *raw = static_cast<uint8_t *>(heap_caps_malloc(entry.raw, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!raw) return false;
+    // The ROM convenience wrapper puts its inflate state on the task stack.
+    auto *inflater = static_cast<tinfl_decompressor *>(
+        heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!inflater) {
+        heap_caps_free(raw);
+        return false;
+    }
+    tinfl_init(inflater);
+    size_t consumed = entry.compressed, written = entry.raw;
+    const auto status = tinfl_decompress(inflater, entry.data, &consumed, raw, raw, &written,
+        TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    heap_caps_free(inflater);
+    talk_pack_t pack{};
+    if (status != TINFL_STATUS_DONE || consumed != entry.compressed || written != entry.raw ||
+        talk_crc32(raw, entry.raw) != entry.crc ||
+        talk_pack_check(raw, entry.raw, &pack) != TALK_PACK_OK) {
+        heap_caps_free(raw);
+        return false;
+    }
+    if (s_talk_expanded) heap_caps_free(s_talk_expanded);
+    s_talk_expanded = raw;
+    s_talk_pack = pack;
+    s_talk_count.store(pack.count);
+    return true;
+}
+
+// Boot selects before starting standby. Then only standby selects, before
+// starting a session and after the previous talk task and audio line finish.
+static bool talk_select(ReplySet set)
+{
+    if (!s_talk_bundle || s_talk_loaded_for == set) return s_talk_count.load() != 0;
+    nk::talk::BundlePack standard, preferred;
+    if (!nk::talk::bundle_find(s_talk_bundle, s_talk_bundle_size, set, standard, preferred)) return false;
+    const bool kansai = talk_expand(preferred);
+    const bool use_loaded_standard = !kansai && !s_talk_is_kansai && s_talk_count.load();
+    if (!kansai && !use_loaded_standard && !talk_expand(standard)) {
+        ESP_LOGW(kTag, "会話の台本を展開できません");
+        return false;
+    }
+    s_talk_loaded_for = set;
+    s_talk_is_kansai = kansai;
+    if (!use_loaded_standard)
+        ESP_LOGI(kTag, "会話の台本 %u 件（%s）", unsigned(s_talk_pack.count), kansai ? "関西弁" : "標準語");
+    return true;
+}
+
+static bool talk_select()
+{
+    return !nk_tts_lang_en() && talk_select(nk_voice_config_reply_set());
+}
+
+static bool talk_try_enter()
+{
+    static int64_t deadline = 0;
+    const unsigned request = s_talk_request.load();
+    if (!request) { deadline = 0; return false; }
+    const bool quiet = request >= 2 && (request - 2) % 2;
+    if ((!quiet && !nk_voice_config_get_volume()) || !s_talk_count.load() || nk_tts_lang_en()) {
+        ESP_LOGW(kTag, "会話の要求を取り消しました（消音・台本なし・英語の声）");
+        s_talk_request.store(0);
+        deadline = 0;
+        return false;
+    }
+    if (!deadline) deadline = esp_timer_get_time() + 3000000;
+    auto expected = ListenState::Idle;
+    s_talk_stop.store(false);
+    if (!s_state.compare_exchange_strong(expected, ListenState::Talk)) return true;
+    if (!voice_player_talk_acquire()) {
+        s_state.store(ListenState::Idle);
+        if (esp_timer_get_time() >= deadline) {
+            ESP_LOGW(kTag, "会話の音声を確保できず時間切れになりました");
+            s_talk_request.store(0);
+            deadline = 0;
+        }
+        return true;
+    }
+    deadline = 0;
+    if (s_talk_request.exchange(0) != request) {
+        voice_player_listen_release();
+        s_state.store(ListenState::Idle);
+        return true;
+    }
+    nk_imu_suspend();
+    if (!nk_imu_wait_idle(100)) {
+        talk_finish(true, false);
+        return true;
+    }
+    if (!talk_select() || (request >= 2 && (request - 2) / 2 >= s_talk_pack.count)) {
+        talk_finish(true, false);
+        return true;
+    }
+    if (request != 1) {
+        talk_test_line(request);
+        return true;
+    }
+    s_talk_end.store(false);
+    s_pcm_error.store(false);
+    standby_close_speaker();
+    const char *failure = standby_open_mic();
+    nonkikws_listen_options_t options{};
+    options.end_hold_ms = kStandbyEndHoldMs;
+    options.end_margin_db = kListenEndMarginDb;
+    nonkikws_talk_config_t cfg{};
+    cfg.pack = s_talk_pack.data;
+    cfg.pack_len = s_talk_pack.len;
+    cfg.tone_dbfs = kTalkComponentDbfs;
+    cfg.listen_options = &options;
+    cfg.speech_ms = talk_speech_ms;
+    cfg.speak = talk_speak;
+    cfg.on_event = talk_on_event;
+    if (!failure) {
+        s_sampling.store(true);
+        nk_imu_resume(); // steady-state capture uses I2S only
+    }
+    if (failure || nonkikws_talk_start(&cfg) != ESP_OK) {
+        ESP_LOGW(kTag, "会話を始められませんでした（%s）", failure ? failure : "聞き取り開始");
+        talk_finish(nonkikws_get_state() == NONKIKWS_STATE_READY, true);
+    } else {
+        nk::event_state("talk", "");
+    }
+    return true;
+}
+
 static void standby_step()
 {
     if (!s_ready.load() || s_sb.dead) return;
     const auto state = s_state.load();
+    if (state == ListenState::Talk) {
+        talk_service();
+        return;
+    }
     if (state == ListenState::Standby) {
+        if (s_talk_request.load()) s_yield.store(true);
         standby_service();
         return;
     }
     if (state != ListenState::Idle || esp_timer_get_time() < s_sb.not_before_us) return;
+    if (talk_try_enter()) return;
     if (!nk_imu_standby_wanted() || nk_imu_interaction_busy() || nk_imu_is_suspended()
         || voice_player_speech_waiting()) return;
     standby_enter();
@@ -778,6 +1179,82 @@ static void standby_task(void *)
 }
 } // namespace
 
+void nk_voice_talk_init()
+{
+    const auto *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x45), "talk");
+    if (!part) { ESP_LOGW(kTag, "台本なし: talk 区画がありません"); return; }
+    uint8_t h[TALK_PACK_HEADER_BYTES];
+    if (part->size < sizeof(h) || esp_partition_read(part, 0, h, sizeof(h)) != ESP_OK) {
+        ESP_LOGW(kTag, "台本なし: 見出しを読めません");
+        return;
+    }
+    const bool bundle = std::memcmp(h, "NKTZ", 4) == 0;
+    if (!bundle && std::memcmp(h, "NKTP", 4) != 0) {
+        ESP_LOGW(kTag, "台本なし: 見出しの識別子が不正です");
+        return;
+    }
+    const size_t length = bundle ? nk::talk::bundle_u32(h + 8)
+                                 : sizeof(h) + TALK_NODE_BYTES * nk::talk::bundle_u16(h + 6);
+    if (length <= sizeof(h) || length > part->size) {
+        ESP_LOGW(kTag, "台本なし: 大きさが合いません");
+        return;
+    }
+    const void *data = nullptr;
+    if (esp_partition_mmap(part, 0, length, ESP_PARTITION_MMAP_DATA, &data, &s_talk_map) != ESP_OK) {
+        ESP_LOGW(kTag, "台本なし: mmap に失敗しました");
+        return;
+    }
+    if (bundle) {
+        s_talk_bundle = static_cast<const uint8_t *>(data);
+        s_talk_bundle_size = length;
+        if (!talk_select(ReplySet::Standard)) ESP_LOGW(kTag, "台本なし: NKTZ を読み込めません");
+    } else {
+        const int result = talk_pack_check(data, length, &s_talk_pack);
+        if (result != TALK_PACK_OK) {
+            ESP_LOGW(kTag, "台本なし: %s", talk_pack_err_name(result));
+            esp_partition_munmap(s_talk_map);
+            return;
+        }
+        s_talk_count.store(s_talk_pack.count);
+        ESP_LOGI(kTag, "会話の台本 %u 件（旧形式・方言情報なし）", unsigned(s_talk_pack.count));
+    }
+    s_talk_events = xQueueCreateStatic(8, sizeof(nonkikws_talk_event_t), s_talk_event_data, &s_talk_events_control);
+}
+
+void nk_voice_talk_refresh()
+{
+    talk_select();
+}
+
+static bool queue_talk(unsigned request)
+{
+    if (!s_ready.load() || !s_talk_count.load() || s_state.load() == ListenState::Talk || nk_tts_lang_en()) return false;
+    unsigned expected = 0;
+    if (!s_talk_request.compare_exchange_strong(expected, request)) return false;
+    return true;
+}
+
+bool nk_voice_talk_request()
+{
+    if (!nk_voice_config_get_volume()) return false;
+    return queue_talk(1);
+}
+
+bool nk_voice_talk_test(unsigned id, bool quiet)
+{
+    return id < s_talk_count.load() && (quiet || nk_voice_config_get_volume()) && queue_talk(2 + id * 2 + quiet);
+}
+
+void nk_voice_talk_stop()
+{
+    s_talk_stop.store(true);
+    s_talk_request.store(0);
+}
+
+unsigned nk_voice_talk_count() { return s_talk_count.load(); }
+bool nk_voice_talk_active() { return s_state.load() == ListenState::Talk; }
+uint32_t nk_voice_talk_display() { return s_talk_display.load(); }
+
 esp_err_t nk_voice_listen_init(void)
 {
     if (s_results) return ESP_ERR_INVALID_STATE;
@@ -794,6 +1271,8 @@ esp_err_t nk_voice_listen_init(void)
     config.read_pcm = read_pcm;
     config.flush_pcm = flush_pcm;
     config.on_result = on_result;
+    config.on_number = nonkikws_talk_on_number;
+    config.number_caps = 0;
     config.on_busy = on_busy;
     config.weights_partition = "stt32w";
     // 起動語（のんきちゃん）の確率の下限と順位の上限。必ず両方を設定する（min_score だけ 0.1 だと何でも起動する）。
@@ -860,7 +1339,20 @@ bool nk_voice_listen_start(uint8_t event, uint32_t seq)
     s_busy_duration_us.store(0);
     xQueueReset(s_results);
     nk_imu_suspend();
-    if (xTaskCreatePinnedToCore(listen_task, "nk_listen", nk::kListenStackBytes, nullptr, 2, nullptr, 0) != pdPASS) {
+#if CONFIG_NK_BOARD_STACKCHAN
+    // Reserve the IDF cleanup stack before starting capture, while failure is recoverable.
+    TaskHandle_t reaper = nullptr;
+    BaseType_t created = xTaskCreatePinnedToCore(listen_reaper, "nk_listen_free", configMINIMAL_STACK_SIZE,
+                                                nullptr, 2, &reaper, 0);
+    if (created == pdPASS) {
+        created = xTaskCreatePinnedToCoreWithCaps(listen_task, "nk_listen", nk::kListenStackBytes, reaper, 2,
+                                                  nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (created != pdPASS) xTaskNotify(reaper, 0, eSetValueWithOverwrite);
+    }
+#else
+    const BaseType_t created = xTaskCreatePinnedToCore(listen_task, "nk_listen", nk::kListenStackBytes, nullptr, 2, nullptr, 0);
+#endif
+    if (created != pdPASS) {
         voice_player_listen_release();
         nk_imu_resume();
         s_state.store(ListenState::Idle);
@@ -877,6 +1369,7 @@ bool nk_voice_listen_start(uint8_t event, uint32_t seq)
 const char *nk_voice_listen_state(void) {
     switch (s_state.load()) {
     case ListenState::Standby: return "standby";
+    case ListenState::Talk: return "talk";
     case ListenState::Capture: return "capture";
     case ListenState::Reply: return "reply";
     case ListenState::SilentReply: return "silent-reply";
@@ -920,8 +1413,7 @@ esp_err_t nk_voice_listen_start_standby(void)
     if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
     s_sb.not_before_us = esp_timer_get_time() + 3000000; // let the boot speech start first
 #if CONFIG_NK_BOARD_STACKCHAN
-    // StackChan は D-cache 64 KiB の分だけ内部 SRAM が狭く、待受の 8 KB を内部に置くと、起動語の後の nk_listen（16 KB）が
-    // 取れず task-create-failed で「もう一回、お話して」になる。待受は終わらず、フラッシュに書かない（NVS の保存は nk_listen 側）ので、スタックを PSRAM に置く。
+    // D-cache 64 KiB の StackChan では内部 SRAM が狭いため、待受のスタックも PSRAM に置く。
     const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(standby_task, "nk_wake", nk::kWakeStackBytes, nullptr, 2,
                                                                nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else

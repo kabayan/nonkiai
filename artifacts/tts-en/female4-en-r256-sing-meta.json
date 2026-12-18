@@ -1,0 +1,66 @@
+{
+  "vSlope": 3.458007,
+  "vIcpt": -18.933457,
+  "posHold": 5,
+  "vibrato": 1,
+  "level": 1,
+  "keyAuto": -1,
+  "key": -1,
+  "keyByEar": true,
+  "measure": {
+    "text": "E01+E02+E03",
+    "r": 0.9235,
+    "centerHz": 246.01,
+    "quietByPos": {
+      "E01": [
+        0,
+        6,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "E02": [
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "E03": [
+        0,
+        5,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "sing32": "2181b23eb1f3+dirty",
+    "blobSha256": "a3313c8b0bcdb051d89ddf824928a7bafd9219a3b9c81b51bc15e248a63828f2",
+    "posHoldBy": "clarity",
+    "posHoldAuto": 5,
+    "clarityByPos": [
+      null,
+      48,
+      11,
+      11,
+      8,
+      5,
+      6,
+      8,
+      12
+    ],
+    "clarityWords": 130
+  }
+}

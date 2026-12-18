@@ -634,6 +634,7 @@ extern "C" void app_main(void)
     // （起動時にためる相づちが、保存された速さになる。以後の発話は BLE の変更で替わる）。
     voice_player_apply_rate_config();
     nk_imu_set_swap_nod_tilt(nk_voice_config_get_swap_nod_tilt());
+    nk_voice_talk_init();
     // Reserve stt32's persistent buffers/stacks before sanoTTS builds its
     // filler cache and performs transient frontend allocations in PSRAM.
     log_mem_line("stt32-before");
@@ -645,10 +646,10 @@ extern "C" void app_main(void)
     if (v_err != ESP_OK) {
         ESP_LOGE(kTag, "voice_player_init failed: %s", esp_err_to_name(v_err));
     }
-    // DLS-310: 声の言語が前回の起動と違えば、書き換えられる文と名前をその言語の既定に戻す（起動のあいさつ〔下の boot_speech_task〕より前）。
-    // 重みを開けず言語が決まらない起動では何もしない（英語の端末の文を日本語の既定で消さない）
-    if (nk_tts_is_ready()) nk_voice_config_sync_lang(nk_tts_lang_en());
+    nk_voice_talk_refresh();   // 返事のセット確定後、待受タスクを始める前に選び直す。
     nk_ble_notify_lang();   // DLS-315: TTS の初期化より先に購読した画面へ、決まった言語を送る（購読していなければ送らない）
+    nk_ble_notify_replies();
+    nk_ble_notify_reply_editor();
     // DLS-159: USB シリアルから say <文> で喋らせる入口（失敗しても他の機能は続ける）
     const esp_err_t say_err = nk_serial_say_init();
     if (say_err != ESP_OK) ESP_LOGW(kTag, "nk_serial_say_init failed: %s", esp_err_to_name(say_err));
@@ -694,24 +695,32 @@ extern "C" void app_main(void)
 #if CONFIG_NK_BOARD_STACKCHAN
     uint32_t last_head_touch_ms = last_draw_ms;
 #endif
-    bool sing_stop_press = false;      // 歌を止めた押し（離すまで）
+    const auto stop_talk = [](const char *input) {
+        if (!nk_voice_talk_active()) return false;
+        nk_voice_talk_stop();
+        ESP_LOGI(kTag, "[TALK] %s -> 会話を止める", input);
+        return true;
+    };
+    bool stop_press = false;      // 会話か歌を止めた押し（離すまで）
     for (;;) {
         M5.update();
         const uint32_t button_ms = static_cast<uint32_t>(esp_timer_get_time()/1000);
         if (M5.BtnA.wasPressed()) {
             nk_imu_note_button(button_ms, true);
             // sing32 DLS-019: 歌っている最中に押したら歌を止める。この押しでは、離した時の表示の切り替えと試験の発話をしない
-            if (voice_player_sing_stop()) {
-                sing_stop_press = true;
+            if (stop_talk("BtnA")) {
+                stop_press = true;
+            } else if (voice_player_sing_stop()) {
+                stop_press = true;
                 ESP_LOGI(kTag, "BtnA press -> 歌を止める");
             }
         }
         // M5Unified hold sets _press=2; release clicks only when _press was 1.
-        if (M5.BtnA.wasHold() && !sing_stop_press) {
+        if (M5.BtnA.wasHold() && !stop_press) {
             ESP_LOGI(kTag, "BtnA hold -> trigger TTS test");
             say_button_speech();
         }
-        if (M5.BtnA.wasClicked() && !sing_stop_press) {
+        if (M5.BtnA.wasClicked() && !stop_press) {
             // 画面のない機種は表示スタイルを切り替えず、NVS にも書かない。発声の試験だけ行う。
             if (has_display) {
                 style = nk_display_style_next(style);
@@ -722,7 +731,7 @@ extern "C" void app_main(void)
             ESP_LOGI(kTag, "BtnA click -> style=%u, trigger TTS test", (unsigned)style);
             say_button_speech();
         }
-        if (M5.BtnA.wasReleased()) { nk_imu_note_button(button_ms, false); sing_stop_press = false; }
+        if (M5.BtnA.wasReleased()) { nk_imu_note_button(button_ms, false); stop_press = false; }
 #if CONFIG_NK_BOARD_STACKCHAN
         // DLS-091: 画面のどこかをタップしたら、話している・歌っている声を止める。StackChan（CoreS3 系）の BtnA は画面の下の外の
         // 帯（_touch_button_height、既定 0）にしか割り当たらず押せないので、タッチの点を直接見る。何も話していなければ何もしない。
@@ -731,12 +740,12 @@ extern "C" void app_main(void)
             for (int i = 0, n = M5.Touch.getCount(); i < n; ++i) {
                 if (M5.Touch.getDetail(i).wasPressed()) tapped = true;
             }
-            if (tapped && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
+            if (tapped && !stop_talk("画面のタップ") && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] タップ -> 声を止める");
         }
         // DLS-097: 頭のタッチセンサーに触れたら、画面のタップと同じく声を止める。I2C を 50 ms ごとに読む（公式の周期と同じ）
         if (head_touch && button_ms - last_head_touch_ms >= 50) {
             last_head_touch_ms = button_ms;
-            if (nk_head_touch_poll() && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] 頭のタッチ -> 声を止める");
+            if (nk_head_touch_poll() && !stop_talk("頭のタッチ") && voice_player_speech_stop()) ESP_LOGI(kTag, "[TOUCH] 頭のタッチ -> 声を止める");
         }
 #endif
         if (button_ms - last_draw_ms < 50) {
@@ -755,6 +764,13 @@ extern "C" void app_main(void)
             M5.Display.setRotation(rotation);
             display_rotation = rotation;
             force_redraw = true;
+        }
+        static uint32_t previous_talk_line = 0;
+        const uint32_t talk_line = nk_voice_talk_display();
+        if (has_display && previous_talk_line != talk_line) {
+            if (previous_talk_line) M5.Display.fillRect(0, 0, 68, 10, TFT_BLACK);
+            force_redraw = true;
+            previous_talk_line = talk_line;
         }
         bool draw_fallback = false;
         if (has_display && style == static_cast<uint8_t>(DisplayStyle::Orb)) {
@@ -775,6 +791,17 @@ extern "C" void app_main(void)
 #else
         if (has_display && (nk_display_style_is_face(style) || draw_fallback)) draw_face(force_redraw);
 #endif
+        if (has_display && talk_line) {
+            char label[16];
+            snprintf(label, sizeof(label), "#%04u %u>%u", unsigned((talk_line >> 8) - 1),
+                     unsigned((talk_line >> 4) & 15), unsigned(talk_line & 15));
+            M5.Display.fillRect(0, 0, 68, 10, TFT_BLACK);
+            const auto datum = M5.Display.getTextDatum();
+            M5.Display.setTextDatum(top_left);
+            M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+            M5.Display.drawString(label, 1, 1, &fonts::Font0);
+            M5.Display.setTextDatum(datum);
+        }
         force_redraw = false;
         if (first_face) {
             first_face = false;

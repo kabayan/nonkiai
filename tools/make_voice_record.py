@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Generate a deterministic NKVP/NKVN/NKVS sector from a model bundle (stdlib only). The bundle is required: the repository ships no bundle or record (the v2-excite ones were removed).
+"""Generate a deterministic NKVP/NKVN/NKVS/NKVF sector from a model bundle (stdlib only). The bundle is required: the repository ships no bundle or record (the v2-excite ones were removed).
 
 NKVS (singing values, DLS-291) comes from build-flags.json voice.sing and is written at sector offset 136 (after NKVN's 96..135; NKVN is not required).
 Layout (24 B, LE): 0 "NKVS", 4 version u8 = 1, 5 posHold u8, 6 vibrato u8, 7 level u8, 8 key i8, 9..11 zero, 12 vSlope f32, 16 vIcpt f32, 20 CRC-32 of bytes 0..19.
-Same layout and checks as voice_params.h (nk_vs_encode / nk_vs_valid) and webui/model-flasher-core.js (validateSing / singRecord)."""
+Same layout and checks as voice_params.h (nk_vs_encode / nk_vs_valid) and webui/model-flasher-core.js (validateSing / singRecord).
+
+NKVF (pitch standard deviation) comes from build-flags.json voice.f0Sd and is written independently at sector offset 160.
+Layout (16 B, LE): 0 "NKVF", 4 version u8 = 1, 5..7 zero, 8 sd f32, 12 CRC-32/IEEE of bytes 0..11."""
 import argparse
 import hashlib
 import json
@@ -91,13 +94,29 @@ def sing_record(sing):
     return bytes(record)
 
 
+def f0sd_value(value):
+    """Validate a present voice.f0Sd and round it to the stored float32."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError('voice.f0Sd must be a number')
+    if 0 < value <= 2:
+        sd = f32(value)
+        if sd > 0:
+            return sd
+    raise ValueError('voice.f0Sd must be in (0, 2] and positive as float32')
+
+
+def f0sd_record(value):
+    record = struct.pack('<4sB3xf', b'NKVF', 1, f0sd_value(value))
+    return record + struct.pack('<I', zlib.crc32(record))
+
+
 def bundle_values(bundle):
     """(blob, sha, [k, centerHz, loHz, hiHz, tauMs, vnoise], name). The singing values are bundle_record_values()'s fifth item."""
     return bundle_record_values(bundle)[:4]
 
 
 def bundle_record_values(bundle):
-    """bundle_values() plus sing = sing_values(voice.sing) or None (no voice.sing / null)."""
+    """bundle_values() plus validated voice.sing and voice.f0Sd (None when missing or null)."""
     with zipfile.ZipFile(bundle) as archive:
         manifest = json.loads(archive.read('build-flags.json'))
         blob = archive.read('model-int8.bin')
@@ -134,11 +153,12 @@ def bundle_record_values(bundle):
     candidate = re.sub(r'\.[^.]*$', '', bundle.name)
     name = candidate if valid_name(candidate) else None
     sing = sing_values(voice['sing']) if voice.get('sing') is not None else None
-    return blob, sha, values + [noise], name, sing
+    sd = f0sd_value(voice["f0Sd"]) if voice.get("f0Sd") is not None else None
+    return blob, sha, values + [noise], name, sing, sd
 
 
 def generate(bundle):
-    blob, sha, values, name, sing = bundle_record_values(bundle)
+    blob, sha, values, name, sing, sd = bundle_record_values(bundle)
     sector = bytearray(b'\xff' * 4096)
     sector[:96] = bytes(96)
     struct.pack_into('<4sHHII32s5df', sector, 0, b'NKVP', 1, 0, len(blob), 0, bytes.fromhex(sha), *values)
@@ -150,6 +170,8 @@ def generate(bundle):
         struct.pack_into('<I', sector, 132, zlib.crc32(sector[96:132]))
     if sing:
         sector[136:160] = sing_record(sing)         # NKVS: after NKVN's 96..135; also written when there is no name
+    if sd is not None:
+        sector[160:176] = f0sd_record(sd)
     return bytes(sector)
 
 

@@ -38,6 +38,13 @@
  * recording and is handed over with the remembered length when the model is free (if the model is still busy at 3 s, it is dropped with a warning as before). With
  * end detection an onset that arrives during inference is therefore kept too.
  *
+ * Numbers (DLS-1153, nonkikws_listen_options_t.number_rx, WAKE only): the pump also feeds every 20 ms chunk, the start guard
+ * included, to a dtmf_link receiver, and calls on_number from the pump (no lock held) for each number it confirms. The pump
+ * is the only task that touches the receiver. It also keeps nonkikws_quiet_ms(): the 20 ms mean squares of the last 3 s
+ * (a sorted copy, one insert and one remove per chunk) give a background (10th percentile); a chunk 12 dB above it is "voice";
+ * the value is the time since the last voice or sounding number, counted in samples read. Sessions without number_rx
+ * never reach this code.
+ *
  * Without end detection a window or onset that appears while the window buffer is still in inference
  * is dropped with a warning. Public calls are serialized by s_api_lock. The
  * pump only captures while `run` is set for the current session; stopping
@@ -60,6 +67,8 @@
 #include "nonkikws_backend.h"
 #include "nonkikws_policy.h"
 #include "nonkikws_intents.h"
+#include "dtmf_link.h"
+#include "nonkikws_quiet.h"
 #if CONFIG_NONKIKWS_DIAG_WINDOW
 #include "nonkikws_diag.h"
 #endif
@@ -91,6 +100,8 @@ static const char *TAG = "nonkikws";
 #define NONKIKWS_CLOSE_END 1
 #define NONKIKWS_INFER_POLL_MS 100
 #define NONKIKWS_DEINIT_TIMEOUT_MS 2000
+#define NONKIKWS_PUMP_STACK_BYTES 4096        /* the microphone task, without a number receiver */
+#define NONKIKWS_PUMP_STACK_NUMBER_BYTES 6144 /* with one: dtmf_rx_feed + a dtmf_event_t + the on_number callback */
 #define NONKIKWS_DEFAULT_INFER_PRIORITY 5
 #define NONKIKWS_DEFAULT_WORKER_CORE 1
 #define NONKIKWS_DEFAULT_WORKER_PRIORITY 6
@@ -109,6 +120,17 @@ typedef struct {
     uint8_t close_by;  /* NONKIKWS_CLOSE_* */
 } utt_msg_t;
 
+/* The number receiver and the free-or-busy tracker; one block, allocated only when on_number is set. Touched by the pump only
+ * (except `active`, which the pump alone writes too, and the allocation / free by init / deinit while no task runs). */
+typedef struct {
+    dtmf_rx_t *rx;           /* its own allocation (dtmf_rx_size() bytes) */
+    bool active;             /* the running session has number_rx */
+    uint32_t session;        /* session of the numbers */
+    nonkikws_quiet_t quiet;  /* the free-or-busy tracker; its sample count is the numbering of rx */
+    int64_t read_us;         /* esp_timer time at which the last chunk that was read successfully came back from read_pcm */
+    int64_t read_samples;    /* quiet.samples after that chunk: the sample count read_us belongs to */
+} num_ctx_t;
+
 static SemaphoreHandle_t s_api_lock;
 
 static struct {
@@ -126,6 +148,8 @@ static struct {
     float *scores;
     size_t class_count;
     uint32_t work_caps;
+    num_ctx_t *num;             /* NULL: no on_number, nothing of the number feature exists */
+    volatile uint32_t quiet_ms; /* written by the pump only (one 32-bit store), read by nonkikws_quiet_ms */
 
     volatile nonkikws_state_t state;
     volatile bool run;          /* the pump may capture for run_session */
@@ -169,8 +193,58 @@ void nonkikws_diag_set_window_hook(nonkikws_diag_window_hook_t hook, void *conte
 }
 #endif
 
+#if CONFIG_NONKIKWS_DIAG_WINDOW
+/* Step / loop time of the microphone task (nonkikws_diag.h). Written by the pump only, read and cleared by the console; every
+ * access is a short critical section (a few counters, a 324-byte copy or clear), so a read never sees a half-written record and a
+ * reset never loses a record that is being written. The bucket is computed outside the section. Static storage: the records
+ * survive init / deinit, like the window hook. */
+static portMUX_TYPE s_st_mux = portMUX_INITIALIZER_UNLOCKED;
+static nonkikws_diag_steptime_t s_st[2][2]; /* [what][infer] */
+static bool s_st_busy;                      /* s.utt_busy at the start of the chunk's work; pump only */
+
+static void st_record(int what, int64_t us) {
+    uint32_t v = us < 0 ? 0 : (us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (uint32_t)us);
+    uint32_t bin = v / NONKIKWS_DIAG_STEPTIME_BIN_US;
+    if (bin > NONKIKWS_DIAG_STEPTIME_BINS) {
+        bin = NONKIKWS_DIAG_STEPTIME_BINS;
+    }
+    nonkikws_diag_steptime_t *r = &s_st[what][s_st_busy ? 1 : 0];
+    portENTER_CRITICAL(&s_st_mux);
+    r->n++;
+    r->sum_us += v;
+    if (v > r->max_us) {
+        r->max_us = v;
+    }
+    r->hist[bin]++;
+    portEXIT_CRITICAL(&s_st_mux);
+}
+
+void nonkikws_diag_steptime_read(nonkikws_diag_steptime_what_t what, bool infer, nonkikws_diag_steptime_t *out) {
+    portENTER_CRITICAL(&s_st_mux);
+    *out = s_st[what == NONKIKWS_DIAG_STEPTIME_LOOP ? 1 : 0][infer ? 1 : 0];
+    portEXIT_CRITICAL(&s_st_mux);
+}
+
+void nonkikws_diag_steptime_reset(void) {
+    portENTER_CRITICAL(&s_st_mux);
+    memset(s_st, 0, sizeof(s_st));
+    portEXIT_CRITICAL(&s_st_mux);
+}
+#endif
+
+#if CONFIG_IDF_TARGET_LINUX
+/* Test hook: replaces the clock (NULL: the real one). Set and cleared only while the service is stopped. */
+static int64_t (*volatile s_test_clock)(void);
+void nonkikws_service_test_set_clock(int64_t (*fn)(void)) {
+    s_test_clock = fn;
+}
+#endif
+
 static int64_t now_us(void) {
 #if CONFIG_IDF_TARGET_LINUX
+    if (s_test_clock != NULL) {
+        return s_test_clock();
+    }
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
@@ -180,10 +254,26 @@ static int64_t now_us(void) {
 }
 
 #if CONFIG_IDF_TARGET_LINUX
-/* Test hook: largest request that would be internal DRAM on the device. */
+/* Test hooks: largest request that would be internal DRAM on the device; everything requested (all alloc_caps calls
+ * since the process began); the receiver block of the last init (0: none) and whether it was asked for internal RAM; the
+ * pump stack of the last init. */
 static size_t s_max_internal_alloc;
+static size_t s_alloc_total;
+static size_t s_number_block_bytes;
+static bool s_number_block_internal;
+static uint32_t s_pump_stack_bytes;
 size_t nonkikws_service_test_max_internal_alloc(void) {
     return s_max_internal_alloc;
+}
+size_t nonkikws_service_test_alloc_total(void) {
+    return s_alloc_total;
+}
+size_t nonkikws_service_test_number_block(bool *internal) {
+    *internal = s_number_block_internal;
+    return s_number_block_bytes;
+}
+uint32_t nonkikws_service_test_pump_stack_bytes(void) {
+    return s_pump_stack_bytes;
 }
 #endif
 
@@ -191,6 +281,7 @@ size_t nonkikws_service_test_max_internal_alloc(void) {
 static void *alloc_caps(size_t bytes, bool internal, uint32_t caps) {
 #if CONFIG_IDF_TARGET_LINUX
     (void)caps;
+    s_alloc_total += bytes;
     if (internal && bytes > s_max_internal_alloc) {
         s_max_internal_alloc = bytes;
     }
@@ -442,6 +533,8 @@ static void window_step(capture_t *c, uint32_t ms, int64_t tot, bool opened_now)
     }
 }
 
+static void number_tracker_reset(num_ctx_t *n);
+
 static void capture_init(capture_t *c) {
     c->started = true;
     lock();
@@ -459,6 +552,18 @@ static void capture_init(capture_t *c) {
     if (!onset_mode(c->mode)) {
         c->win_open = true;
         c->win_start = 0;
+    }
+    num_ctx_t *n = s.num;
+    if (n != NULL) {
+        /* The previous session's history, candidate and unread events are dropped here (reset clears the queue as well: a
+         * number that was never handed out must not become this session's), and the receiver is armed only if asked. */
+        n->active = opt.number_rx;
+        n->session = c->session;
+        nonkikws_quiet_reset(&n->quiet);
+        if (n->active) {
+            dtmf_rx_reset(n->rx);
+        }
+        number_tracker_reset(n);
     }
 }
 
@@ -523,6 +628,111 @@ static void capture_chunk(capture_t *c, const int16_t *pcm) {
     }
 }
 
+/* ---- numbers from other terminals and nonkikws_quiet_ms ------------------------------------------------------------- */
+
+/* Pump only. The first chunk of a session (capture_init) arms the receiver for it, a park disarms it. */
+static void quiet_publish(uint32_t ms) {
+    __atomic_store_n(&s.quiet_ms, ms, __ATOMIC_RELAXED);
+}
+
+/* Forget the background and start the 1 s of history again (a session begins, or samples were lost). The receiver's own
+ * sample numbering (dtmf_rx_samples) goes on after a loss, so the tracker's does too. */
+static void number_tracker_reset(num_ctx_t *n) {
+    const int64_t samples = n->quiet.samples;
+    nonkikws_quiet_reset(&n->quiet);
+    n->quiet.samples = samples;
+    n->quiet.last_busy = samples;
+    quiet_publish(0);
+}
+
+/* Samples to microseconds: 1 sample = 62.5 us. */
+static int64_t samples_to_us(int64_t samples) {
+    return samples * 125 / 2;
+}
+
+static void number_deliver(const num_ctx_t *n, const dtmf_event_t *ev) {
+    nonkikws_number_t out;
+    memset(&out, 0, sizeof(out));
+    out.session_id = n->session;
+    memcpy(out.number, ev->payload, DTMF_PAYLOAD_LEN);
+    out.number[DTMF_PAYLOAD_LEN] = '\0';
+    /* Dated by the last chunk that was read, not by now: after a failed read_pcm (which may take long to fail) "now" is later
+     * than the samples that were read. */
+    const int64_t end_sample = ev->start_sample + DTMF_MSG_SAMPLES;
+    out.start_us = n->read_us - samples_to_us(n->read_samples - ev->start_sample);
+    out.end_us = n->read_us - samples_to_us(n->read_samples > end_sample ? n->read_samples - end_sample : 0);
+    float sum = 0.0f;
+    float strongest = -200.0f;
+    for (int j = 0; j < DTMF_TONES; ++j) {
+        const float tone = ev->low_dbfs[j] > ev->high_dbfs[j] ? ev->low_dbfs[j] : ev->high_dbfs[j];
+        sum += tone;
+        strongest = tone > strongest ? tone : strongest;
+    }
+    out.level_dbfs = sum / (float)DTMF_TONES;
+    out.level_max_dbfs = strongest;
+    out.background_dbfs = ev->bg_dbfs;
+    s.cfg.on_number(s.cfg.callback_context, &out);
+}
+
+/* Hand out the numbers the receiver has confirmed. A session that is being stopped (run cleared) hears nothing more. */
+static void number_drain(num_ctx_t *n) {
+    dtmf_event_t ev;
+    while (dtmf_rx_pop(n->rx, &ev)) {
+        if (ev.kind != DTMF_EVENT_RX) {
+            continue;
+        }
+        /* Confirmed: heard up to now, whatever the receiver's own value says about the '#' tone that ended earlier. The value
+         * published after this chunk's step was a small positive one (the step counted the chunk after the pending number's
+         * "now"), and on_number reads it. */
+        quiet_publish(nonkikws_quiet_note_heard(&n->quiet));
+        if (s.run) {
+            number_deliver(n, &ev);
+        }
+    }
+}
+
+/* One 20 ms chunk of the session (the start guard included). */
+static void number_chunk(capture_t *c, const int16_t *pcm) {
+    num_ctx_t *n = s.num;
+    if (n == NULL) {
+        return;
+    }
+    if (!c->started) {
+        capture_init(c);
+    }
+    if (!n->active) {
+        return;
+    }
+    n->read_us = now_us(); /* the chunk has just come back from read_pcm */
+    dtmf_rx_feed(n->rx, pcm, NONKIKWS_CHUNK_SAMPLES);
+    n->read_samples = n->quiet.samples + NONKIKWS_CHUNK_SAMPLES; /* what the step below makes of quiet.samples */
+    quiet_publish(nonkikws_quiet_step(&n->quiet, mean_square(pcm, NONKIKWS_CHUNK_SAMPLES), dtmf_rx_sounding_until(n->rx), NULL));
+    number_drain(n);
+#if CONFIG_NONKIKWS_DIAG_WINDOW
+    st_record(0, now_us() - n->read_us); /* the receiver, the free-or-busy judgement and the notification */
+#endif
+}
+
+/* read_pcm failed: samples may be lost. The sequence in progress cannot go on, the number already read completely is still
+ * a number of this session (unless the session is being stopped), and the free-or-busy judgement starts over. */
+static void number_gap(capture_t *c) {
+    num_ctx_t *n = s.num;
+    if (n == NULL || !c->started || !n->active) {
+        return; /* nothing of this session has reached the receiver (its state is the previous session's, not to be read) */
+    }
+    dtmf_rx_discard(n->rx);
+    number_tracker_reset(n);
+    number_drain(n);
+}
+
+/* The pump parks (stop, auto-stop, deinit): nothing of the session may survive, the published value is 0. */
+static void number_park(void) {
+    if (s.num != NULL) {
+        s.num->active = false;
+    }
+    quiet_publish(0);
+}
+
 static void pump_task(void *arg) {
     (void)arg;
     capture_t cap;
@@ -533,23 +743,37 @@ static void pump_task(void *arg) {
         }
         if (!s.run) {
             memset(&cap, 0, sizeof(cap));
+            number_park(); /* before PARKED is set: no write of the published value can follow a completed stop */
             xEventGroupSetBits(s.ev, BIT_PUMP_PARKED);
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
         if (s.cfg.read_pcm(s.cfg.pcm_context, s.chunk, NONKIKWS_CHUNK_SAMPLES) != ESP_OK) {
+            number_gap(&cap);
             vTaskDelay(1);
             continue;
         }
+#if CONFIG_NONKIKWS_DIAG_WINDOW
+        const int64_t st_t0 = now_us(); /* the chunk has just come back from read_pcm */
+        s_st_busy = s.utt_busy;
+#endif
         if (!s.run) {
             continue;
         }
         if (s.guard_samples > 0) {
             s.guard_samples -= NONKIKWS_CHUNK_SAMPLES;
-            capture_guard(&cap, s.chunk);
+            number_chunk(&cap, s.chunk); /* the receiver hears the guard too: a number may start in it */
+            capture_guard(&cap, s.chunk); /* the recognition does not */
+#if CONFIG_NONKIKWS_DIAG_WINDOW
+            st_record(1, now_us() - st_t0);
+#endif
             continue;
         }
+        number_chunk(&cap, s.chunk); /* before the window work, which may take a while (the copy of a 3 s window) */
         capture_chunk(&cap, s.chunk);
+#if CONFIG_NONKIKWS_DIAG_WINDOW
+        st_record(1, now_us() - st_t0);
+#endif
     }
     xEventGroupSetBits(s.ev, BIT_PUMP_EXITED);
     vTaskDelete(NULL);
@@ -748,6 +972,10 @@ static void release_resources(void) {
     free_caps(s.ring);
     free_caps(s.window);
     free_caps(s.scores);
+    if (s.num != NULL) {
+        free_caps(s.num->rx); /* the receiver is its own block */
+    }
+    free_caps(s.num);
     const nonkikws_backend_t *be = s.be;
     const uint32_t last_session_id = s.last_session_id; /* stay monotonic across re-init */
     memset(&s, 0, sizeof(s));
@@ -768,6 +996,7 @@ static bool options_valid(const nonkikws_listen_options_t *o) {
            (o->after_wake == NONKIKWS_AFTER_WAKE_STOP || o->after_wake == NONKIKWS_AFTER_WAKE_UTTERANCE) &&
            (o->accept_rule == NONKIKWS_ACCEPT_THRESHOLDS || o->accept_rule == NONKIKWS_ACCEPT_TOP1_IN_SET ||
             o->accept_rule == NONKIKWS_ACCEPT_SET_MAX_SCORE) &&
+           (!o->number_rx || o->mode == NONKIKWS_LISTEN_WAKE) &&
            isfinite(o->set_min_score) && o->end_hold_ms <= NONKIKWS_END_HOLD_MAX_MS &&
            (o->end_hold_ms == 0 || (isfinite(o->end_margin_db) && o->end_margin_db >= 0.0f &&
                                     o->end_margin_db < NONKIKWS_END_MARGIN_LIMIT_DB));
@@ -819,11 +1048,47 @@ esp_err_t nonkikws_init(const nonkikws_config_t *config) {
     s.chunk = (int16_t *)alloc_caps(NONKIKWS_CHUNK_SAMPLES * sizeof(int16_t), true, 0);
     s.ring = (int16_t *)alloc_caps(NONKIKWS_RING_SAMPLES * sizeof(int16_t), false, s.work_caps);
     s.window = (int16_t *)alloc_caps(NONKIKWS_WINDOW_SAMPLES * sizeof(int16_t), false, s.work_caps);
+    bool number_ok = true;
+    if (config->on_number != NULL) {
+        /* The tracker and the receiver (two requests, each under 16 KB: the receiver is dtmf_rx_size() = about 15.8 KB). Where
+         * they live is the host's choice (number_caps); by default next to the ring and the window. dtmf_rx_init builds the
+         * tables here (about 0.1 s on the device). */
+        const size_t rx_bytes = dtmf_rx_size();
+        uint32_t caps = config->number_caps != 0 ? config->number_caps : s.work_caps;
+#if CONFIG_IDF_TARGET_LINUX
+        s_number_block_bytes = rx_bytes;
+        s_number_block_internal = config->number_caps != 0;
+        if (s_number_block_internal) {
+            if (rx_bytes > s_max_internal_alloc) s_max_internal_alloc = rx_bytes; /* so a test can tell an internal receiver from a PSRAM one */
+            if (sizeof(num_ctx_t) > s_max_internal_alloc) s_max_internal_alloc = sizeof(num_ctx_t);
+        }
+        caps = 0;
+#endif
+        s.num = (num_ctx_t *)alloc_caps(sizeof(num_ctx_t), false, caps);
+        void *rx_mem = alloc_caps(rx_bytes, false, caps);
+        number_ok = s.num != NULL && rx_mem != NULL;
+        if (s.num != NULL) {
+            memset(s.num, 0, sizeof(*s.num));
+            s.num->rx = rx_mem != NULL ? dtmf_rx_init(rx_mem, DTMF_BAND_MID) : NULL;
+            number_ok = number_ok && s.num->rx != NULL;
+            if (s.num->rx == NULL) {
+                free_caps(rx_mem); /* release_resources frees what the tracker points to; this one it cannot */
+            }
+        } else {
+            free_caps(rx_mem);
+        }
+    }
+#if CONFIG_IDF_TARGET_LINUX
+    else {
+        s_number_block_bytes = 0;
+        s_number_block_internal = false;
+    }
+#endif
     s.utt_q = xQueueCreate(1, sizeof(utt_msg_t));
     s.ev = xEventGroupCreate();
     s.lock = xSemaphoreCreateMutex();
     s.deliver_lock = xSemaphoreCreateMutex();
-    if (s.scores == NULL || s.chunk == NULL || s.ring == NULL || s.window == NULL || s.utt_q == NULL ||
+    if (!number_ok || s.scores == NULL || s.chunk == NULL || s.ring == NULL || s.window == NULL || s.utt_q == NULL ||
         s.ev == NULL || s.lock == NULL || s.deliver_lock == NULL) {
         release_resources();
         xSemaphoreGive(s_api_lock);
@@ -831,8 +1096,12 @@ esp_err_t nonkikws_init(const nonkikws_config_t *config) {
     }
     /* The infer stack covers the ~9.5 KB of log-mel locals (nonkiact2 memo §6)
      * and on_result runs on it: do not shrink it. */
+    const uint32_t pump_stack = s.num != NULL ? NONKIKWS_PUMP_STACK_NUMBER_BYTES : NONKIKWS_PUMP_STACK_BYTES;
+#if CONFIG_IDF_TARGET_LINUX
+    s_pump_stack_bytes = pump_stack;
+#endif
     const BaseType_t ok_pump =
-        xTaskCreatePinnedToCore(pump_task, "nonkikws_pump", 4096, NULL, configMAX_PRIORITIES - 1, &s.pump, core_or_any(1));
+        xTaskCreatePinnedToCore(pump_task, "nonkikws_pump", pump_stack, NULL, configMAX_PRIORITIES - 1, &s.pump, core_or_any(1));
     const BaseType_t ok_infer = xTaskCreatePinnedToCore(
         infer_task, "nonkikws_infer", 12288, NULL,
         config->infer_priority != 0 ? config->infer_priority : NONKIKWS_DEFAULT_INFER_PRIORITY, &s.infer,
@@ -873,6 +1142,10 @@ esp_err_t nonkikws_listen_start(const nonkikws_listen_options_t *options, uint32
     if (s.state != NONKIKWS_STATE_READY) {
         xSemaphoreGive(s_api_lock);
         return ESP_ERR_INVALID_STATE;
+    }
+    if (opt.number_rx && s.cfg.on_number == NULL) {
+        xSemaphoreGive(s_api_lock);
+        return ESP_ERR_INVALID_ARG; /* nobody to hand the numbers to; no receiver exists */
     }
     if (mode == NONKIKWS_LISTEN_WAKE && !nonkikws_policy_has_wake_class(s.be->semantic_ids(), s.class_count)) {
         xSemaphoreGive(s_api_lock);
@@ -967,6 +1240,15 @@ esp_err_t nonkikws_listen_stop(uint32_t timeout_ms) {
 
 nonkikws_state_t nonkikws_get_state(void) {
     return s.state;
+}
+
+uint32_t nonkikws_quiet_ms(void) {
+    /* No lock: this may be called from any task, also while a stop holds every lock. A stop in progress or a failed one reads
+     * as "cannot tell"; the pump itself writes 0 when it parks, so no stale value is left for the next session either. */
+    if (s.state != NONKIKWS_STATE_LISTENING || !s.run) {
+        return 0;
+    }
+    return __atomic_load_n(&s.quiet_ms, __ATOMIC_RELAXED);
 }
 
 esp_err_t nonkikws_deinit(void) {

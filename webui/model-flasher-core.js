@@ -154,27 +154,52 @@
   // 旧い区画表（factory 0x1C0000 / model 0x1D0000 / 0x170000）の model 枠から、末尾の記録 4 KB を除いた大きさ。v5 の重み（1,576,544 B）は入らない。
   // 前の世代（model 0x190000）と DLS-234 の世代（model も 0x190000）では、同じ重みが 57,760 B の余りで入る（枠 1,634,304 B。pf の重み 1,671,600 B は 37,296 B 超えて入らない）。
   // DLS-247 の世代と DLS-268 の世代（どちらも model 0x19A000、枠 1,675,264 B）では、pf の重みが 3,664 B の余りで入る。
-  // 今の世代（DLS-312。model 0x14A000、枠 1,347,584 B）は幅 256 の重み（最大 1,255,152 B）だけが入り、幅 512 の pf の重みは入らない。
+  // DLS-351 の AtomS3R 系は 0x13A000、StackChan は 0x14A000。幅 256 の重み（最大 1,255,152 B）が入る。
   const LEGACY_MODEL_CAPACITY = 0x170000 - 4096;
-  const CURRENT_MODEL_CAPACITY = 0x14a000 - 4096;   // 今の世代（DLS-312）の model 枠。これを超える重みは、区画表を書き直しても入らない
+  const CURRENT_MODEL_CAPACITY = 0x13a000 - 4096;   // 機種が分からない経路では AtomS3R 系の model 枠で案内する
   // capacity = 重みに使える大きさ（記録の 4 KB を除く）。route = 'usb'（区画表を書ける）か 'ble'（書けない）。
-  function slotProblem({capacity, blobBytes, route = 'usb', legacy = capacity === LEGACY_MODEL_CAPACITY}) {
+  function slotProblem({capacity, blobBytes, route = 'usb', legacy = capacity === LEGACY_MODEL_CAPACITY, currentCapacity = CURRENT_MODEL_CAPACITY}) {
     if (!Number.isFinite(capacity) || !(blobBytes > capacity)) return null;
     const lead = `重み（${fmt(blobBytes)} B）が端末の model 枠（末尾の記録 4 KB を除いて ${fmt(capacity)} B）に収まりません。`;
     const why = legacy ? '端末の区画表が旧い世代（factory 0x1C0000・model 0x1D0000）で、v5 の声は入りません。' : '';
     // 新しい区画表は dict・音声認識の重み・ユーザー辞書の位置も動くので、アプリとモデルだけを書く移行では移れない（DLS-234）。区画表ごとの「全体を書く」だけが移せる。
     // 今の区画表の model 枠にも入らない重み（幅 512 の声など）は、区画表を書き直しても入らない。「全体を書く」へは案内しない
-    if (blobBytes > CURRENT_MODEL_CAPACITY)
-      return lead + why + `今の区画表の model 枠（${fmt(CURRENT_MODEL_CAPACITY)} B）にも入りません。書けるのは幅 256 の声だけです（幅 512 の声は使いません）`;
+    if (blobBytes > currentCapacity)
+      return lead + why + `今の区画表の model 枠（${fmt(currentCapacity)} B）にも入りません。書けるのは幅 256 の声だけです（幅 512 の声は使いません）`;
     const how = route === 'ble'
       ? 'Bluetooth では区画表を書けません。USB の経路で「全体を書く」（区画表ごと書き直す）を行ってください'
       : 'この区画表のままでは書けません。「全体を書く」で区画表ごと書き直してください';
     return lead + why + how;
   }
   // ---- ユーザー辞書（userdict 区画のイメージ。nonki_dict.c の nonki_userdict_open が開く形）----
-  // 大きさは区画の大きさまで（旧い世代・前の世代は 64 KB、DLS-234 の世代は 128 KB、今の世代は 0x6B000 = 438,272 B。tools/build_userdict_region.py が作る）。端末は blob 長の外を読まない。
-  // +0 "SUD1" / +4 blob 長（u32 LE）/ +8 blob の SHA-256（32 B）/ +40 予約（0）/ +64 K1D1 の blob。
+  // 大きさは区画の大きさまで（旧い世代・前の世代は 64 KB、DLS-234 の世代は 128 KB、今の世代は 0x80000 = 524,288 B。tools/build_userdict_region.py が作る）。端末は blob 長の外を読まない。
+  // +0 "SUD1" / +4 blob 長（u32 LE）/ +8 blob の SHA-256（32 B）/ +40 喋り方の id（残りは 0）/ +64 K1D1 の blob。
   const USERDICT_HEADER = 64;
+  function readUserdictHeader(bytes) {
+    if (bytes.length < USERDICT_HEADER || String.fromCharCode(...bytes.subarray(0, 4)) !== 'SUD1') return null;
+    const raw = bytes.subarray(40, USERDICT_HEADER), end = raw.indexOf(0);
+    const id = String.fromCharCode(...raw.subarray(0, end < 0 ? raw.length : end));
+    const valid = /^[a-z0-9]{1,20}$/.test(id) && raw.subarray(id.length).every(byte => byte === 0);
+    const sha256 = Array.from(bytes.subarray(8, 40), b => b.toString(16).padStart(2, '0')).join('');
+    return {id: valid ? id : null, sha256};
+  }
+  // K1D1 の節の表（jdict.c の find_sec と同じ配置）。
+  function userdictHasPitch(bytes) {
+    if (!readUserdictHeader(bytes)) return false;
+    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
+    if (length < 8 || length > bytes.length - USERDICT_HEADER) return false;
+    const blob = bytes.subarray(USERDICT_HEADER, USERDICT_HEADER + length);
+    if (String.fromCharCode(...blob.subarray(0, 4)) !== 'K1D1') return false;
+    const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+    const sections = view.getUint16(6, true);
+    for (let i = 0; i < sections; i++) {
+      const at = 8 + 16 * i;
+      if (at + 16 > blob.length) return false;
+      if (String.fromCharCode(...blob.subarray(at, at + 6)) === 'pitch\0')
+        return view.getUint32(at + 8, true) + view.getUint32(at + 12, true) <= blob.length;
+    }
+    return false;
+  }
   async function userdictProblem(bytes) {
     if (!(bytes instanceof Uint8Array) || bytes.length <= USERDICT_HEADER) return 'ユーザー辞書の領域イメージとして小さすぎます';
     if (bytes[0] === 255 && bytes[1] === 255 && bytes[2] === 255 && bytes[3] === 255) return 'ユーザー辞書の領域が空です（先頭が 0xFF）';
@@ -208,7 +233,11 @@
     const problem = await userdictProblem(bytes);
     if (problem) throw new Error(problem);
     const item = {kind:'userdict', bytes, name, manifest:null, sha:await sha256(bytes)};
-    if (entry) item.bundle = bundleUserdict(bytes, entry);
+    if (entry) {
+      item.bundle = bundleUserdict(bytes, entry);
+      if (entry.id && readUserdictHeader(bytes).id !== entry.id) throw new Error('ユーザー辞書の方言が一覧と違います');
+    }
+    item.pitch = entry?.pitch === true || userdictHasPitch(bytes);
     return item;
   }
   // ---- 起動語の重みのイメージ（stt32w 区画。WKH3。stt32 DLS-1117 の tools/wkh2.py、ファームの wakehubert.cpp の wh_parse_image が読む形）----
@@ -384,7 +413,24 @@
     const sign = n => n > 0 ? `+${n}` : String(n);
     return `あり（移調 ${sign(sing.key)}・止める位置 ${sing.posHold}・v = ${Number(sing.vSlope.toPrecision(7))}·ln(Hz) ${sign(Number(sing.vIcpt.toPrecision(7)))}。声の記録の NKVS に書きます）`;
   }
-  // 声ごとの値。f0Shape が無ければ k=1（整形なし）。励起つきモデルで voice.vnoise が無ければ拒否する。voice.sing（歌い方の値）は任意で、あれば検査して sing に入れる（無ければ sing の鍵は付けない）。
+  function validateF0sd(value) {
+    if (typeof value !== 'number') throw new Error('build-flags.json の voice.f0Sd は数で指定してください');
+    const sd = Math.fround(value);
+    if (!(value > 0 && value <= 2 && sd > 0))
+      throw new Error('build-flags.json の voice.f0Sd が範囲外です（0 より大きく 2 以下、float32 で正）');
+    return sd;
+  }
+  // NKVF（16 B。セクタの 160〜175）。
+  function f0sdRecord(value) {
+    const sd = validateF0sd(value);
+    const out = new Uint8Array(16);
+    const view = new DataView(out.buffer);
+    out.set([0x4e, 0x4b, 0x56, 0x46, 1]); // NKVF v1
+    view.setFloat32(8, sd, true);
+    view.setUint32(12, crc32(out.subarray(0, 12)), true);
+    return out;
+  }
+  // 声ごとの値。f0Shape が無ければ k=1。励起つきモデルには voice.vnoise が必須で、voice.sing と voice.f0Sd は任意。
   function validateVoice(value) {
     const excite = numberFlag(value.model?.SAAN_G_EXCITE) === '1';
     // 検証済みの manifest（voice に k がある）を再び検証しても同じ値になるようにする。
@@ -409,13 +455,17 @@
       if (!(vnoise > 0 && vnoise <= 1)) throw new Error('build-flags.json の voice.vnoise が不正です（0 より大きく 1 以下）');
     }
     const sing = value.voice?.sing;
-    return {k, centerHz, loHz, hiHz, tauMs, vnoise: Math.fround(vnoise), ...(sing === undefined || sing === null ? {} : {sing: validateSing(sing)})};
+    const f0Sd = value.voice?.f0Sd;
+    return {k, centerHz, loHz, hiHz, tauMs, vnoise: Math.fround(vnoise),
+      ...(sing == null ? {} : {sing: validateSing(sing)}),
+      ...(f0Sd == null ? {} : {f0Sd: validateF0sd(f0Sd)})};
   }
-  // 中継サーバの一覧の run（voice は声の名前）を、検証に渡す manifest の形（build-flags.json の形）に戻す。build-flags の voice.vnoise は run.vnoise、voice.sing は run.sing で届く。
+  // 中継サーバの一覧の run（voice は声の名前）を、検証に渡す manifest の形（build-flags.json の形）に戻す。build-flags の voice.vnoise・voice.sing・voice.f0Sd は、run の直下に届く。
   function runManifest(run) {
     const voice = {};
     if (run.vnoise !== undefined) voice.vnoise = run.vnoise;
     if (run.sing !== undefined) voice.sing = run.sing;
+    if (run.f0Sd !== undefined) voice.f0Sd = run.f0Sd;
     return {...run, voice: Object.keys(voice).length ? voice : undefined};
   }
   // 端末のファームの版と、この画面の版が合っているか。合わなければ止める（黙って別の領域へ書かない）。
@@ -428,14 +478,15 @@
   // 版 3 の短い JSON を画面・転送処理で使う名前に戻す。別の版は版番号をそのまま検査する。
   function decodeModelInfo(wire) {
     if (!wire || wire.protocol !== WIRE_VERSION) return wire;
-    const [source, kSource, k, centerHz, loHz, hiHz, tauMs, vnoise] = wire.p || [];
+    const [source, kSource, k, centerHz, loHz, hiHz, tauMs, vnoise, sdSource] = wire.p || [];
     const [available, partitionBytes, dirty] = wire.d || [];
     const [request, target, bytes, sha256] = wire.q || [];
     const [state, session, hash, hashBytes, writeTarget] = wire.w || [];
     return {protocol:wire.protocol, available:wire.a === 1 || wire.a === true, partitionBytes:wire.c, maxData:wire.m,
       windowChunks:8, voiceParams:1, paramsBytes:4096, bootReady:wire.b === 1 || wire.b === true, voiceReady:wire.v === 1 || wire.v === true,
       model:Object.fromEntries(KEYS.map((key, i) => [key, wire.f?.[i]])),
-      params:{source:source ? 'record' : 'default', kSource:kSource ? 'nvs' : 'record', k, centerHz, loHz, hiHz, tauMs, vnoise},
+      params:{source:source ? 'record' : 'default', kSource:kSource ? 'nvs' : 'record', k, centerHz, loHz, hiHz, tauMs, vnoise,
+        f0SdSource: ['none', 'record', 'table'][sdSource]},
       state, session, sha256:hash, hashBytes, target:writeTarget,
       dict:{available:available === 1 || available === true, partitionBytes, dirty:dirty === 1 || dirty === true}, probe:{request, target, bytes, sha256}};
   }
@@ -517,6 +568,8 @@
     const p = device?.params;
     if (!p || p.source !== 'record' || !voice) return false;
     const near = (a, b, tol) => Number.isFinite(a) && Math.abs(a - b) <= tol;
+    // 記録はモデルの SHA-256 と組で、sd はそのモデルの学習値なので、同じモデルで sd だけが異なる記録は起きにくい。
+    if (p.f0SdSource !== undefined && (voice.f0Sd != null) !== (p.f0SdSource === 'record')) return false;
     // 版 3 は値を十分な有効桁数で返す。既存の比較許容差を保つ。
     return near(p.k, voice.k, 6e-5) && near(p.centerHz, voice.centerHz, 6e-5) && near(p.loHz, voice.loHz, 6e-5) &&
       near(p.hiHz, voice.hiHz, 6e-5) && near(p.tauMs, voice.tauMs, 6e-3) && near(p.vnoise, voice.vnoise, 6e-5);
@@ -867,6 +920,6 @@
     }
   }
   return {KEYS, OP, STATE, TARGET, WIRE_VERSION, ERRORS, LEGACY_MODEL_CAPACITY, CURRENT_MODEL_CAPACITY, compareFlags, validateManifest, validateMemo, memoText, voiceProblem, protocolProblem, decodeModelInfo, dictFormatProblem, dictProblem,
-    weightsVocab, requiredFlags, langOfVocab, VOCAB_EN, EN_DICT_HEADER, dictLang, readEnDictHeader, enDictProblem, englishFrontOf, usbDictProblem, checkVoiceFlags, voiceFlagsProblem, DEC_HEAD_WRITABLE, weightsDecHead, checkDecHead, decHeadProblem, decHeadPairProblem, bleWidthProblem, slotProblem, userdictProblem, prepareUserdict, relayUrl,
-    WAKE_HEADER, WAKE_MIN_NC, WAKE_MAX_NC, calcWakeLayout, hex32, readWakeHeader, wakeText, wakeNamesText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, validateSing, singRecord, singText, runManifest, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
+    weightsVocab, requiredFlags, langOfVocab, VOCAB_EN, EN_DICT_HEADER, dictLang, readEnDictHeader, enDictProblem, englishFrontOf, usbDictProblem, checkVoiceFlags, voiceFlagsProblem, DEC_HEAD_WRITABLE, weightsDecHead, checkDecHead, decHeadProblem, decHeadPairProblem, bleWidthProblem, slotProblem, userdictProblem, prepareUserdict, readUserdictHeader, userdictHasPitch, relayUrl,
+    WAKE_HEADER, WAKE_MIN_NC, WAKE_MAX_NC, calcWakeLayout, hex32, readWakeHeader, wakeText, wakeNamesText, wakeImageProblem, prepareWake, sameVoiceValues, paramsTail, validateSing, singRecord, f0sdRecord, singText, runManifest, sha256, crc32, readBundle, prepareModel, prepareDict, packet, parseStatus, Transfer};
 });

@@ -1,0 +1,27 @@
+{
+  "run": "voice-v5-female3-en-20261210",
+  "blobSha256": "fafdc78a235f354631c94a6207cdb974db15ed7979c4daf5006a72c0a0a18064",
+  "blobBytes": 1203648,
+  "model": {
+    "NONKI_DEC_HEAD": "256",
+    "NONKI_TAIL_PAUSE": "0",
+    "NONKI_S_V": "1.04f",
+    "NONKI_G_EXCITE": "1",
+    "NONKI_INT8_ACT": "1"
+  },
+  "englishFront": {
+    "dict": {
+      "file": "en_dict.bin",
+      "magic": "END1",
+      "sha256": "7077db1d011cdc47b262d759fb1de5c47c1159496457797386844bc9d61521ba",
+      "bytes": 1706514
+    },
+    "g2p": {
+      "file": "en_g2p.bin",
+      "magic": "EG2P",
+      "sha256": "db6382f1769e4f3a21464953a9b78ef50a4a1e18a7d7963f57a691a63f1ecbcb",
+      "bytes": 857340
+    },
+    "note": "端末の英語の前処理（csrc/en_front.c）が読む辞書と G2P。学習の ids はこの 2 本で作った。別の版を載せると ids が変わって別の音になる。nonkiai-dev の写しは firmware/data/sanotts/en/。"
+  }
+}

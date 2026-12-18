@@ -1,4 +1,7 @@
 #pragma once
+#include "reply_edit.h"
+#include "listen_reply_formats.h"
+#include "reply_lines_kansai.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,11 +21,15 @@ inline uint8_t nk_listen_step_volume(uint8_t current, bool up)
                                : stepped > kListenVolumeMax ? kListenVolumeMax : stepped);
 }
 
-// DLS-311: en = 英語の声の端末（nk_tts_lang_en）。英語の文は数字のまま渡す（英語の前処理が数を読む、DLS-301）
-inline bool nk_listen_build_volume_reply(uint8_t volume, char *out, size_t size, bool en = false)
+// 英語の文は数字のまま渡す（英語の前処理が数を読む、DLS-301）。
+inline bool nk_listen_build_volume_reply(uint8_t volume, char *out, size_t size, ReplySet set = ReplySet::Standard)
 {
     if (!out || size == 0) return false;
-    const int written = snprintf(out, size, en ? "The volume is %u." : "音量は%uです", static_cast<unsigned>(volume));
+    char number[4];
+    snprintf(number, sizeof(number), "%u", static_cast<unsigned>(volume));
+    int written = nk_reply::render(set, ReplyGroup::Volume, 0, out, size, {number});
+    if (written < 0)
+        written = snprintf(out, size, reply_text(set, kListenVolumeFormat, kListenVolumeFormatEn, kListenVolumeFormatKansai), static_cast<unsigned>(volume));
     return written >= 0 && static_cast<size_t>(written) < size;
 }
 
@@ -70,11 +77,11 @@ inline constexpr char kListenUnknownEn[] = "I don't know.";
 inline constexpr char kListenWeatherUnknownEn[] = "I don't know the weather yet. Sorry.";
 inline constexpr char kListenTimeUnknownEn[] = "I don't know the time yet. Sorry.";
 inline constexpr char kListenTomorrowUnknownEn[] = "I don't know tomorrow's weather yet. Sorry.";
-inline const char *nk_listen_retry(bool en) { return en ? kListenRetryEn : kListenRetry; }
+inline const char *nk_listen_retry(ReplySet set) { return nk_reply::line(set, ReplyGroup::ListenOther, 0, reply_text(set, kListenRetry, kListenRetryEn, kListenRetryKansai)); }
 // DLS-314: 「歌って」で、声の言語の曲が 1 曲も無いとき（ほかの言語の曲は歌わない）
 inline constexpr char kListenNoSongJa[] = "日本語の歌は、まだ歌えないよ。";
 inline constexpr char kListenNoSongEn[] = "Sorry, I don't know any English songs yet.";
-inline const char *nk_listen_no_song(bool en) { return en ? kListenNoSongEn : kListenNoSongJa; }
+inline const char *nk_listen_no_song(ReplySet set) { return nk_reply::line(set, ReplyGroup::ListenOther, 2, reply_text(set, kListenNoSongJa, kListenNoSongEn, kListenNoSongKansai)); }
 // 物語（intent 20、ぬいぐるみの集合）の返事。本番の物語ができるまでのダミーで、昔話を短くしたもの（利用者の依頼 2026-12-11）。
 // 日本語・英語とも同じ数を並べ、直前と違う 1 話を選ぶ（nk_listen_choose_story_index、DLS-335）。
 // 返事の入れ物（kListenReplyBytes 384 B）に収め、声の合成の 1 区間（259 ids）を超えないよう「。」で区間に分ける（読みは tools/test_listen_pronunciation.py）。
@@ -110,25 +117,30 @@ inline constexpr const char *kListenStoriesEn[kListenStoryCount] = {
 inline constexpr char kListenStoryIntro[] = "お話を始めるね。";
 inline constexpr char kListenStoryIntroEn[] = "Let's start a story.";
 inline constexpr const char *kListenStoryTitles[kListenStoryCount] = {"さんびきのこぶた。", "うさぎとかめ。", "きたかぜとたいよう。"};
+inline constexpr const char *kListenStoryTitlesKansai[] = {"さんびきのこぶた。", "うさぎとかめ。", "きたかぜとたいよー。"};
 inline constexpr const char *kListenStoryTitlesEn[kListenStoryCount] = {
     "The Three Little Pigs.", "The Tortoise and the Hare.", "The North Wind and the Sun."};
 struct nk_listen_story_parts_t { const char *intro, *title, *body; };
 // index が範囲外なら false（parts は変えない）
-inline bool nk_listen_story_parts(unsigned index, bool en, nk_listen_story_parts_t *parts)
+inline bool nk_listen_story_parts(unsigned index, ReplySet set, nk_listen_story_parts_t *parts)
 {
     if (index >= kListenStoryCount || !parts) return false;
-    parts->intro = en ? kListenStoryIntroEn : kListenStoryIntro;
-    parts->title = (en ? kListenStoryTitlesEn : kListenStoryTitles)[index];
-    parts->body = (en ? kListenStoriesEn : kListenStories)[index];
+    parts->intro = nk_reply::line(set, ReplyGroup::ListenOther, 3, reply_text(set, kListenStoryIntro, kListenStoryIntroEn, kListenStoryIntroKansai));
+    parts->title = nk_reply::line(set, ReplyGroup::StoryTitle, index,
+                                 reply_text(set, kListenStoryTitles, kListenStoryTitlesEn, kListenStoryTitlesKansai)[index]);
+    parts->body = nk_reply::line(set, ReplyGroup::StoryBody, index,
+                                reply_text(set, kListenStories, kListenStoriesEn, kListenStoriesKansai)[index]);
     return true;
 }
 inline constexpr bool nk_listen_stories_fit()
 {
+    static_assert(kListenReplyBytes == nk_reply::kStoryBodyMax + sizeof(nk_reply::kStoryPrefix));
     for (unsigned i = 0; i < kListenStoryCount; ++i) {
-        size_t ja = 0, en = 0;
+        size_t ja = 0, en = 0, kansai = 0;
         while (kListenStories[i][ja]) ++ja;
         while (kListenStoriesEn[i][en]) ++en;
-        if (ja + 1 > kListenReplyBytes || en + 1 > kListenReplyBytes) return false;
+        while (kListenStoriesKansai[i][kansai]) ++kansai;
+        if (kansai + 1 > kListenReplyBytes || ja + 1 > kListenReplyBytes || en + 1 > kListenReplyBytes) return false;
     }
     return true;
 }
@@ -198,9 +210,11 @@ inline constexpr const char *kListenIrRequestRepliesEn[4][5] = {
     {"Turn right!", "Spin to the right.", "Now turn right.", "Spin right!"},
     {"Turn left!", "Spin to the left.", "Now turn left.", "Spin left!"},
 };
-inline const char *nk_listen_ir_request(uint8_t direction, int index, bool en)
+inline const char *nk_listen_ir_request(uint8_t direction, int index, ReplySet set)
 {
-    return (en ? kListenIrRequestRepliesEn : kListenIrRequestReplies)[direction][index];
+    const char *fallback = reply_text(set, kListenIrRequestReplies, kListenIrRequestRepliesEn, kListenIrRequestRepliesKansai)[direction][index];
+    return index == 0 ? fallback : nk_reply::line(set, static_cast<ReplyGroup>(
+        static_cast<unsigned>(ReplyGroup::ToyForward) + direction), index - 1, fallback);
 }
 
 // The caller owns the previous index and supplies one uniform 32-bit draw.
@@ -290,23 +304,49 @@ inline bool nk_listen_place_is_english(const char *place)
     return letter;
 }
 inline const char *nk_listen_degrees(int8_t value) { return value == 1 || value == -1 ? "degree" : "degrees"; }
+inline const char *nk_listen_tomorrow_unknown(ReplySet set)
+{
+    return nk_reply::line(set, ReplyGroup::Weather, 3,
+        reply_text(set, kListenTomorrowUnknown, kListenTomorrowUnknownEn, kListenTomorrowUnknownKansai));
+}
+
 inline int nk_listen_format_weather_en(const nk_weather_forecast_t &forecast, bool tomorrow_known, char *out, size_t size)
 {
+    constexpr auto set = ReplySet::English;
     const nk_weather_t &today = forecast.today, &tomorrow = forecast.tomorrow;
-    const bool place = nk_listen_place_is_english(forecast.place);
-    // 1 文を短く保つ（声の合成は 1 区間 259 ids まで。天気と気温を 1 文にすると、雷雨とひょう・-128 度で 259 を超えた）
-    int written = snprintf(out, size, "Today's weather%s%s is %s. The high is %d %s, and the low is %d %s.",
-                           place ? " in " : "", place ? forecast.place : "", nk_weather_code_name_en(today.code),
-                           today.tmax, nk_listen_degrees(today.tmax), today.tmin, nk_listen_degrees(today.tmin));
-    if (written < 0 || static_cast<size_t>(written) >= size) return written;
-    const int rest = tomorrow_known
-        ? snprintf(out + written, size - written, " Tomorrow will be %s. The high is %d %s, and the low is %d %s.",
-                   nk_weather_code_name_en(tomorrow.code), tomorrow.tmax, nk_listen_degrees(tomorrow.tmax),
-                   tomorrow.tmin, nk_listen_degrees(tomorrow.tmin))
-        : snprintf(out + written, size - written, " %s", kListenTomorrowUnknownEn);
-    return rest < 0 ? rest : written + rest;
+    const bool place_known = nk_listen_place_is_english(forecast.place);
+    char place[NK_WEATHER_PLACE_MAX_BYTES + sizeof(" in ")];
+    snprintf(place, sizeof(place), "%s%s", place_known ? " in " : "", place_known ? forecast.place : "");
+    char high[13], low[13];
+    snprintf(high, sizeof(high), "%d %s", today.tmax, nk_listen_degrees(today.tmax));
+    snprintf(low, sizeof(low), "%d %s", today.tmin, nk_listen_degrees(today.tmin));
+    const char *weather = nk_weather_code_name_en(today.code);
+    const auto builtin = [&](const char *format, auto... suffix) {
+        const int written = snprintf(out, size, format, place, weather, high, low, suffix...);
+        if (written < 0 || static_cast<size_t>(written) < size) return written;
+        // Preserve the first snprintf's return value if the today portion alone was truncated.
+        const int today_bytes = snprintf(nullptr, 0, kListenWeatherTodayFormatEn, place, weather, high, low, "") - 1;
+        return today_bytes >= 0 && static_cast<size_t>(today_bytes) >= size ? today_bytes : written;
+    };
+    if (!tomorrow_known) {
+        const char *notice = nk_listen_tomorrow_unknown(set);
+        const int edited = nk_reply::render(set, ReplyGroup::Weather, 1, out, size, {place, weather, high, low, notice});
+        return edited >= 0 ? edited : builtin(kListenWeatherTodayFormatEn, notice);
+    }
+    char next_high[13], next_low[13];
+    snprintf(next_high, sizeof(next_high), "%d %s", tomorrow.tmax, nk_listen_degrees(tomorrow.tmax));
+    snprintf(next_low, sizeof(next_low), "%d %s", tomorrow.tmin, nk_listen_degrees(tomorrow.tmin));
+    const char *next_weather = nk_weather_code_name_en(tomorrow.code);
+    const int edited = nk_reply::render(set, ReplyGroup::Weather, 0, out, size,
+                                      {place, weather, high, low, next_weather, next_high, next_low});
+    return edited >= 0 ? edited : builtin(kListenWeatherBothFormatEn, next_weather, next_high, next_low);
 }
-inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *out, size_t size, bool en = false)
+inline const char *nk_listen_weather_code_name(uint8_t code, ReplySet set)
+{
+    if (set == ReplySet::Kansai && (code == 96 || code == 99)) return "雷雨とひょー";
+    return nk_weather_code_name(code);
+}
+inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *out, size_t size, ReplySet set = ReplySet::Standard)
 {
     const auto usable = [](bool known, const nk_weather_t &day) {
         return known && nk_weather_code_name(day.code) != nullptr;
@@ -314,23 +354,28 @@ inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *
     if (!weather || !usable(weather->today_known, weather->forecast.today)
         || weather->forecast.place[0] == '\0'
         || memchr(weather->forecast.place, '\0', sizeof(weather->forecast.place)) == nullptr)
-        return snprintf(out, size, "%s", en ? kListenWeatherUnknownEn : kListenWeatherUnknown);
+        return snprintf(out, size, "%s", nk_reply::line(set, ReplyGroup::Weather, 2, reply_text(set, kListenWeatherUnknown, kListenWeatherUnknownEn, kListenWeatherUnknownKansai)));
     const nk_weather_forecast_t &forecast = weather->forecast;
-    if (en) return nk_listen_format_weather_en(forecast, usable(weather->tomorrow_known, forecast.tomorrow), out, size);
+    if (set == ReplySet::English) return nk_listen_format_weather_en(forecast, usable(weather->tomorrow_known, forecast.tomorrow), out, size);
     char today_max[48], today_min[48];
     nk_listen_temperature_kana(forecast.today.tmax, today_max, sizeof(today_max));
     nk_listen_temperature_kana(forecast.today.tmin, today_min, sizeof(today_min));
-    if (!usable(weather->tomorrow_known, forecast.tomorrow))
-        return snprintf(out, size, "今日の、%sの天気は%s、最高気温は%s度、最低気温は%s度の見込みです。%s",
-                        forecast.place, nk_weather_code_name(forecast.today.code), today_max, today_min,
-                        kListenTomorrowUnknown);
+    const char *today_weather = nk_listen_weather_code_name(forecast.today.code, set);
+    if (!usable(weather->tomorrow_known, forecast.tomorrow)) {
+        const char *notice = nk_listen_tomorrow_unknown(set);
+        const int edited = nk_reply::render(set, ReplyGroup::Weather, 1, out, size,
+                                          {forecast.place, today_weather, today_max, today_min, notice});
+        return edited >= 0 ? edited : snprintf(out, size, set == ReplySet::Kansai ? kListenWeatherTodayFormatKansai : kListenWeatherTodayFormat,
+                                                forecast.place, today_weather, today_max, today_min, notice);
+    }
     char tomorrow_max[48], tomorrow_min[48];
     nk_listen_temperature_kana(forecast.tomorrow.tmax, tomorrow_max, sizeof(tomorrow_max));
     nk_listen_temperature_kana(forecast.tomorrow.tmin, tomorrow_min, sizeof(tomorrow_min));
-    return snprintf(out, size,
-                    "今日の、%sの天気は%s、最高気温は%s度、最低気温は%s度。あしたは%s、最高気温は%s度、最低気温は%s度の見込みです",
-                    forecast.place, nk_weather_code_name(forecast.today.code), today_max, today_min,
-                    nk_weather_code_name(forecast.tomorrow.code), tomorrow_max, tomorrow_min);
+    const char *tomorrow_weather = nk_listen_weather_code_name(forecast.tomorrow.code, set);
+    const int edited = nk_reply::render(set, ReplyGroup::Weather, 0, out, size,
+                                      {forecast.place, today_weather, today_max, today_min, tomorrow_weather, tomorrow_max, tomorrow_min});
+    return edited >= 0 ? edited : snprintf(out, size, set == ReplySet::Kansai ? kListenWeatherBothFormatKansai : kListenWeatherBothFormat,
+                                           forecast.place, today_weather, today_max, today_min, tomorrow_weather, tomorrow_max, tomorrow_min);
 }
 
 // Pure reply formatting. Intent numbers are the stable product/BLE order.
@@ -338,54 +383,83 @@ inline int nk_listen_format_weather(const nk_weather_snapshot_t *weather, char *
 // DLS-222: weather is the snapshot from nk_weather_get_current (nullptr = nothing known).
 inline bool nk_listen_build_reply(uint8_t intent, int64_t local_ms,
                                   const nk_weather_snapshot_t *weather, const char *greeting,
-                                  char *out, size_t size, int greeting_index = 0, bool en = false)
+                                  char *out, size_t size, int greeting_index = 0, ReplySet set = ReplySet::Standard)
 {
     if (!out || size == 0) return false;
     int written;
     if (intent <= 3) {
-        written = snprintf(out, size, "%s", (en ? kListenFixedRepliesEn : kListenFixedReplies)[intent]);
+        const char *fallback = reply_text(set, kListenFixedReplies, kListenFixedRepliesEn, kListenFixedRepliesKansai)[intent];
+        written = snprintf(out, size, "%s", nk_reply::line(set, ReplyGroup::ListenFixed, intent, fallback));
     } else if (intent == 4) {
-        written = snprintf(out, size, "%s", greeting && *greeting ? greeting : en ? kListenUnknownEn : kListenUnknown);
+        written = snprintf(out, size, "%s", greeting && *greeting ? greeting : nk_reply::line(set, ReplyGroup::ListenOther, 1, reply_text(set, kListenUnknown, kListenUnknownEn, kListenUnknownKansai)));
     } else if (intent == 5) {
-        written = nk_listen_format_weather(weather, out, size, en);
-    } else if (intent == 6 && local_ms >= 0 && en) {
+        written = nk_listen_format_weather(weather, out, size, set);
+    } else if (intent == 6 && local_ms >= 0 && set == ReplySet::English) {
         // DLS-311: 12 時間の h:mm と時間帯（英語の前処理が 3:05 を three oh five、3:00 を three o'clock と読む）
         const unsigned minutes = static_cast<unsigned>((local_ms / 60000) % 1440);
         const unsigned hour = minutes / 60;
         const char *period = hour >= 5 && hour < 12 ? "in the morning" : hour >= 12 && hour < 17 ? "in the afternoon"
                            : hour >= 17 && hour < 21 ? "in the evening" : "at night";
-        written = snprintf(out, size, "It's %u:%02u %s.", hour % 12 == 0 ? 12u : hour % 12, minutes % 60, period);
+        const unsigned hour12 = hour % 12 == 0 ? 12u : hour % 12;
+        char hrs[3], mins[3];
+        snprintf(hrs, sizeof(hrs), "%u", hour12);
+        snprintf(mins, sizeof(mins), "%02u", minutes % 60);
+        written = nk_reply::render(set, ReplyGroup::Time, 0, out, size, {hrs, mins, period});
+        if (written < 0) written = snprintf(out, size, kListenTimeFormatEn, hour12, minutes % 60, period);
     } else if (intent == 6 && local_ms >= 0) {
         const unsigned minutes = static_cast<unsigned>((local_ms / 60000) % 1440);
         const unsigned minute = minutes % 60;
         const char *prefix = minute % 10 ? kListenMinuteTens[minute / 10] : "";
         const char *suffix = minute % 10 ? kListenMinuteUnits[minute % 10]
                                          : kListenMinuteExactTens[minute / 10];
-        written = snprintf(out, size, "いまは、%s、%s%sだよ",
-                           kListenHourKana[minutes / 60], prefix, suffix);
+        char mins[28];
+        snprintf(mins, sizeof(mins), "%s%s", prefix, suffix);
+        const char *hour = kListenHourKana[minutes / 60];
+        written = nk_reply::render(set, ReplyGroup::Time, 0, out, size, {hour, mins});
+        if (written < 0)
+            written = snprintf(out, size, set == ReplySet::Kansai ? kListenTimeFormatKansai : kListenTimeFormat, hour, prefix, suffix);
     } else if (intent == 6) {
-        written = snprintf(out, size, "%s", en ? kListenTimeUnknownEn : kListenTimeUnknown);
+        written = snprintf(out, size, "%s", nk_reply::line(set, ReplyGroup::Time, 1, reply_text(set, kListenTimeUnknown, kListenTimeUnknownEn, kListenTimeUnknownKansai)));
     } else if (nk_listen_conversation_row(intent) >= 0) {
         if (greeting_index < 0 || greeting_index >= 10) return false;
-        written = snprintf(out, size, "%s", (en ? kListenConversationRepliesEn : kListenConversationReplies)
-                                                [nk_listen_conversation_row(intent)][greeting_index]);
+        const unsigned row = nk_listen_conversation_row(intent);
+        const char *fallback = reply_text(set, kListenConversationReplies, kListenConversationRepliesEn, kListenConversationRepliesKansai)[row][greeting_index];
+        const auto group = static_cast<ReplyGroup>(static_cast<unsigned>(ReplyGroup::ListenYes) + row);
+        written = snprintf(out, size, "%s", nk_reply::line(set, group, greeting_index, fallback));
     } else if (intent == NK_LISTEN_MORNING || intent == NK_LISTEN_NIGHT) {
         if (greeting_index < 0 || greeting_index >= 10) return false;
-        written = snprintf(out, size, "%s", (en ? kListenGreetingRepliesEn : kListenGreetingReplies)
-                                                [intent - NK_LISTEN_MORNING][greeting_index]);
+        const unsigned row = intent - NK_LISTEN_MORNING;
+        const char *fallback = reply_text(set, kListenGreetingReplies, kListenGreetingRepliesEn, kListenGreetingRepliesKansai)[row][greeting_index];
+        const auto group = row == 0 ? ReplyGroup::ListenMorning : ReplyGroup::ListenNight;
+        written = snprintf(out, size, "%s", nk_reply::line(set, group, greeting_index, fallback));
     } else if (intent == NK_LISTEN_STORY) {
         if (greeting_index < 0 || greeting_index >= static_cast<int>(kListenStoryCount)) return false;
-        written = snprintf(out, size, "%s", (en ? kListenStoriesEn : kListenStories)[greeting_index]);
+        written = snprintf(out, size, "%s", (reply_text(set, kListenStories, kListenStoriesEn, kListenStoriesKansai))[greeting_index]);
     } else if (intent >= NK_LISTEN_YES && intent < NK_LISTEN_COUNT) {
-        constexpr const char *replies[] = {"うん、わかったよ", "そっか、わかったよ", "", "",
-                                          "上だね", "下だね", "とまるよ", "はじめよう！", "", "", ""};
-        constexpr const char *replies_en[] = {"Okay, got it.", "I see, got it.", "", "",
-                                             "Up it is.", "Down it is.", "Stopping.", "Let's start!", "", "", ""};
-        static_assert(sizeof(replies) / sizeof(replies[0]) == NK_LISTEN_COUNT - NK_LISTEN_YES);
-        static_assert(sizeof(replies_en) == sizeof(replies));
-        written = snprintf(out, size, "%s", (en ? replies_en : replies)[intent - NK_LISTEN_YES]);
+        const unsigned index = intent - NK_LISTEN_YES;
+        static_assert(sizeof(kListenMiscReplies) / sizeof(*kListenMiscReplies) == NK_LISTEN_COUNT - NK_LISTEN_YES);
+        static_assert(sizeof(kListenMiscRepliesEn) == sizeof(kListenMiscReplies));
+        static_assert(sizeof(kListenMiscRepliesKansai) == sizeof(kListenMiscReplies));
+        const char *fallback = reply_text(set, kListenMiscReplies, kListenMiscRepliesEn, kListenMiscRepliesKansai)[index];
+        const char *line = index >= 4 && index <= 7
+            ? nk_reply::line(set, ReplyGroup::ListenOther, index + 1, fallback) : fallback;
+        written = snprintf(out, size, "%s", line);
     } else {
-        written = snprintf(out, size, "%s", nk_listen_retry(en));
+        written = snprintf(out, size, "%s", nk_listen_retry(set));
     }
     return written >= 0 && static_cast<size_t>(written) < size;
 }
+
+
+// DLS-349: 会話の台本は日本語。
+inline const char *nk_listen_talk_unavailable(ReplySet set) {
+    return nk_reply::line(set, ReplyGroup::ListenOther, 4,
+        reply_text(set, kListenTalkUnavailable, kListenTalkUnavailableEn, kListenTalkUnavailableKansai));
+}
+
+static_assert(sizeof(kListenFixedRepliesKansai) == sizeof(kListenFixedReplies));
+static_assert(sizeof(kListenStoriesKansai) == sizeof(kListenStories));
+static_assert(sizeof(kListenGreetingRepliesKansai) == sizeof(kListenGreetingReplies));
+static_assert(sizeof(kListenConversationRepliesKansai) == sizeof(kListenConversationReplies));
+static_assert(sizeof(kListenIrRequestRepliesKansai) == sizeof(kListenIrRequestReplies));
+static_assert(sizeof(kListenStoryTitlesKansai) == sizeof(kListenStoryTitles));

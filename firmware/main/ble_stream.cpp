@@ -38,6 +38,7 @@
 #endif
 #include "song_core.h"
 #include "song_store.h"
+#include "reply_edit.h"
 #include "wire_format.h"
 #include "voice_config.h"
 #include "nk_tts.h"
@@ -167,6 +168,89 @@ static int info_access(uint16_t conn_handle, uint16_t attr_handle,
 // DLS-222: 天気の返事（最長 381 B）は声の合成にも画面（0x89）にもそのまま届く。画面へ知らせる文の上限は、声の合成へ渡せる文の上限と同じ。
 static_assert(NK_SPEECH_TEXT_MAX_BYTES == NK_VOICE_PLAYER_TEXT_MAX_BYTES, "the speech notification and the voice player take the same text");
 
+static void notify_status(const uint8_t *data, size_t len);
+static bool notify_status_retry(const uint8_t *data, size_t len);
+
+static void reply_result(uint8_t op, uint8_t group, uint8_t index, nk_reply::Result result)
+{
+    const uint8_t frame[] = {NK_STATUS_REPLY_RESULT, op, group, index, result};
+    notify_status(frame, sizeof(frame));
+}
+
+void nk_ble_notify_reply_editor()
+{
+    if (!nk_reply::ready()) return;
+    reply_result(NK_CTRL_REPLY_READ, 0xff, 0xff, nk_reply::Ok);
+    reply_result(NK_CTRL_STORY_BODY_READ, 0xff, 0xff, nk_reply::Ok);
+}
+
+static void reply_control(uint16_t conn, const uint8_t *payload, size_t len)
+{
+    using namespace nk_reply;
+    const uint8_t op = payload[0], group = len >= 2 ? payload[1] : 0xff, index = len >= 3 ? payload[2] : 0xff;
+    const auto category = static_cast<ReplyGroup>(group);
+    const auto set = nk_voice_config_reply_set();
+    Transfer *stage = transfer();
+    const auto result = [&](Result reason) { reply_result(op, group, index, reason); };
+    if (!stage) { result(Storage); return; }
+    const bool wide = op == NK_CTRL_STORY_BODY_READ || op == NK_CTRL_STORY_BODY_WRITE;
+    if (op != NK_CTRL_REPLY_RESET && wide != (category == ReplyGroup::StoryBody)) {
+        stage->clear();
+        result(Address);
+        return;
+    }
+    if (op == NK_CTRL_REPLY_READ || op == NK_CTRL_STORY_BODY_READ) {
+        stage->clear();
+        if (len != 3) { result(Sequence); return; }
+        uint8_t flags;
+        const char *text = read(set, category, index, flags);
+        if (!text) { result(Address); return; }
+        const size_t total = strlen(text);
+        const unsigned mtu = ble_att_mtu(conn);
+        const unsigned header = wide ? 8 : 6;
+        if (mtu <= 3 + header) { result(Sequence); return; }
+        auto &frame = stage->read_frame;
+        frame[0] = wide ? NK_STATUS_STORY_BODY_LINE : NK_STATUS_REPLY_LINE;
+        frame[1] = group;
+        frame[2] = index;
+        frame[3] = flags;
+        frame[4] = static_cast<uint8_t>(total);
+        for (size_t offset = 0; offset < total;) {
+            const size_t chunk = std::min<size_t>(total - offset, mtu - 3 - header);
+            if (wide) {
+                frame[5] = total >> 8;
+                frame[6] = static_cast<uint8_t>(offset);
+                frame[7] = offset >> 8;
+            } else {
+                frame[5] = static_cast<uint8_t>(offset);
+            }
+            memcpy(frame + header, text + offset, chunk);
+            if (!notify_status_retry(frame, header + chunk)) { result(Busy); return; }
+            offset += chunk;
+        }
+        return;
+    }
+    if (op == NK_CTRL_REPLY_RESET) {
+        stage->clear();
+        if (len != 1) { result(Sequence); return; }
+        result(nk_model_writer_busy() ? Busy : reset(set));
+        return;
+    }
+
+    const size_t header = wide ? 7 : 5;
+    if (len < header || index >= count(category)) {
+        stage->clear();
+        result(len < header ? Sequence : Address);
+        return;
+    }
+    bool complete;
+    const unsigned total = wide ? payload[3] | (payload[4] << 8) : payload[3];
+    const unsigned offset = wide ? payload[5] | (payload[6] << 8) : payload[4];
+    const Result appended = stage->append(group, index, total, offset, payload + header, len - header, complete);
+    if (appended != Ok) result(appended);
+    else if (complete) result(nk_model_writer_busy() ? Busy : save(set, category, index, stage->text, total));
+}
+
 static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
                        struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -281,6 +365,7 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             nk_ble_notify_voice_dsp();
             voice_player_apply_rate_config();
             nk_ble_notify_voice_rate();
+            nk_ble_notify_replies();
             nk_ble_notify_all_voice_configs();
             return 0;
         }
@@ -324,6 +409,21 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             nk_ble_notify_voice_rate();
             return 0;
         }
+
+        case NK_CTRL_REPLIES: {
+            if (len != 2 || payload[1] > 2) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            const esp_err_t err = nk_voice_config_save_reply_setting(payload[1]);
+            nk_ble_notify_replies();
+            return err == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+        }
+
+        case NK_CTRL_REPLY_READ:
+        case NK_CTRL_REPLY_WRITE:
+        case NK_CTRL_REPLY_RESET:
+        case NK_CTRL_STORY_BODY_READ:
+        case NK_CTRL_STORY_BODY_WRITE:
+            reply_control(conn_handle, payload, len);
+            return 0;
 
         case NK_CTRL_VOICE_DSP: {
             // DLS-221: [0x27][limiter:u8 0/1][eq:u8 0/1][eq_cut_db:u8 0..10]。範囲外・長さ違いは拒否して変えない。
@@ -411,6 +511,7 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
             nk_ble_notify_voice_volume(nk_voice_config_get_volume());
             nk_ble_notify_voice_dsp();
             nk_ble_notify_voice_rate();
+            nk_ble_notify_replies();
             nk_ble_notify_name_result(NK_NAME_OP_LOAD, err);
             return 0;
         }
@@ -472,6 +573,10 @@ static int ctrl_access(uint16_t conn_handle, uint16_t attr_handle,
         }
 
 #endif
+        case NK_CTRL_TALK_TONE:
+            if (len != 2 || !nk_voice_config_change_talk_tone(static_cast<int8_t>(payload[1])))
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            return 0;
         case NK_CTRL_IR_PIN: {
             if (len != 2 || !nk_voice_config_change_ir_pin(payload[1])) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             return 0;
@@ -725,6 +830,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             return 0;
 
         case BLE_GAP_EVENT_DISCONNECT:
+            if (auto *upload = nk_reply::transfer()) upload->clear();
             ESP_LOGI(kTag, "disconnected reason=%d", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_connection_generation.fetch_add(1);
@@ -753,6 +859,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                 // STATUS はイベントが発生するまで何も送らないため、接続時点で
                 // sleep / 較正 / 発声中を画面が知れるよう初回スナップショットを返す。
                 nk_ble_notify_board();        // DLS-280: つないだ機種。画面が項目を出し分ける材料なので、取りこぼしにくい先頭で送る
+                nk_ble_notify_reply_editor();
                 nk_ble_notify_lang();         // DLS-315: 声の言語（画面が既定の文の言語を決める）
                 nk_ble_notify_status_detector_state();
                 nk_ble_notify_status_posture();
@@ -765,7 +872,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                 nk_ble_notify_subtitle();     // DLS-284（DLS-095）: 字幕の入切（0xA1 の次。字幕を出せないときは送らない）
                 nk_ble_notify_mic_gain();     // DLS-331: マイクの感度（0xA4 の次）
 #endif
+                nk_ble_notify_talk_tone();
                 nk_ble_notify_voice_rate();   // DLS-223: 話す速さ（70〜150）。画面がつないだ直後に読み込む
+                nk_ble_notify_replies();
             }
             return 0;
 
@@ -1092,6 +1201,13 @@ void nk_ble_notify_mic_gain(void)
 }
 #endif
 
+void nk_ble_notify_talk_tone(void)
+{
+    const uint8_t buf[] = {NK_STATUS_TALK_TONE, uint8_t(nk_voice_config_get_talk_tone()),
+                          uint8_t(nk_voice_config_talk_tone_min()), uint8_t(nk_voice_config_talk_tone_max())};
+    notify_status(buf, sizeof(buf));
+}
+
 void nk_ble_notify_ir_pin(void)
 {
     const uint8_t buf[2] = {NK_STATUS_IR_PIN, nk_voice_config_get_ir_pin()};
@@ -1158,8 +1274,6 @@ void nk_ble_notify_motion_speech(uint8_t event_id, uint32_t seq, const char *tex
     }
 }
 
-static bool notify_status_retry(const uint8_t *data, size_t len);
-
 // DLS-321: 声の設定の一覧（16 件）は、BLE のホストタスクの外の短い作業タスクから、1 件ずつ notify_status_retry で送る。
 // ホストタスクの中（CTRL の書き込みの処理）で続けて出すと、送り終えた通知の mbuf をホストタスクが返せず msys が尽き、
 // 終わりの件（toy_left など）が黙って落ちて、画面が「設定を読み込み中…（15/16）」で止まった（日本語・英語の両方の端末で再現）。
@@ -1220,7 +1334,7 @@ void nk_ble_notify_all_voice_configs(void)
 // 接続・購読が無いときと、切れて ENOTCONN になったときは notify_status と同じく黙る。ほかは WARN に rc（-1 = mbuf を確保できなかった）と msys の空きを残す。
 // ble_gatts_notify_custom は om を成否にかかわらず引き取る（失敗でも NimBLE が解放する。ble_gattc.c / ble_gatt.h の「consumes the supplied mbuf regardless of the outcome」）。
 // なので失敗した om は触らず、送り直しは om を取り直して行う（二重解放にもリークにもならない）。
-// vTaskDelay で待つ。NimBLE のホストタスクの GATT 書き込みの処理から呼ばれる曲の一覧（nk_ble_notify_song_list）と、声の設定の一覧の作業タスクが使う。
+// vTaskDelay で待つ。NimBLE のホストタスクの GATT 書き込みの処理から呼ばれる曲の一覧（nk_ble_notify_song_list）と返事の文の読み出し（reply_control）、声の設定の一覧の作業タスクが使う。
 // 声の設定の一覧（nk_ble_notify_all_voice_configs）は、ホストタスクの外の作業タスクから 1 件ずつこれで送る（DLS-321。送れない件があっても残りは送る）。
 // ほかの notify_status の呼び出し元（タイマー・別タスク）も変えない。
 // 限界: ホストタスクの中で待つ間は、コントローラーが返す送信枠（Number of Completed Packets。NimBLE はホストタスクで処理する）も、続けて届いた書き込みも進まない。
@@ -1296,6 +1410,15 @@ void nk_ble_notify_voice_volume(uint8_t volume)
 void nk_ble_notify_voice_rate(void)
 {
     const uint8_t buf[2] = {NK_STATUS_VOICE_RATE, nk_voice_config_get_rate_x100()};
+    notify_status(buf, sizeof(buf));
+}
+
+void nk_ble_notify_replies(void)
+{
+    if (!nk_voice_config_replies_ready()) return;
+    const uint8_t setting = nk_voice_config_get_reply_setting();
+    const uint8_t buf[] = {NK_STATUS_REPLIES, setting,
+        static_cast<uint8_t>(nk_voice_config_reply_set()), nk_voice_config_get_next_reply_set(setting)};
     notify_status(buf, sizeof(buf));
 }
 

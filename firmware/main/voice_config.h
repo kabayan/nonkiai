@@ -5,12 +5,13 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "motion_detector.h"
+#include "reply_set.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define NK_VOICE_TEXT_MAX_LEN 64
+#define NK_VOICE_TEXT_MAX_LEN 96
 #define NK_VOICE_NAME_MAX_BYTES 30
 #define NK_VOICE_NAME_MAX_CHARS 10
 #define NK_VOICE_NAME_MAX_LEN (NK_VOICE_NAME_MAX_BYTES + 1)
@@ -77,9 +78,12 @@ esp_err_t nk_voice_config_save_volume(void);
 // NVS から再読み込み
 esp_err_t nk_voice_config_load(void);
 
-// DLS-310: 声の言語（TTS の初期化の後に重みの語彙から決まる。nk_tts_lang_en）を設定に伝える。前回の起動と違えば、書き換えられる文と
-// 名前をその言語の既定に戻して保存する。以後の既定の文（reset・抽選の組・起動とボタンの発話）はこの言語になる。起動のあいさつより前に呼ぶ
-void nk_voice_config_sync_lang(bool en);
+// TTS 初期化直後、定型音声の合成より前に呼ぶ。
+void nk_voice_config_sync_replies(bool en, bool dictionary_kansai);
+bool nk_voice_config_replies_ready(void);
+uint8_t nk_voice_config_get_reply_setting(void);
+uint8_t nk_voice_config_get_next_reply_set(uint8_t setting);
+esp_err_t nk_voice_config_save_reply_setting(uint8_t setting);
 
 // デフォルト設定にリセット
 void nk_voice_config_reset_defaults(void);
@@ -185,3 +189,8 @@ esp_err_t nk_voice_config_save_name(void);
 #ifdef __cplusplus
 }
 #endif
+
+int8_t nk_voice_config_get_talk_tone(void);
+int nk_voice_config_talk_tone_min(void);
+int nk_voice_config_talk_tone_max(void);
+bool nk_voice_config_change_talk_tone(int db);

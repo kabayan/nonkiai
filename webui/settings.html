@@ -33,12 +33,15 @@
       var(--cream);
     font: 15px/1.6 ui-rounded, "Hiragino Maru Gothic ProN", "Yu Gothic", system-ui, sans-serif;
   }
-  button, input, select { font: inherit; }
+  button, input, select, textarea { font: inherit; }
   button { cursor: pointer; }
-  button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity: .52; }
+  button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; opacity: .52; }
   .page { width: min(100% - 28px, 980px); margin: 0 auto; padding: 28px 0 42px; }
   .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
   .brand { display: flex; align-items: center; gap: 12px; }
+  #replyLineRows textarea { font: inherit; }
+  #replyGroup { display: block; width: min(100%, 360px); margin-top: 6px; }
+  .reply-line-badge:not(:empty) { margin-inline-start: .6em; }
   .brand-mark { flex: none; width: 50px; height: 50px; border-radius: 12px; box-shadow: 0 8px 18px rgba(196,81,116,.12); }
   .brand h1 { margin: 0; font-size: clamp(22px, 5vw, 32px); letter-spacing: .04em; line-height: 1.2; }
   .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
@@ -108,7 +111,7 @@ textarea { display:block; width:100%; border:1px solid var(--line); border-radiu
 <select id="listenModeInput" disabled><option value="">確認中</option><option value="1">おもちゃ</option><option value="0">ぬいぐるみ</option></select>
 <p id="listenModeState" class="muted">本体に接続してください。</p></section>
 <section class="card"><h2>動作ごとの発話の設定</h2>
-<p>各欄は UTF-8 で63バイトまで。空欄は「話さない」です。変更した文を本体に保存します。</p>
+<p>各欄に UTF-8 の残りバイト数を表示します。空欄は「話さない」です。変更した文を本体に保存します。</p>
 <p class="muted">1回たたく（tap1）は名前の自己紹介、2回たたく（tap2）は「トリビア」で豆知識を話します。試聴ボタンは欄の文をそのまま読み上げます。</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">動作</th><th scope="col">発話する文</th><th scope="col">試聴</th></tr></thead><tbody id="motionRows"></tbody></table></div>
 <h3>おもちゃモードの返事</h3><p class="muted">標準の文のままなら毎回おまかせで選びます。空欄は返事をせずに IR を送ります。どちらのモードでも先に設定できます。</p>
@@ -117,7 +120,7 @@ textarea { display:block; width:100%; border:1px solid var(--line); border-radiu
 <p><button id="saveButton" class="btn primary" disabled>変更した発話を本体に保存</button></p><p id="configState" role="status" aria-live="polite">本体に接続してください。</p></section>
 <section class="card"><h2>好きな文を試しに話す</h2><label for="sayInput">話す文（UTF-8 で126バイトまで）</label>
 <input type="text" id="sayInput" disabled><small id="sayCount"></small><p><button class="btn soft" id="sayButton" disabled>話す</button></p><p id="sayState" role="status" aria-live="polite"></p></section>
-<section class="card"><h2>物語を試しに話す</h2><p>「おはなし」と話しかけたとき（ぬいぐるみモード）に話す物語を、聞き取らずに話させます。本体の声の言語（日本語・英語）で話します。今は本番の物語ができるまでのダミーです。</p>
+<section class="card"><h2>物語を試しに話す</h2><p>ぬいぐるみモードで「おはなし」と話しかけたときの物語を、今のセットで話します。「返事の文」で保存した題名と本文も反映されます。</p>
 <p><button class="btn soft" id="storyButton0" disabled>3びきのこぶた</button> <button class="btn soft" id="storyButton1" disabled>うさぎとかめ</button> <button class="btn soft" id="storyButton2" disabled>きたかぜとたいよう</button></p><p id="storyState" role="status" aria-live="polite"></p></section>
 <section class="card" id="servoCard"><h2><span id="servoTitleUnknown">サーボ（AtomS3R の SG90 用）</span><span id="servoTitleKnown" hidden>サーボ（SG90）</span></h2><p><span id="servoIntroUnknown">AtomS3R の Grove（GPIO2）につないだサーボ（SG90）を、20〜65°の好きな角度へ動かして試します。StackChan では使えません（角度を送っても本体が受け付けず、下の瞬きの設定は保存されますが首は動きません）。</span><span id="servoIntroKnown" hidden>Grove（GPIO2）につないだサーボ（SG90）を、20〜65°の好きな角度へ動かして試します。</span>角度は本体に保存しません。サーボの有効・無効は<a href="index.html">のんきちゃんの画面</a>で選びます。</p>
 <label for="servoAngleInput">角度（20〜65°）</label>
@@ -132,6 +135,22 @@ textarea { display:block; width:100%; border:1px solid var(--line); border-radiu
 <label class="check" for="subSpeechInput"><input type="checkbox" id="subSpeechInput" disabled>話している文を字幕に出す</label>
 <label class="check" for="subSongInput"><input type="checkbox" id="subSongInput" disabled>歌の歌詞を字幕に出す</label>
 <p id="subtitleState" role="status" aria-live="polite">本体に接続してください。</p></section>
+<section class="card" id="talkToneCard" hidden><h2>番号の音の大きさ（端末同士の会話）</h2>
+<p>基準からの差を dB で設定します。下げすぎると、相手の端末が番号を聞き逃して会話が切れます。設定は本体に保存され、次の台詞から効きます。</p>
+<label for="talkToneInput">基準からの差（dB）</label>
+<input id="talkToneInput" type="number" step="1" disabled>
+<p id="talkToneState" role="status" aria-live="polite"></p></section>
+<section class="card" id="repliesCard" hidden><h2>返事のセット</h2>
+<label for="repliesInput">次の起動から使う設定</label>
+<select id="repliesInput" disabled><option value="0">自動（書き込んだ方言に合わせる）</option><option value="1">標準語</option><option value="2">関西弁</option></select>
+<p id="repliesNow"></p><p id="repliesNext"></p><p id="repliesState" role="status"></p>
+<p class="muted">豆知識はこの設定では変わりません。</p></section>
+<section class="card" id="replyLinesCard" hidden><h2>返事の文</h2>
+<label for="replyGroup">文の種類</label>
+<select id="replyGroup" size="10" disabled></select>
+<p><button class="btn" id="replyReadButton" disabled>読み直す</button>
+<button class="btn" id="replyResetButton" disabled>今のセットの文をすべて既定に戻す</button></p>
+<div id="replyLineRows"></div><p id="replyLineState" role="status"></p></section>
 <section class="card" id="micGainCard" hidden><h2>マイクの感度</h2><p>話しかけを聞き取るマイクの感度です（StackChan だけ）。上げると小さな声や離れた声を聞き取りやすくなりますが、上げすぎると大きな声が割れて、かえって聞き違えます。既定は +14 dB です。設定は本体に保存し、再起動後も同じです。次に聞き取りを始めたときから効きます。</p>
 <label for="micGainInput">感度</label>
 <select id="micGainInput" disabled><option value="">確認中</option><option value="0">+0 dB（M5Unified の既定）</option><option value="1">+4.5 dB</option><option value="2">+8 dB</option><option value="3">+10.5 dB</option><option value="4">+14 dB（既定）</option><option value="5">+16.5 dB</option><option value="6">+18.5 dB</option></select>
@@ -223,9 +242,43 @@ const CTRL_SERVO_ANGLE=0x2A, STATUS_SERVO=0xA0, SERVO_MIN=20, SERVO_MAX=65, SERV
 const CTRL_SERVO_BLINK=0x2B, STATUS_SERVO_BLINK=0xA1, SERVO_REPLY_TIMEOUT_MS=4000;
 const CTRL_SUBTITLE=0x35, STATUS_SUBTITLE=0xA4;   // 字幕の入切 [0x35][speech][song] / [0xA4][speech][song]（nonkiai-stackchan-dev DLS-095）。字幕を出せない本体は 0xA4 を送らないので、節は隠したまま
 const CTRL_STORY_SAY=0x37, STORY_COUNT=3;   // 物語を試しに話す [0x37][index:u8 0..2]（DLS-336）。古いファームは拒否する
+const CTRL_REPLIES=0x39, STATUS_REPLIES=0xA9;
+const CTRL_TALK_TONE=0x38, STATUS_TALK_TONE=0xA8;
 const CTRL_MIC_GAIN=0x36, STATUS_MIC_GAIN=0xA7, MIC_GAIN_LEVELS=7;   // マイクの感度 [0x36][level] / [0xA7][level]（DLS-331。段の表は firmware/main/mic_gain.h）。StackChan だけが 0xA7 を送る
 const MIC_GAIN_DB=['+0','+4.5','+8','+10.5','+14','+16.5','+18.5'];
 const STATUS_BOARD=0xA5, BOARD_UNKNOWN=0, BOARD_ATOMS3R=1, BOARD_ECHOS3R=2, BOARD_STACKCHAN=3;   // つないだ機種 [0xA5][board:u8]（DLS-280）。本体が STATUS の購読を始めたときに 1 回送る。届かない古いファームは board=null のまま
+const CTRL_REPLY_READ=0x3A, CTRL_REPLY_WRITE=0x3B, CTRL_REPLY_RESET=0x3C, STATUS_REPLY_LINE=0xAA, STATUS_REPLY_RESULT=0xAB;
+const CTRL_STORY_BODY_READ=0x3D, CTRL_STORY_BODY_WRITE=0x3E, STATUS_STORY_BODY_LINE=0xAC;
+const STORY_TITLE_GROUP=30, STORY_BODY_GROUP=31, STORY_BODY_MAX=378;
+const storyNames=['3びきのこぶた','うさぎとかめ','きたかぜとたいよう'];
+const storyOptions=[];
+const REPLY_EDIT_MAX=95, REPLY_LONG_EDIT_MAX=255, REPLY_WRITE_CHUNK=15; // The minimum ATT MTU is 23: 23 - 3 ATT bytes - 5 header bytes.
+const replyGroups=[
+  ['名前のあいさつ',9], ['起動のあいさつ',1], ['ボタンのあいさつ',1],
+  ['寝るとき',9], ['起きるとき',9], ['寝言',10], ['うなずき',9], ['首をかしげる',9], ['首を振る',9],
+  ['相性診断の進行',6], ['相性診断のひとこと',24], ['相性診断の結果',1],
+  ['相づち',8], ['歌の前置き',2], ['動きを聞いたとき',4], ['聞き取りのその他の返事',9],
+  ['はいへの返事',10], ['いいえへの返事',10], ['元気？への返事',10], ['ほめられたとき',10],
+  ['ありがとうへの返事',10], ['おはようへの返事',10], ['おやすみへの返事',10],
+  ['おもちゃに前進を指示',4], ['おもちゃに後退を指示',4], ['おもちゃに右折を指示',3], ['おもちゃに左折を指示',3],
+  ['音量',1], ['時刻',2], ['天気',4], ['物語の題名',3], ['物語の本文',3],
+];
+const replyMarkers={
+  名前:['のんきちゃん','Nonki'], 音量:['100','100'], 点数:['86','86'], ひとこと:['いい相性だね。','We get along.'],
+  午前午後:['午前','in the morning'], 時:['はちじ','8'], 分:['ごふん','05'],
+  場所:['東京',' in Tokyo'], 天気:['はれ','clear'], 最高:['ニジュウ','20 degrees'], 最低:['ジュウ','10 degrees'],
+  明日の天気:['くもり','cloudy'], 明日の最高:['ジュウハチ','18 degrees'], 明日の最低:['ハチ','8 degrees'],
+  明日の案内:['あしたの天気はまだわからないの、ごめんね。',"I don't know tomorrow's weather yet. Sorry."],
+};
+function allowedReplyMarkers(group,index,set) {
+  if(group<=2) return ['名前'];
+  if(group===11) return ['点数','ひとこと'];
+  if(group===27) return ['音量'];
+  if(group===28 && index===0) return set===1 ? ['時','分','午前午後'] : ['時','分'];
+  if(group===29 && index<2) return ['場所','天気','最高','最低',
+    ...(index===0 ? ['明日の天気','明日の最高','明日の最低'] : ['明日の案内'])];
+  return [];
+}
 const CTRL_SONG_CLEAR=0x2C, CTRL_SONG_ADD=0x2D, CTRL_SONG_TRY=0x2E, CTRL_SONG_STOP=0x2F, CTRL_SONG_SAVE=0x30, CTRL_SONG_LIST=0x31, CTRL_SONG_DELETE=0x32, CTRL_SONG_PLAY=0x33, CTRL_SONG_RESTORE=0x34, STATUS_SONG_RESULT=0xA2, STATUS_SONG_ITEM=0xA3;
 const SONG_OP_CLEAR=1, SONG_OP_ADD=2, SONG_OP_TRY=3, SONG_OP_STOP=4, SONG_OP_SAVE=5, SONG_OP_DELETE=6, SONG_OP_PLAY=7, SONG_OP_RESTORE=8;
 const SONG_MAX_BYTES=1536, SONG_LINE_MAX=150, SONG_MAX_ADDED=3, SONG_PRESET_COUNT=3, SONG_ID_COUNT=6, SONG_ITEM_DELETED=1, SONG_ITEM_UNREADABLE=2, SONG_REPLY_TIMEOUT_MS=5000, SONG_STOP_RETRY_MS=150, SONG_START_WINDOW_MS=3000, SONG_LIST_RETRY_MS=1500, SONG_LIST_RETRY_MAX=3;
@@ -238,6 +291,11 @@ const TOY_DEFAULTS=['まえにすすんで！','うしろにさがって！','�
 // DLS-315: 英語の声の端末の既定（firmware/main/voice_config.cpp の kConfigDefaultsEn と同じ）
 const TOY_DEFAULTS_EN=['Go forward!','Go back!','Turn right!','Turn left!'];
 const STATUS_LANG=0xA6, LANG_UNKNOWN=0, LANG_JA=1, LANG_EN=2;   // 声の言語 [0xA6][lang:u8]（DLS-315）。届かない古いファーム・不明（0）は日本語の既定を使う
+let replies=null, repliesRequested=null, repliesTimer=null, repliesNote='';
+const replyNowText=['今のセット: 標準語','','今のセット: 関西弁'];
+const replyNextText=['電源を入れ直すと標準語になります','','電源を入れ直すと関西弁になります'];
+const repliesShown=()=>replies!==null && replies.now!==1 && voiceLang!==LANG_EN;
+const configTextLimit=()=>replies===null ? 63 : 95;
 let voiceLang=null;   // 声の言語（LANG_*）。0xA6 が届くまで null。切断で忘れる
 const toyDefaults=()=>voiceLang===LANG_EN ? TOY_DEFAULTS_EN : TOY_DEFAULTS;
 const NAMES={tap1:'1回たたく (tap1)',tap2:'2回たたく (tap2)',tap3:'3回たたく (tap3)',nod:'うなずく (nod)',rock:'寝かしつけ (rock)',spin180:'180度回転 (spin180)',tilt_lr:'首かしげ (tilt_lr)',turn_lr:'見回す (turn_lr)',calib_start:'静止待機開始 (calib_start)',calib_complete:'基準点設定成功 (calib_complete)',calib_failed:'基準点設定失敗 (calib_failed)',wakeup:'正立復帰・起床 (wakeup)',toy_forward:'おもちゃ・前進',toy_back:'おもちゃ・後退',toy_right:'おもちゃ・右',toy_left:'おもちゃ・左'};
@@ -248,8 +306,11 @@ let device=null, ctrl=null, status=null, connectionEpoch=0, connecting=false, sa
 let ctrlChain=Promise.resolve(), totalItems=0, servoEnabled=null, servoSending=false, servoNote='';
 let servoBlink=null, servoBlinkSaving=false, servoBlinkRequested=null, servoBlinkTimer=null, servoBlinkNote='';
 let subtitle=null, subtitleSaving=false, subtitleRequested=null, subtitleTimer=null, subtitleNote='';   // subtitle = {speech, song}（本体から 0xA4 が届くまで null）
+let talkTone=null, talkToneRequested=null, talkToneTimer=null, talkToneNote='';
 let micGain=null, micGainSaving=false, micGainRequested=null, micGainTimer=null, micGainNote='';   // micGain = 段 0..6（本体から 0xA7 が届くまで null）
 let board=null;   // つないだ機種（BOARD_*）。本体から 0xA5 が届くまで null（古いファーム・未接続）。切断で忘れる
+let storyEditor=false, replyEditor=false, replyRows=[], replyWork='', replyRevision=0, replyRequest=null;
+const replyDrafts=new Map();
 let songBusy=false, songRun=null, songStopping=false, songStartedAt=null, songNote='', songItems=null, songListNote='', songSent=[], songButtons=[], songRecvTotal=0, songListTimer=null, songListSeq=0, songListStale=false;   // songItems: null = 未読 / 一覧の曲 [{id,flags,bytes,title}]（id 0〜2 = 本体の曲、3〜5 = 足した曲。flags は SONG_ITEM_*）。songButtons = 一覧の行のボタン [{item,play,change}]。songSent = 今送っている行 [{text,src}]（本体の行番号を貼り付けた曲の行番号へ直す）
 const songRecv=new Map();   // 一覧の受信の途中（idx → 曲）。songListSeq = 一覧がそろった回数、songListTimer = 一覧がそろわないときの頼み直しの待ち（watchSongList）、songListStale = 保存・消す・戻すの後で、新しい一覧がまだそろっていない（今の一覧は古い）
 const configs=new Map(), received=new Map(), waiters=new Map();
@@ -368,9 +429,9 @@ function updateInputs() {
   $('connectButton').disabled=connected() || connecting;
   $('disconnectButton').disabled=!device;
   $('listenModeInput').disabled=!active || modeSending || listenMode===null;
-  $('saveButton').disabled=!active || !loaded() || ![...configs.values()].every(c=>valid(c.input.value,63)) || ![...configs.values()].some(c=>c.input.value!==c.saved);
+  $('saveButton').disabled=!active || !loaded() || ![...configs.values()].every(c=>valid(c.input.value,configTextLimit())) || ![...configs.values()].some(c=>c.input.value!==c.saved);
   $('resetToyButton').disabled=!active || !TOY_KEYS.every(key=>configs.has(key));
-  for(const c of configs.values()) { c.input.disabled=!active; count(c.count,c.input.value,63); c.play.disabled=!active || sending || !c.input.value.trim() || !valid(c.input.value,63); }
+  for(const c of configs.values()) { c.input.disabled=!active; count(c.count,c.input.value,configTextLimit()); c.play.disabled=!active || sending || !c.input.value.trim() || !valid(c.input.value,configTextLimit()); }
   $('sayInput').disabled=!active; count($('sayCount'),$('sayInput').value,126);
   $('sayButton').disabled=!active || sending || !$('sayInput').value.trim() || !valid($('sayInput').value,126);
   for(let i=0;i<STORY_COUNT;++i) $(`storyButton${i}`).disabled=!active || sending;
@@ -391,6 +452,23 @@ function updateInputs() {
     $('subSpeechInput').disabled=$('subSongInput').disabled=!active || subtitleSaving || subtitle===null;
     const subNote=subtitleText(); if($('subtitleState').textContent!==subNote) $('subtitleState').textContent=subNote;
   }
+  $('talkToneCard').hidden=talkTone===null;
+  if(talkTone!==null) {
+    const input=$('talkToneInput');
+    input.min=String(talkTone.min); input.max=String(talkTone.max);
+    input.value=String(talkToneRequested ?? talkTone.db);
+    input.disabled=!active || talkToneRequested!==null;
+    $('talkToneState').textContent=talkToneRequested!==null ? '保存中…' : talkToneNote;
+  }
+  $('repliesCard').hidden=!repliesShown();
+  if(repliesShown()) {
+    $('repliesInput').value=String(repliesRequested ?? replies.setting);
+    $('repliesInput').disabled=!active || repliesRequested!==null;
+    $('repliesNow').textContent=replyNowText[replies.now];
+    $('repliesNext').textContent=replies.now===replies.next ? '' : replyNextText[replies.next];
+    $('repliesState').textContent=repliesRequested!==null ? '保存中…' : repliesNote;
+  }
+  updateReplyEditor(active);
   const micShown=micGainShown();
   $('micGainCard').hidden=!micShown;
   if(micShown) {
@@ -420,9 +498,15 @@ function waitForResult(operation,timeoutMs=5000) {
 }
 function cancelWaiters() { for(const waiter of waiters.values()) waiter.resolve({timeout:true}); waiters.clear(); }
 function resetState() {
+  finishReplyRequest({timeout:true});
+  storyEditor=false; replyEditor=false; replyRows=[]; replyWork=''; ++replyRevision;
+  $('replyGroup').value=''; $('replyLineRows').replaceChildren(); $('replyLineState').textContent='';
+  clearTimeout(repliesTimer); replies=null; repliesRequested=null; repliesNote='';
+
   ++connectionEpoch; cancelWaiters(); ctrl=null; status=null; device=null; connecting=false; saving=false; sending=false; modeSending=false; listenMode=null;
   ctrlChain=Promise.resolve(); configs.clear(); received.clear(); totalItems=0; servoEnabled=null; servoSending=false; servoNote='';
   servoBlink=null; finishServoBlinkWait(); servoBlinkNote='';
+  clearTimeout(talkToneTimer); talkTone=null; talkToneRequested=null; talkToneNote='';
   subtitle=null; finishSubtitleWait(); subtitleNote=''; micGain=null; finishMicGainWait(); micGainNote=''; $('micGainCard').hidden=true; board=null; voiceLang=null; setSongPrompt(); $('subtitleCard').hidden=true;
   songBusy=false; songRun=null; songStopping=false; songStartedAt=null; songNote=''; songItems=null; songListNote=''; songSent=[]; songButtons=[]; songRecv.clear(); songRecvTotal=0; clearTimeout(songListTimer); songListTimer=null; songListStale=false; $('songRows').replaceChildren();   // 貼り付けた曲（songInput）は、切れても消さない
   $('motionRows').replaceChildren(); $('toyRows').replaceChildren(); $('listenModeInput').value='';
@@ -477,17 +561,312 @@ function onStatus(event) {
     subtitle=got; finishSubtitleWait();
     if(requested!==null) subtitleNote=requested.speech===got.speech && requested.song===got.song ? '本体に保存しました。' : '本体が受け付けませんでした。もう一度試してください。';
     updateInputs();
+  } else if(op===STATUS_REPLIES && view.byteLength===4) {
+    const setting=view.getUint8(1), now=view.getUint8(2), next=view.getUint8(3);
+    if(setting>2 || now>2 || next>2 || (now===1)!==(next===1)) return;
+    replies={setting,now,next};
+    if(repliesRequested!==null) {
+      repliesNote=setting===repliesRequested ? '本体に保存しました。' : '本体が受け付けませんでした。';
+      clearTimeout(repliesTimer); repliesRequested=null;
+    }
+    updateInputs();
+  } else if(op===STATUS_TALK_TONE && view.byteLength===4) {
+    const db=view.getInt8(1), min=view.getInt8(2), max=view.getInt8(3);
+    if((min!==-6 && min!==0) || max!==12 || db<min || db>max) return;
+    if(talkToneRequested!==null) {
+      talkToneNote=db===talkToneRequested ? '本体に保存しました。次の台詞から効きます。' : '本体が受け付けませんでした。';
+      clearTimeout(talkToneTimer); talkToneRequested=null;
+    }
+    talkTone={db,min,max}; updateInputs();
   } else if(op===STATUS_MIC_GAIN && view.byteLength===2 && view.getUint8(1)<MIC_GAIN_LEVELS) {
     const got=view.getUint8(1), requested=micGainRequested;   // 本体は変更後に必ず返す（保存に失敗したときも元の値）
     if(requested===null && micGain!==got) micGainNote='';
     micGain=got; finishMicGainWait();
     if(requested!==null) micGainNote=requested===got ? `本体に保存しました（${MIC_GAIN_DB[got]} dB）。次に聞き取りを始めたときから効きます。` : '本体が受け付けませんでした。もう一度試してください。';
     updateInputs();
+  } else if(op===STATUS_REPLY_LINE || op===STATUS_STORY_BODY_LINE || op===STATUS_REPLY_RESULT) {
+    onReplyStatus(op,view);
   } else if(op===STATUS_SONG_RESULT && view.byteLength>=9) {
     const operation=view.getUint8(1), reason=view.getUint8(3), tail=new Uint8Array(view.buffer,view.byteOffset+8,view.byteLength-8), end=tail.indexOf(0), key=`song:${operation}`, waiter=waiters.get(key);
     if(waiter && view.getUint8(2)===(reason===0?1:0)) { waiters.delete(key); waiter.resolve({reason,line:view.getUint16(4,true),bytes:view.getUint16(6,true),message:dec.decode(end<0?tail:tail.subarray(0,end)),seq:songListSeq}); }
   } else if(op===STATUS_SONG_ITEM && view.byteLength>=3) onSongItem(view);
 }
+function finishReplyRequest(value) {
+  if(!replyRequest) return;
+  const request=replyRequest; replyRequest=null;
+  clearTimeout(request.timer); request.resolve(value);
+}
+function onReplyStatus(op,view) {
+  if(op===STATUS_REPLY_RESULT && view.byteLength===5) {
+    const command=view.getUint8(1), group=view.getUint8(2), index=view.getUint8(3), reason=view.getUint8(4);
+    if(group===255 && index===255 && reason===0) {
+      if(command===CTRL_REPLY_READ) replyEditor=true;
+      if(command===CTRL_STORY_BODY_READ) storyEditor=true;
+      if(command===CTRL_REPLY_READ || command===CTRL_STORY_BODY_READ) { updateInputs(); return; }
+    }
+    if(replyRequest?.op===command && replyRequest.group===group && replyRequest.index===index)
+      finishReplyRequest({reason});
+    return;
+  }
+  const request=replyRequest;
+  const wide=op===STATUS_STORY_BODY_LINE, header=wide?8:6;
+  if(request?.op!==(wide?CTRL_STORY_BODY_READ:CTRL_REPLY_READ) || view.byteLength<=header ||
+     view.getUint8(1)!==request.group || view.getUint8(2)!==request.index) return;
+  const flags=view.getUint8(3), total=wide?view.getUint16(4,true):view.getUint8(4),
+    offset=wide?view.getUint16(6,true):view.getUint8(5);
+  const body=new Uint8Array(view.buffer,view.byteOffset+header,view.byteLength-header);
+  if(flags>3 || (wide && total>STORY_BODY_MAX) || offset!==request.received || offset+body.length>total ||
+     (offset!==0 && (request.bytes.length!==total || request.flags!==flags))) {
+    finishReplyRequest({reason:2}); return;
+  }
+  if(offset===0) { request.bytes=new Uint8Array(total); request.flags=flags; }
+  request.bytes.set(body,offset); request.received+=body.length;
+  if(request.received===total) {
+    try {
+      const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(request.bytes);
+      finishReplyRequest({text,flags});
+    } catch(_) { finishReplyRequest({reason:3}); }
+  }
+}
+async function exchangeReply(op,group,index,packets,epoch) {
+  const wait=new Promise(resolve=>{
+    replyRequest={op,group,index,resolve,received:0,timer:setTimeout(()=>finishReplyRequest({timeout:true}),5000+packets.length*500)};
+  });
+  const request=replyRequest;
+  try {
+    for(const packet of packets) {
+      if(replyRequest!==request) break;
+      await writeCtrl(Uint8Array.from(packet),epoch,true);
+    }
+    if(replyRequest===request) {   // 長い本文は送るだけで数秒かかりうる。返事を待つ 5 秒は送り終えてから数える
+      clearTimeout(request.timer);
+      request.timer=setTimeout(()=>finishReplyRequest({timeout:true}),5000);
+    }
+    const result=await wait;
+    if(result.timeout) throw Error('返事の文の通信が時間切れになりました。');
+    if(result.reason) throw Error(replyError(result.reason,group));
+    if((op===CTRL_REPLY_READ || op===CTRL_STORY_BODY_READ) && typeof result.text!=='string') throw Error(replyError(2));
+    return result;
+  } finally {
+    if(replyRequest===request) finishReplyRequest({timeout:true});
+  }
+}
+function replyError(reason,group) {
+  if(reason===4 && group===STORY_BODY_GROUP) return '本文か区切った1文が長すぎます。';
+  switch(reason) {
+    case 3: return '文または印が正しくありません。';
+    case 4: return '文が長すぎます。印に入る値の長さも数えます。天気の文は、印を除いた部分を既定の文より長くできません。';
+    case 5: return '保存できる返事の文は48文までです。';
+    case 6: return '本体の保存領域に空きがないか、読み書きできません。';
+    case 7: return '続けて編集するには本体を再起動してください。';
+    case 8: return '本体が処理中です。少し待ってから再試行してください。';
+    default: return '返事の文を受け取れませんでした。';
+  }
+}
+function currentReplyGroup() {
+  const value=$('replyGroup').value;
+  return value==='' ? -1 : Number(value);
+}
+function draftMap() {
+  const id=device.id || device;
+  if(!replyDrafts.has(id)) replyDrafts.set(id,new Map());
+  return replyDrafts.get(id);
+}
+function replyPreview(text,set,allowed) {
+  const used=new Set();
+  let invalid=false;
+  const preview=text.replace(/\{([^{}]+)\}|[{}]/g,(_,label)=>{
+    if(!allowed.includes(label) || used.has(label)) { invalid=true; return ''; }
+    used.add(label); return replyMarkers[label][set===1?1:0];
+  });
+  return invalid ? '' : preview;
+}
+// Same half-id budget and Japanese character limit as story_segments_fit.
+function storySegmentsFit(text,english) {
+  const segments=text.split(english?/(?<=[.?!])(?=[ \n]|$)/:/(?<=[。！？])/u);
+  return segments.every(segment=>{
+    let budget=10, characters=0;
+    for(const c of segment.match(english?/[A-Za-z']+|[\s\S]/gu:/[\s\S]/gu) ?? []) {
+      if(!english && ++characters>56) return false;
+      if(english) {
+        if(/^[A-Za-z']+$/.test(c)) budget+=/[aeiouy]/i.test(c)?5*c.length+2:36*c.length;
+        else if(/[0-9]/.test(c)) budget+=24;
+        else if(/[.!?,:;]/.test(c)) budget+=2;
+      } else if(/[、。！？.!?,]/u.test(c)) budget+=2;
+      else if(/[0-9０-９]/u.test(c)) budget+=20;
+      else if(/[\u3040-\u309f]/u.test(c)) budget+=10;
+      else if(/[\u3400-\u9fff々]/u.test(c)) budget+=14;
+      else budget+=8;
+      if(budget>2*259) return false;
+    }
+    return true;
+  });
+}
+function updateReplyEditor(active) {
+  const shown=replyEditor && replies!==null;
+  $('replyLinesCard').hidden=!shown;
+  for(const option of storyOptions) option.hidden=option.disabled=!storyEditor;
+  const ready=shown && active, idle=ready && !replyWork;
+  $('replyGroup').disabled=!ready || replyWork==='save';
+  $('replyReadButton').disabled=!ready || replyWork==='save' || currentReplyGroup()<0;
+  $('replyResetButton').disabled=!idle;
+  for(const row of replyRows) {
+    const {input,save,reset,tryButton,count,limit,allowed,set}=row;
+    const value=input.value, bytes=bytesOf(value), preview=replyPreview(value,set,allowed);
+    const storyBody=row.group===STORY_BODY_GROUP;
+    const segmentTooLong=storyBody && !storySegmentsFit(value,set===1);
+    const clean=!!value.trim() && !value.includes('###') && !['トリビア','はんてん'].includes(value) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value);
+    count.textContent=bytes<=limit ? `残り${limit-bytes}バイト` : `${bytes-limit}バイト超過`;
+    if(storyBody) row.segmentNote.textContent=segmentTooLong?'区切った1文が長すぎます。':'';
+    input.disabled=!idle;
+    save.disabled=!idle || !clean || bytes>limit || segmentTooLong || !preview || value===row.text;
+    reset.disabled=!idle || (!row.edited && value===row.text);
+    const storyDirty=storyBody && (value!==row.text || row.drafts.has(`${set}:${STORY_TITLE_GROUP}:${row.index}`));
+    tryButton.disabled=!idle || sending || (storyBody ? storyDirty : !clean || !preview.trim() || bytesOf(preview)>126);
+    if(storyBody) row.previewNote.textContent=storyDirty?'試しに話すには、先に変更を保存してください。':'';
+  }
+}
+function setReplyRow(row,{text,flags},replaceDraft=false) {
+  row.text=text; row.edited=!!(flags&1);
+  if(replaceDraft || row.drafts.get(row.key)===text) row.drafts.delete(row.key);
+  row.input.value=row.drafts.get(row.key) ?? text;
+  row.badge.textContent=[row.edited?'書き換えあり':'',flags&2?'次の起動から':''].filter(Boolean).join(' · ');
+}
+function addReplyRow(group,index,set,result) {
+  const storyBody=group===STORY_BODY_GROUP;
+  const container=document.createElement('div'), label=document.createElement('label'),
+    input=document.createElement(storyBody?'textarea':'input'), previewNote=document.createElement('small'),
+    segmentNote=document.createElement('small');
+  const count=document.createElement('small'), badge=document.createElement('small'), hints=document.createElement('small');
+  const actions=document.createElement('p'), save=document.createElement('button'), reset=document.createElement('button'),
+    tryButton=document.createElement('button');
+  if(storyBody) input.rows=4; else input.type='text';
+  input.id=`replyLine-${group}-${index}`; label.setAttribute('for',input.id);
+  label.textContent=group>=STORY_TITLE_GROUP?storyNames[index]:`文 ${index+1}`; badge.className='reply-line-badge'; label.append(badge);
+  save.textContent='保存'; reset.textContent='既定に戻す'; tryButton.textContent='試しに話す';
+  for(const button of [save,reset,tryButton]) button.className='btn small';
+  const allowed=allowedReplyMarkers(group,index,set);
+  if(allowed.length) {
+    hints.textContent='使える印';
+    const marks=document.createElement('code');
+    marks.setAttribute('translate','no'); marks.textContent=' '+allowed.map(label=>`{${label}}`).join(' ');
+    hints.append(marks);
+  }
+  if(group===29) {
+    const note=document.createElement('span');
+    note.textContent='天気の文は、印を除いた部分を既定の文より長くできません。';
+    if(allowed.length) hints.append(' ');
+    hints.append(note);
+  }
+  if(storyBody) {
+    hints.id=`${input.id}-hint`;
+    input.setAttribute('aria-describedby',hints.id);
+    hints.textContent=set===1
+      ? '英語は「.」「?」「!」のあとに空白を入れて文を区切ってください。1文が長すぎると保存できません。改行を削除してから保存してください。'
+      : '「。」で文を区切ってください。1文が長すぎると保存できません。改行を削除してから保存してください。';
+  }
+  const row={group,index,set,input,count,badge,save,reset,tryButton,allowed,previewNote,segmentNote,
+    limit:storyBody?STORY_BODY_MAX:group===2?63:group===10?94:group===13&&index===1?45:group===29&&index<2?REPLY_LONG_EDIT_MAX:REPLY_EDIT_MAX,key:`${set}:${group}:${index}`,drafts:draftMap()};
+  setReplyRow(row,result);
+  input.addEventListener('input',()=>{
+    if(input.value===row.text) row.drafts.delete(row.key);
+    else row.drafts.set(row.key,input.value);
+    updateInputs();
+  });
+  save.addEventListener('click',()=>editReply(row,false));
+  reset.addEventListener('click',()=>editReply(row,true));
+  tryButton.addEventListener('click',()=>{
+    if(tryButton.disabled) return;
+    if(storyBody) sayStory(index,$('replyLineState'));
+    else sayText(replyPreview(input.value,set,allowed),$('replyLineState'));
+  });
+  actions.append(save,reset,tryButton);
+  if(storyBody) actions.append(previewNote);
+  container.append(label,input,count);
+  if(storyBody) container.append(segmentNote);
+  container.append(hints,actions);
+  $('replyLineRows').append(container); replyRows.push(row); updateInputs();
+}
+function readReply(group,index,epoch) {
+  const op=group===STORY_BODY_GROUP?CTRL_STORY_BODY_READ:CTRL_REPLY_READ;
+  return exchangeReply(op,group,index,[[op,group,index]],epoch);
+}
+async function loadReplyGroup() {
+  const group=currentReplyGroup();
+  if(replyWork || !replyEditor || replies===null || !connected() || connecting || !replyGroups[group]) return;
+  if(group>=STORY_TITLE_GROUP && !storyEditor) {
+    $('replyLineState').textContent='この本体のアプリは物語の書き換えに対応していません';
+    return;
+  }
+  const epoch=connectionEpoch, revision=replyRevision, set=replies.now;
+  replyWork='read';
+  $('replyLineState').textContent='返事の文を読み込み中…'; updateInputs();
+  try {
+    for(let index=0;index<replyGroups[group][1];++index) {
+      let result;
+      try { result=await readReply(group,index,epoch); }
+      catch(error) {
+        if(!current(epoch) || revision!==replyRevision) return;
+        result=await readReply(group,index,epoch);
+      }
+      if(!current(epoch) || revision!==replyRevision) return;
+      addReplyRow(group,index,set,result);
+    }
+    $('replyLineState').textContent='';
+  } catch(error) {
+    if(current(epoch) && revision===replyRevision) $('replyLineState').textContent=error.message;
+  } finally {
+    if(current(epoch)) {
+      replyWork=''; updateInputs();
+      if(revision!==replyRevision) loadReplyGroup();
+    }
+  }
+}
+function chooseReplyGroup() {
+  if(replyWork==='save') return;
+  ++replyRevision; replyRows=[]; $('replyLineRows').replaceChildren(); $('replyLineState').textContent='';
+  updateInputs(); loadReplyGroup();
+}
+async function editReply(row,reset) {
+  if(!replyRows.includes(row) || (reset?row.reset:row.save).disabled) return;
+  const epoch=connectionEpoch, {group,index}=row, value=row.input.value, packets=[];
+  const encoded=reset ? new Uint8Array() : enc.encode(value);
+  const wide=group===STORY_BODY_GROUP, op=wide?CTRL_STORY_BODY_WRITE:CTRL_REPLY_WRITE;
+  const chunk=REPLY_WRITE_CHUNK-(wide?2:0);
+  for(let offset=0;offset<encoded.length || !offset;offset+=chunk) {
+    const fields=wide?[encoded.length&255,encoded.length>>8,offset&255,offset>>8]:[encoded.length,offset];
+    packets.push([op,group,index,...fields,...encoded.subarray(offset,offset+chunk)]);
+  }
+  replyWork='save'; $('replyLineState').textContent='保存中…'; updateInputs();
+  try {
+    await exchangeReply(op,group,index,packets,epoch);
+    if(!current(epoch)) return;
+    const result=await readReply(group,index,epoch);
+    if(!current(epoch)) return;
+    setReplyRow(row,result,true);
+    $('replyLineState').textContent='本体に保存しました。';
+  } catch(error) { if(current(epoch)) $('replyLineState').textContent=error.message; }
+  finally { if(current(epoch)) { replyWork=''; updateInputs(); } }
+}
+async function resetReplySet() {
+  if($('replyResetButton').disabled || !confirm('今のセットに保存した返事の文をすべて既定に戻しますか？')) return;
+  const epoch=connectionEpoch;
+  replyWork='save'; updateInputs();
+  let note;
+  try {
+    await exchangeReply(CTRL_REPLY_RESET,255,255,[[CTRL_REPLY_RESET]],epoch);
+    note='今のセットの返事の文を既定に戻しました。';
+  } catch(error) { note=error.message; }
+  finally {
+    if(current(epoch)) {
+      replyWork=''; replyRows=[]; $('replyLineRows').replaceChildren(); ++replyRevision;
+      updateInputs();
+      await loadReplyGroup();
+      if(current(epoch) && !$('replyLineState').textContent) $('replyLineState').textContent=note;
+    }
+  }
+}
+
 function songListArrived() { ++songListSeq; songListStale=false; songListNote=''; clearTimeout(songListTimer); songListTimer=null; }   // 一覧がそろった: 古い印と頼み直しの待ちをやめる（頼んだ返事でも、本体が保存・消す・戻すの後に自分で出した一覧でも同じ）
 function onSongItem(view) {   // [0xA3][idx][total][id:u8 0..5][flags:u8][bytes:u16 LE][title NUL 終端]。本体の 3 曲（id 0..2）が先頭に必ず載り（total 3..6）、後ろに足した曲（id 3..5）が昇順で並ぶ。曲の置き場が使えないときは [0xA3][0][0]
   const idx=view.getUint8(1), total=view.getUint8(2);
@@ -550,7 +929,7 @@ async function connect() {
   } catch(error) { if(epoch===connectionEpoch) { disconnect(); setConnectionState(`接続できませんでした: ${error.message}`, 'error'); } }
 }
 async function saveConfigs() {
-  if(!connected() || connecting || saving || !loaded() || ![...configs.values()].every(c=>valid(c.input.value,63))) return;
+  if(!connected() || connecting || saving || !loaded() || ![...configs.values()].every(c=>valid(c.input.value,configTextLimit()))) return;
   const changes=[...configs].filter(([,c])=>c.input.value!==c.saved).map(([key,c])=>({key,text:c.input.value}));
   if(!changes.length) return;
   const epoch=connectionEpoch; saving=true; updateInputs(); $('configState').textContent='保存中…';
@@ -566,18 +945,18 @@ async function saveConfigs() {
   } catch(error) { if(current(epoch)) $('configState').textContent=`保存できませんでした: ${error.message}。もう一度保存してください。`; }
   finally { if(epoch===connectionEpoch) { cancelWaiters(); saving=false; updateInputs(); } }
 }
-async function sayText(text=$('sayInput').value) {
+async function sayText(text=$('sayInput').value,note=$('sayState')) {
   if(!connected() || connecting || saving || sending || !text.trim() || !valid(text,126)) return;
   const epoch=connectionEpoch; sending=true; updateInputs();
-  try { await writeCtrl(new Uint8Array([CTRL_VOICE_SAY,...enc.encode(text),0]),epoch); if(current(epoch)) $('sayState').textContent='発話を送りました。'; }
-  catch(error) { if(current(epoch)) $('sayState').textContent=`送信できませんでした: ${error.message}`; }
+  try { await writeCtrl(new Uint8Array([CTRL_VOICE_SAY,...enc.encode(text),0]),epoch); if(current(epoch)) note.textContent='発話を送りました。'; }
+  catch(error) { if(current(epoch)) note.textContent=`送信できませんでした: ${error.message}`; }
   finally { if(epoch===connectionEpoch) { sending=false; updateInputs(); } }
 }
-async function sayStory(index) {   // DLS-336: 本体が自分の声の言語で物語を話す（文は本体が持つ。画面は番号だけを送る）
+async function sayStory(index,note=$('storyState')) {
   if(!connected() || connecting || saving || sending) return;
   const epoch=connectionEpoch; sending=true; updateInputs();
-  try { await writeCtrl(new Uint8Array([CTRL_STORY_SAY,index]),epoch); if(current(epoch)) $('storyState').textContent='物語を話すよう送りました。'; }
-  catch(error) { if(current(epoch)) $('storyState').textContent=`送れませんでした。話している最中か、本体のファームが物語に対応していないかもしれません（話し終わってから押すか、新しいファームを書き込んでください）: ${error.message}`; }
+  try { await writeCtrl(new Uint8Array([CTRL_STORY_SAY,index]),epoch); if(current(epoch)) note.textContent='物語を話すよう送りました。'; }
+  catch(error) { if(current(epoch)) note.textContent=`送れませんでした。話している最中か、本体のファームが物語に対応していないかもしれません（話し終わってから押すか、新しいファームを書き込んでください）: ${error.message}`; }
   finally { if(epoch===connectionEpoch) { sending=false; updateInputs(); } }
 }
 async function moveServo(deg=servoDeg()) {
@@ -602,6 +981,36 @@ async function setSubtitle(next) {
   catch(error) { if(epoch!==connectionEpoch) return; finishSubtitleWait(); subtitleNote=`保存できませんでした: ${error.message}`; updateInputs(); return; }
   if(epoch!==connectionEpoch || !subtitleSaving) return;   // 返事（STATUS 0xA4）が先に届いて片付いた、または切断・つなぎ直し
   subtitleTimer=setTimeout(()=>{ if(!subtitleSaving || epoch!==connectionEpoch) return; finishSubtitleWait(); subtitleNote='本体からの返事を確認できませんでした。もう一度試してください。'; updateInputs(); },SERVO_REPLY_TIMEOUT_MS);
+}
+async function setReplies(setting) {
+  if(!connected() || connecting || saving || !repliesShown() || repliesRequested!==null
+     || !Number.isInteger(setting) || setting<0 || setting>2) { updateInputs(); return; }
+  const epoch=connectionEpoch;
+  repliesRequested=setting; repliesNote=''; updateInputs();
+  const fail=message=>{
+    if(epoch!==connectionEpoch || repliesRequested!==setting) return;
+    clearTimeout(repliesTimer); repliesRequested=null; repliesNote=message; updateInputs();
+  };
+  try { await writeCtrl(new Uint8Array([CTRL_REPLIES,setting]),epoch); }
+  catch(error) { fail(`保存できませんでした: ${error.message}`); return; }
+  if(epoch===connectionEpoch && repliesRequested===setting) {
+    repliesTimer=setTimeout(()=>fail('本体からの返事を確認できませんでした。'),SERVO_REPLY_TIMEOUT_MS);
+  }
+}
+async function setTalkTone(db) {
+  if(!connected() || connecting || saving || !talkTone || talkToneRequested!==null
+     || !Number.isInteger(db) || db<talkTone.min || db>talkTone.max) { updateInputs(); return; }
+  const epoch=connectionEpoch;
+  talkToneRequested=db; talkToneNote=''; updateInputs();
+  const fail=message=>{
+    if(epoch!==connectionEpoch || talkToneRequested!==db) return;
+    clearTimeout(talkToneTimer); talkToneRequested=null; talkToneNote=message; updateInputs();
+  };
+  try { await writeCtrl(new Uint8Array([CTRL_TALK_TONE,db]),epoch); }
+  catch(error) { fail(`保存できませんでした: ${error.message}`); return; }
+  if(epoch===connectionEpoch && talkToneRequested===db) {
+    talkToneTimer=setTimeout(()=>fail('本体からの返事を確認できませんでした。'),SERVO_REPLY_TIMEOUT_MS);
+  }
 }
 async function setMicGain(level) {
   if(!connected() || connecting || saving || micGainSaving || micGain===null || !micGainShown() || !Number.isInteger(level) || level<0 || level>=MIC_GAIN_LEVELS) { updateInputs(); return; }
@@ -764,6 +1173,16 @@ $('servoRestButton').addEventListener('click',()=>{$('servoAngleInput').value=St
 $('servoBlinkInput').addEventListener('change',e=>setServoBlink(e.target.checked));
 $('subSpeechInput').addEventListener('change',e=>setSubtitle({speech:e.target.checked, song:subtitle?subtitle.song:true}));
 $('subSongInput').addEventListener('change',e=>setSubtitle({speech:subtitle?subtitle.speech:true, song:e.target.checked}));
+$('talkToneInput').addEventListener('change',e=>{ if(e.target.value!=='') setTalkTone(Number(e.target.value)); else updateInputs(); });
+for(const [group,[name]] of replyGroups.entries()) {
+  const option=document.createElement('option'); option.value=String(group); option.textContent=name;
+  if(group>=STORY_TITLE_GROUP) { option.hidden=option.disabled=true; storyOptions.push(option); }
+  $('replyGroup').append(option);
+}
+$('replyGroup').addEventListener('change',chooseReplyGroup);
+$('replyReadButton').addEventListener('click',chooseReplyGroup);
+$('replyResetButton').addEventListener('click',resetReplySet);
+$('repliesInput').addEventListener('change',e=>setReplies(Number(e.target.value)));
 $('micGainInput').addEventListener('change',e=>{ if(e.target.value!=='') setMicGain(Number(e.target.value)); });
 $('songInput').addEventListener('input',()=>{ if(!songBusy) songNote=''; updateInputs(); });
 $('songTryButton').addEventListener('click',()=>runSong('try')); $('songSaveButton').addEventListener('click',()=>runSong('save')); $('songStopButton').addEventListener('click',stopSong);

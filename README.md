@@ -12,6 +12,11 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 
 ## 更新履歴
 
+- 2026-12-19 [日本語 9 声・英語 8 声](#voices)と、関西弁の辞書・会話の台本を公開の USB 書き込み画面で選べます。台本は返事のセットに合わせて切り替わります。
+- 2026-12-18 「3,000円」のような桁区切りの数、負の数のマイナス、計算式の記号、# の読みを改善しました。返事と会話には約 3 回に 1 回「えっとね」などが入り、端末同士の会話は普段の 0.8 倍の速さになります。
+- 2026-12-17 ぬいぐるみモードで[端末同士の会話](#talk)を始め、タップで終えられます。[設定画面](guide/setup.md#s15)で返事のセットを選び、返事・決まり文句・物語を書き換えられます。StackChan で起動語のあとに聞きとりへ進まない問題も修正しました。
+- 2026-12-17 [区画表](guide/setup.md#s10)でユーザー辞書を 512 KiB に広げ、会話の台本の区画を追加しました。日本語の書き込みでは標準語・関西弁を選べます。声の記録に高さの換算値を含めるようになりました。
+- 2026-12-12 USB の書き込み案内で、声を一覧から選べるようにしました。
 - 2026-12-11 [「おはなし」で物語を話す](#story): ぬいぐるみモードで「おはなし」と言うと、短い物語を話します（今は本番の物語ができるまでのダミーの昔話 3 話。日本語・英語）。設定の画面から聞きとりなしで試せます。同梱の聞きとりのモデル（のんきちゃん）は「おはなし」の入った 21 出力になりました
 - 2026-12-11 [文の中で話す速さ・高さを変える](guide/features.md#voicecmd): 話させる文の頭か「。」の後に `###FH` のように書くと、その発話だけ速く・高く（遅く・低く）話します
 - 2026-12-11 [StackChan のマイクの感度](guide/features.md#stackchan): StackChan の聞きとりのマイクの感度を、設定の画面から 7 段で変えられます（既定は +14 dB）
@@ -60,7 +65,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 | 上 | 音量を 1 段上げて、音量を話します | — |
 | 下 | 音量を 1 段下げて、音量を話します | — |
 | 停止 | — | 「とまるよ」と答えます（赤外線は送りません） |
-| 開始 | — | 「はじめよう！」と答えます（赤外線は送りません） |
+| 開始 | [端末同士の会話を始めます](#talk) | 「はじめよう！」と答えます（赤外線は送りません） |
 | 歌って | [1 曲歌います](#sing) | — |
 | ありがとう | 「どういたしまして！」などと答えます | — |
 | おはなし | [短い物語を話します](#story) | — |
@@ -91,6 +96,14 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 - **[書き込み](guide/setup.md#s7)**: 「おはなし」が聞きとれるのは、21 出力の聞きとりのモデル（同梱ののんきちゃん）です。前の版から更新するときは、アプリと一緒に起動語も書いてください。
 - 「おはなし」の聞きとりは、ほかの言葉より弱めです（特に StackChan）。聞きとれないときは、少し近くではっきり言うか、StackChan ならマイクの感度を上げてください（[StackChan で使う](guide/features.md#stackchan)）。
 
+<a id="talk"></a>
+
+### 端末同士の会話
+
+台本を書いた日本語の端末 2 台を近くに置き、両方をぬいぐるみモードにします。2 台に「のんきちゃん」と呼びかけ、合図が鳴ったら「開始」と言うと、台本に沿って交互に話します。音量が 0 の端末は会話を始めません。途中で終えるには、端末の画面・頭・ボタンに触れるか、相手の台詞を聞いている間に本体をタップします。
+
+台本は返事のセットに合わせて標準語・関西弁が切り替わります。[台本の書き込み](guide/features.md#talk-script)は、アプリを作り直さずにできます。
+
 <a id="voices"></a>
 
 ## 声の種類
@@ -98,11 +111,24 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 | 声の名前 | 言語 | 性別 | 既定か | 重みのファイル |
 |---|---|---|---|---|
 | `female2pf` | 日本語 | 女声 | はい | [`artifacts/tts-r256/female2pf-v5-r256-int8.bin`](artifacts/tts-r256/female2pf-v5-r256-int8.bin) |
+| `female3` | 日本語 | 女声 | — | [`artifacts/tts-r256/female3-v5-r256-int8.bin`](artifacts/tts-r256/female3-v5-r256-int8.bin) |
+| `female4` | 日本語 | 女声 | — | [`artifacts/tts-r256/female4-v5-r256-int8.bin`](artifacts/tts-r256/female4-v5-r256-int8.bin) |
+| `female5` | 日本語 | 女声 | — | [`artifacts/tts-r256/female5-v5-r256-int8.bin`](artifacts/tts-r256/female5-v5-r256-int8.bin) |
+| `man2` | 日本語 | 男声 | — | [`artifacts/tts-r256/man2-v5-r256-int8.bin`](artifacts/tts-r256/man2-v5-r256-int8.bin) |
+| `man3` | 日本語 | 男声 | — | [`artifacts/tts-r256/man3-v5-r256-int8.bin`](artifacts/tts-r256/man3-v5-r256-int8.bin) |
+| `man4` | 日本語 | 男声 | — | [`artifacts/tts-r256/man4-v5-r256-int8.bin`](artifacts/tts-r256/man4-v5-r256-int8.bin) |
+| `man5` | 日本語 | 男声 | — | [`artifacts/tts-r256/man5-v5-r256-int8.bin`](artifacts/tts-r256/man5-v5-r256-int8.bin) |
 | `man6qx` | 日本語 | 男声 | — | [`artifacts/tts-r256/man6qx-v5-r256-int8.bin`](artifacts/tts-r256/man6qx-v5-r256-int8.bin) |
 | `female2-en` | 英語 | 女声 | — | [`artifacts/tts-en/female2-en-r256-int8.bin`](artifacts/tts-en/female2-en-r256-int8.bin) |
+| `female3-en` | 英語 | 女声 | — | [`artifacts/tts-en/female3-en-r256-int8.bin`](artifacts/tts-en/female3-en-r256-int8.bin) |
+| `female4-en` | 英語 | 女声 | — | [`artifacts/tts-en/female4-en-r256-int8.bin`](artifacts/tts-en/female4-en-r256-int8.bin) |
 | `man2-en` | 英語 | 男声 | — | [`artifacts/tts-en/man2-en-r256-int8.bin`](artifacts/tts-en/man2-en-r256-int8.bin) |
+| `man3-en` | 英語 | 男声 | — | [`artifacts/tts-en/man3-en-r256-int8.bin`](artifacts/tts-en/man3-en-r256-int8.bin) |
+| `man4-en` | 英語 | 男声 | — | [`artifacts/tts-en/man4-en-r256-int8.bin`](artifacts/tts-en/man4-en-r256-int8.bin) |
+| `man5-en` | 英語 | 男声 | — | [`artifacts/tts-en/man5-en-r256-int8.bin`](artifacts/tts-en/man5-en-r256-int8.bin) |
+| `man6-en` | 英語 | 男声 | — | [`artifacts/tts-en/man6-en-r256-int8.bin`](artifacts/tts-en/man6-en-r256-int8.bin) |
 
-声は[書き込みの画面](guide/setup.md#s12)で替えられます。
+日本語は[書き込みの画面](guide/setup.md#s12)で標準語または関西弁を選べます。標準語では man4 だけが専用のユーザー辞書を使います。関西弁のユーザー辞書は 9 声で共用します。
 
 ## サンプル音声
 
@@ -113,9 +139,31 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 | `female2pf` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female2pf-1.mp3) |
 | `female2pf` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female2pf-2.mp3) |
 | `female2pf` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/female2pf-3.mp3) |
+| `female3` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female3-1.mp3) |
+| `female3` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female3-2.mp3) |
+| `female3` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/female3-3.mp3) |
+| `female4` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female4-1.mp3) |
+| `female4` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female4-2.mp3) |
+| `female4` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/female4-3.mp3) |
+| `female5` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female5-1.mp3) |
+| `female5` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/female5-2.mp3) |
+| `female5` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/female5-3.mp3) |
+| `man2` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man2-1.mp3) |
+| `man2` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man2-2.mp3) |
+| `man2` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man2-3.mp3) |
+| `man3` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man3-1.mp3) |
+| `man3` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man3-2.mp3) |
+| `man3` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man3-3.mp3) |
+| `man4` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man4-1.mp3) |
+| `man4` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man4-2.mp3) |
+| `man4` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man4-3.mp3) |
+| `man5` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man5-1.mp3) |
+| `man5` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man5-2.mp3) |
+| `man5` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man5-3.mp3) |
 | `man6qx` | こんにちは、のんきちゃんだよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-1.mp3) |
 | `man6qx` | 今日の東京は晴れ、最高気温は十八度だよ。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-2.mp3) |
 | `man6qx` | むかしむかし、さんびきのこぶたが、おうちをたてました。 | [聞く](https://kabayan.github.io/nonkiai/samples/man6qx-3.mp3) |
+| `female2pf`（関西弁） | せやな、ほんまやで。 | [聞く](https://kabayan.github.io/nonkiai/samples/female2pf-kansai.mp3) |
 
 ### 英語
 
@@ -123,8 +171,20 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 |---|---|---|
 | `female2-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/female2-en-1.mp3) |
 | `female2-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/female2-en-2.mp3) |
+| `female3-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/female3-en-1.mp3) |
+| `female3-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/female3-en-2.mp3) |
+| `female4-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/female4-en-1.mp3) |
+| `female4-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/female4-en-2.mp3) |
 | `man2-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man2-en-1.mp3) |
 | `man2-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man2-en-2.mp3) |
+| `man3-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man3-en-1.mp3) |
+| `man3-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man3-en-2.mp3) |
+| `man4-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man4-en-1.mp3) |
+| `man4-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man4-en-2.mp3) |
+| `man5-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man5-en-1.mp3) |
+| `man5-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man5-en-2.mp3) |
+| `man6-en` | Hi, I'm Nonki-chan. | [聞く](https://kabayan.github.io/nonkiai/samples/man6-en-1.mp3) |
+| `man6-en` | Once upon a time, three little pigs built their houses. | [聞く](https://kabayan.github.io/nonkiai/samples/man6-en-2.mp3) |
 
 <a id="s4"></a>
 
@@ -137,7 +197,7 @@ nonkiai（のんきちゃんai）は、M5Stack ATOMS3R（ESP32-S3）と Atomic V
 ```mermaid
 flowchart LR
     MIC["マイク"] --> KWS["端末の中で起動語と意図の聞きとり · nonkiKWS"]
-    KWS --> APP["アプリ · モード、返事の選択、歌、物語"]
+    KWS --> APP["アプリ · モード、返事の選択、歌、物語、端末同士の会話"]
     APP --> TTS["音声合成 · nonkiTTS v5（sanoTTS-jp から派生）と漢字の辞書"] --> SPK["スピーカー"]
     IMU["IMU · たたく"] --> APP
     APP --> OUT["赤外線 / サーボ / StackChan の字幕と首の動き"]
@@ -147,23 +207,24 @@ flowchart LR
         FLASH["書き込み · Web Serial / Web Bluetooth"]
     end
     SETTINGS <--> APP
-    FLASH --> DATA["アプリ・モデル・辞書"]
+    FLASH --> DATA["アプリ・モデル・辞書・台本"]
 ```
 
 | 項目 | 内容 |
 |---|---|
 | ハードウェア | M5Stack ATOMS3R（ESP32-S3）と Atomic Voice Base、または M5Stack の StackChan（16 MB のフラッシュ）。USB-C ケーブル |
-| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、M5Unified、esp-dsp |
+| ファームウェア | ESP-IDF 5.4.4（`firmware/dependencies.lock`）、配布用ビルドは ESP-IDF 5.5、M5Unified、esp-dsp |
 | 聞きとり | nonkiKWS（旧 stt32。ソースの写し `firmware/third_party/stt32` と重み `firmware/data/stt32` を同梱） |
 | 音声合成 | nonkiTTS（sanoTTS-jp から派生）の写し（`firmware/third_party/sanoTTS-jp`）と、漢字の辞書（NAIST-JDIC の派生） |
 | 画面 | HTML / JavaScript（Web Bluetooth・Web Serial、esptool-js） |
 | 中継サーバ | Python 3（`tools/model_flasher_server.py`） |
 | 公開ページ | GitHub Pages（`docs/`。画面と、中継サーバの応答を静的なファイルに書き出した `api/`） |
 | ブラウザ | Chrome / Edge |
+| 既定のモデル・辞書の大きさ | 聞きとり 1,653,888 B、female2pf の重み 1,255,088 B、共通辞書 3,013,752 B。計約 5.92 MB |
+| ほかの声・辞書の大きさ | 日本語の重みは各約 1.26 MB、英語の重みは各 1,203,648 B。英語の辞書と読みの規則は計 2,563,854 B。ユーザー辞書と台本は別区画 |
 
 天気は [Open-Meteo](https://open-meteo.com/) から、画面を開いたブラウザが取得します。API キーは要りません。
 
-モデルの大きさは、すべて合わせて約 6 MB です（聞きとり 約 1.6 MB、音声合成 約 1.6 MB、読みの辞書 約 3.0 MB。いずれも INT8）。マイコンのフラッシュメモリに入っています。
 
 ブラウザの画面は[導入と設定](guide/setup.md)、StackChan・サーボ・発話の速さと高さは[追加の使い方](guide/features.md)を見てください。
 
@@ -176,9 +237,10 @@ flowchart LR
 | 対象 | ライセンス |
 |---|---|
 | 自作のコード | MIT（`LICENSE`） |
-| v5 の pf の声 female2pf-v5-r256 / man6qx-v5-r256（`artifacts/tts-r256/*-int8.bin`。幅 256） | MIT（`artifacts/tts-r256/LICENSE`）。帰属と利用の制限は `artifacts/tts-r256/NOTICE.md` |
-| 英語の声 female2-en-r256（`artifacts/tts-en/female2-en-r256-int8.bin`。幅 256） | MIT（`artifacts/tts-en/LICENSE`）。学習の素材と利用の制限は `artifacts/tts-en/NOTICE.md` |
-| 英語の声 man2-en-r256（`artifacts/tts-en/man2-en-r256-int8.bin`。幅 256） | MIT（`artifacts/tts-en/LICENSE`）。学習の素材と利用の制限は `artifacts/tts-en/NOTICE.md` |
+| 日本語 9 声（幅 256） | MIT。[帰属と利用条件](artifacts/tts-r256/NOTICE.md) |
+| 英語 8 声（幅 256） | MIT。[帰属と利用条件](artifacts/tts-en/NOTICE.md) |
+| 関西弁ユーザー辞書 | CC BY-SA 3.0。[帰属](firmware/data/sanotts/v5/NOTICE-kansai.md) |
+| 会話の台本 | MIT。[帰属](firmware/data/talk/NOTICE.md) |
 | 英語の辞書と読みの規則（`firmware/data/sanotts/en/en_dict.bin`・`en_g2p.bin`） | CMU Pronouncing Dictionary（BSD 型）から組んだ辞書と、g2p_en（Apache-2.0）の重みを int8 にしたもの。`firmware/data/sanotts/en/NOTICE.md` |
 | ユーザー辞書 v5-20261129d（`firmware/data/sanotts/v5/userdict_v5_20261129d*.bin`） | CEFR-J Wordlist 1.5（出典の明記が必要）・kanalizer（MIT）・CMU Pronouncing Dictionary（BSD 型）を使って作った語表。`firmware/data/sanotts/v5/NOTICE.md` |
 | 音声認識 nonkiKWS（旧 stt32）のソースの写しと重み（`firmware/third_party/stt32`・`firmware/data/stt32`） | Apache-2.0（Copyright 2026 adlib ltd.）。第三者の表記は `firmware/third_party/stt32/firmware/components/nonkikws_wakehubert/NOTICE`・`firmware/third_party/stt32/firmware/components/nonkikws/NOTICE` |
@@ -196,3 +258,7 @@ v5 の pf の声 female2pf-v5-r256 / man6qx-v5-r256 は、nonkiTTS の元の声�
 英語の声 female2-en-r256 は、日本語の声 female2 と同じ声の英語の音声を教師にして学習しました。英文は Common Voice（CC0）の文です。教師の音声は、female2 の日本語の参照音声から Chatterbox（MIT）で英語の参照を作って resemble-enhance（MIT）で整え、その参照から Qwen3-TTS（Apache-2.0）で読ませたものです。実在の人の録音は使っていません。詳しくは `artifacts/tts-en/NOTICE.md` を見てください。
 
 英語の声 man2-en-r256 の学習の英文は Common Voice（CC0）です。日本語の man2 の参照から、多言語版 Chatterbox（MIT）で英語の参照を作って resemble-enhance（MIT）で整え、Qwen3-TTS（Apache-2.0）で学習の英文を読ませました。日本語の man2 は CC0・パブリックドメイン・Unlicense の文を Irodori-TTS で読ませた音声だけから学習しました。出所は `artifacts/tts-en/NOTICE.md` に記載しています。
+
+追加の日本語 7 声は、Irodori-TTS で合成した教師音声を使っています。元の参照音声に録音が使われたかは不明です。man3・man5・female4 の教師モデルの版、各コーパスから採用した文の内訳も不明です。man4 の標準語専用辞書は、声の重みと同じ一式に由来します。[日本語の声の NOTICE](artifacts/tts-r256/NOTICE.md#6-追加の声の学習素材)
+
+追加の英語 6 声も同じ Common Voice の CC0 英文セットを使っています。英語の参照は man6-en が Qwen3-TTS、他の 5 声が多言語版 Chatterbox で、学習用の教師は Qwen3-TTS です。man4-en の教師モデルの個別リビジョンは不明です。元の日本語参照の来歴と、Irodori-TTS に由来する利用条件は両言語の NOTICE を参照してください。[英語の声の NOTICE](artifacts/tts-en/NOTICE.md)

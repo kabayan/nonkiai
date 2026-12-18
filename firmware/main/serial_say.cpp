@@ -25,10 +25,13 @@ constexpr char kTag[] = "nk-say";
 void reply(const char *message) { ESP_LOGI(kTag, "%s", message); }
 
 void usage() {
+    ESP_LOGI(kTag, "talk / talk start / talk stop / talk tone <dB> / talk line <ID> [quiet]");
+
     reply("使い方: say <文> で喋らせます。say -v <文> は ids の記号列と分かち書きも出します（UTF-8、漢字可、127 B まで）。"
           "発話ごとに [SAY] の 1 行が出ます。mode toy/plush/0/1 で切替、mode / status で状態を取得。"
           "dsp <リミッタ 0/1> <EQ 0/1> [5 kHz を削る量 0〜10 dB] で声のリミッタと EQ を入切（次の発話から効く。保存はしない）、dsp で今の設定。"
           "vol <0〜255> で声の音量を替える（保存はしない）、vol <0〜255> save で替えて NVS に保存する（次の起動から、起動のあいさつもその音量）、vol で今の音量。"
+          "replies [auto|standard|kansai] で返事のセットを確認・保存（次の起動から効く）。"
           "rate <70〜150> で声の話す速さを替える（5 刻み。100 = 1.0 倍。次の発話から効く。保存はしない）、rate で今の速さ。"
           "nvs で NVS のエントリの使用量と、保存した歌の曲の数・大きさ・曲名を出す。"
 #if CONFIG_NK_BOARD_STACKCHAN
@@ -159,7 +162,46 @@ void handle(char *line) {
                  d.limiter ? "入" : "切", d.eq ? "入" : "切", (unsigned)d.eq_cut_db, (unsigned)voice_player_get_volume());
         return;
     }
+    case nk::kSayTalk:
+        ESP_LOGI(kTag, "会話中=%s 台本=%u 件 番号の音量=%+d dB",
+                 nk_voice_talk_active() ? "はい" : "いいえ", nk_voice_talk_count(), nk_voice_config_get_talk_tone());
+        voice_player_talk_log_chain();
+        return;
+    case nk::kSayTalkStart:
+        if (!nk_voice_talk_request()) ESP_LOGW(kTag, "会話の開始を受け付けられませんでした");
+        return;
+    case nk::kSayTalkStop: nk_voice_talk_stop(); return;
+    case nk::kSayTalkTone:
+        if (!nk_voice_config_change_talk_tone(cmd.talk_value))
+            ESP_LOGW(kTag, "番号の音量を変更できませんでした（範囲 %d〜%d dB）",
+                     nk_voice_config_talk_tone_min(), nk_voice_config_talk_tone_max());
+        else ESP_LOGI(kTag, "番号の音量 %+d dB を保存しました", nk_voice_config_get_talk_tone());
+        return;
+    case nk::kSayTalkLine:
+        if (!nk_voice_talk_test(cmd.talk_value, cmd.talk_quiet)) ESP_LOGW(kTag, "台詞の試験を受け付けられませんでした");
+        return;
+    case nk::kSayInvalidTalk: ESP_LOGW(kTag, "会話のコマンドの書式が違います"); usage(); return;
     case nk::kSayNvs: nk_song_log_nvs(); return;      // DLS-258: NVS の使用量と保存した歌の曲
+    case nk::kSayInvalidReplies:
+        ESP_LOGW(kTag, "replies [auto|standard|kansai]");
+        return;
+    case nk::kSayReplies: {
+        if (cmd.reply_setting >= 0) {
+            const esp_err_t err = nk_voice_config_save_reply_setting(static_cast<uint8_t>(cmd.reply_setting));
+            if (err != ESP_OK) {
+                ESP_LOGW(kTag, "[REPLIES] 保存できませんでした: %s", esp_err_to_name(err));
+                return;
+            }
+            nk_ble_notify_replies();
+        }
+        constexpr const char *settings[] = {"auto", "standard", "kansai"};
+        constexpr const char *sets[] = {"standard", "english", "kansai"};
+        const uint8_t setting = nk_voice_config_get_reply_setting();
+        ESP_LOGI(kTag, "[REPLIES] 設定=%s 今=%s 次の起動=%s",
+                 settings[setting], sets[static_cast<uint8_t>(nk_voice_config_reply_set())],
+                 sets[nk_voice_config_get_next_reply_set(setting)]);
+        return;
+    }
     case nk::kSayInvalidRate: ESP_LOGW(kTag, "不正な rate: %s（rate <70〜150 の 5 刻み。100 = 1.0 倍>）", line); return;
     case nk::kSayRate: {
         // DLS-223: 声の話す速さ。BLE の CTRL 0x28 と同じ設定（RAM。保存は BLE の保存）を替えて、声へ反映する。
